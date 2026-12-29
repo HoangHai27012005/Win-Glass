@@ -69,7 +69,6 @@ pub fn width(font: &str, size: f32) -> f32 {
     })
 }
 fn measure(font: &str, size: f32) -> windows::core::Result<f32> {
-    // SAFETY: Chỉ đo khi mở lưới. Format và bộ đệm sống tới khi đọc xong kích thước.
     unsafe {
         let dw = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)?;
         let fmt = dw.CreateTextFormat(
@@ -123,7 +122,6 @@ impl Row {
             bottom,
         };
         let mut x = r.x;
-        // SAFETY: Các COM object, vùng chữ UTF-16 và brush tồn tại trong suốt lần vẽ trên luồng UI.
         unsafe {
             let Ok(dw) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) else {
                 return;

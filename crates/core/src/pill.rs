@@ -1,12 +1,9 @@
-//! Quản lý hàng đợi tin tức thời, ưu tiên và lớp phản hồi ngắn trên pill (mục 4.2).
-
 use crate::app::Pill;
 use crate::data::{
     ActiveDownload, Agent, DownloadDone, Headset, Media, Ms, Notice, Pull, Site, Timer, TimerKind,
     Unix, Volume,
 };
 
-/// Sự kiện lịch sắp bắt đầu (trong vòng 30 phút) hiện trên pill ở mức ưu tiên ngang mục 6.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CalendarPill {
     pub title: String,
@@ -22,7 +19,6 @@ pub(crate) const FEEDBACK_MS: Ms = 1_300;
 pub(crate) const ERROR_MS: Ms = 6_000;
 pub(crate) const RESUME_MIN_MS: Ms = 1_000;
 pub(crate) const HEADSET_MS: Ms = 5_000;
-/// File đang tải đứng trước nhạc trong 5 giây đầu rồi nhường nhạc.
 pub(crate) const DOWNLOAD_BEFORE_MEDIA_MS: Ms = 5_000;
 
 #[derive(Clone, Debug)]
@@ -37,7 +33,6 @@ pub(crate) enum News {
     Site(Site),
     Headset(Headset),
     DownloadDone(DownloadDone),
-    /// Đã chép ảnh chụp: bấm vào pill để mở lại phần vẽ từ file lịch sử.
     Meeting(CalendarPill),
     Converted(String,String),
     SnapCopied(String),
@@ -96,9 +91,7 @@ impl News {
 
 struct Active {
     news: News,
-    /// Thời lượng còn lại cho mục 2–5 khi tạm dừng do rê chuột.
     remaining: Ms,
-    /// Mốc hết hạn hiện tại; `None` khi đang tạm dừng do rê chuột.
     ends: Option<Ms>,
 }
 
@@ -225,7 +218,6 @@ impl PillBox {
         self.active.take().map(|a| a.news)
     }
 
-    /// Mã đăng nhập đang hiện trên pill.
     pub(crate) fn code(&self) -> Option<&str> {
         match &self.active.as_ref()?.news {
             News::Code { code, .. } => Some(code),
@@ -342,7 +334,6 @@ impl PillBox {
             }
             match &q.news {
                 News::Code { ends, .. } => now < *ends && now.saturating_sub(q.queued_at) <= QUEUE_TTL_MS,
-                // Agent chờ duyệt không bị bỏ theo hạn 30 giây.
                 News::Notice(n) if n.toast.persistent() => true,
                 News::AgentWaiting(_) => q.remaining > 0,
                 _ => q.remaining > 0 && now.saturating_sub(q.queued_at) <= QUEUE_TTL_MS,
@@ -360,7 +351,6 @@ impl PillBox {
         }
         if let Some((idx, _)) = best {
             let q = self.queue.remove(idx);
-            // Hàng tin vẫn đang tiến thì tin sau không bị mất vì thời lượng của các tin trước.
             if matches!(q.news, News::Notice(_)) {
                 for waiting in &mut self.queue {
                     if matches!(waiting.news, News::Notice(_)) { waiting.queued_at = now; }

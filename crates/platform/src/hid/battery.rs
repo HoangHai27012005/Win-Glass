@@ -1,4 +1,3 @@
-//! Read only explicitly declared HID battery fields. Never send output reports.
 use super::Descriptor;
 use pilune_core::data::DeviceKind;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
@@ -24,7 +23,6 @@ impl Descriptor {
     fn value(&self, ty: HIDP_REPORT_TYPE, (page, usage): (u16, u16)) -> Option<HIDP_VALUE_CAPS> {
         let mut cap = HIDP_VALUE_CAPS::default();
         let mut count = 1;
-        // SAFETY: One entry is provided. Ambiguous fields fail with BUFFER_TOO_SMALL.
         let status = unsafe {
             HidP_GetSpecificValueCaps(
                 ty,
@@ -81,7 +79,6 @@ impl Descriptor {
         };
         let mut report = vec![0u8; usize::from(len)];
         *report.first_mut()? = id;
-        // SAFETY: The report ID and buffer size come from this open collection.
         let ok = unsafe {
             if ty == HidP_Input {
                 HidD_GetInputReport(self.file.0, report.as_mut_ptr().cast(), u32::from(len))
@@ -100,7 +97,6 @@ impl Descriptor {
         report: &[u8],
     ) -> Option<u32> {
         let mut raw = 0;
-        // SAFETY: Windows parses the full report with its own descriptor.
         let status = unsafe {
             HidP_GetUsageValue(
                 ty,
@@ -130,7 +126,6 @@ impl Descriptor {
             let id = if let Some(cap) = value {
                 cap.ReportID
             } else {
-                // SAFETY: The output buffer holds one button capability.
                 let status = unsafe {
                     HidP_GetSpecificButtonCaps(
                         ty,
@@ -157,7 +152,6 @@ impl Descriptor {
             if let Some(cap) = value {
                 return Some(self.raw(ty, CHARGING, cap, report)? == 1);
             }
-            // SAFETY: Allocate the maximum number of active usages for this report type.
             unsafe {
                 let mut len = HidP_MaxUsageListLength(ty, None, self.data);
                 if !(1..=65535).contains(&len) {

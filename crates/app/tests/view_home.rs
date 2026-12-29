@@ -1,7 +1,3 @@
-//! Comprehensive unit, layout, interaction, bilingual, and preview tests for Desktop Home & App Drawer.
-//!
-//! Set `PILUNE_HOME_OUT=<dir>` to render composited PNG previews onto a dark gradient wallpaper backdrop.
-
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -40,16 +36,12 @@ fn make_installed(id: &str, name: &str, exe: &str) -> Installed {
     Installed { id: id.into(), name: name.into(), exe: exe.into(), since: None, loose: false }
 }
 
-/// Builds a deterministic sample App with installed apps covering all `AppCategory` variants,
-/// pins, icons, weather+AQI, media, todos, timer, AI quotas, and CPU/RAM/GPU metrics.
-/// Feeds `Event::Monitors` and `Event::Installed` so `ensure_seeded` runs naturally.
 fn make_home_app(ink: &Ink, w: i32, h: i32) -> App {
     let pic = |name: &str| sample_pic(ink, name);
     let mut app = sample::app(&pic);
     app.waiting = false;
     app.config.home = HomeConfig::default();
 
-    // Populate weather + air quality report for Hero header and Weather widget.
     app.config.weather.place = "Hà Nội".into();
     let now = sample::NOW;
     app.widgets.online.weather = Some(WeatherReport {
@@ -104,26 +96,21 @@ fn make_home_app(ink: &Ink, w: i32, h: i32) -> App {
         }),
     });
 
-    // Active focus timer.
     app.saved.timer = Some(Timer {
         kind: TimerKind::Focus,
         ends_at: now + 15 * 60 + 30,
         total: 25 * 60,
     });
 
-    // Installed apps covering Social, Entertainment, Productivity, Tools.
     let apps = vec![
-        // Social
         make_installed("zalo", "Zalo", "Zalo.exe"),
         make_installed("discord", "Discord", "Discord.exe"),
         make_installed("telegram", "Telegram", "Telegram.exe"),
         make_installed("outlook", "Outlook", "OUTLOOK.EXE"),
-        // Entertainment
         make_installed("spotify", "Spotify", "Spotify.exe"),
         make_installed("steam:570", "Steam", "steam.exe"),
         make_installed("vlc", "VLC Media Player", "vlc.exe"),
         make_installed("netflix", "Netflix", "Netflix.exe"),
-        // Productivity
         make_installed("vscode", "Visual Studio Code", "Code.exe"),
         make_installed("cursor", "Cursor", "Cursor.exe"),
         make_installed("word", "Microsoft Word", "WINWORD.EXE"),
@@ -131,7 +118,6 @@ fn make_home_app(ink: &Ink, w: i32, h: i32) -> App {
         make_installed("coccoc", "Cốc Cốc", "browser.exe"),
         make_installed("notion", "Notion", "Notion.exe"),
         make_installed("figma", "Figma", "Figma.exe"),
-        // Tools
         make_installed("wt", "Windows Terminal", "wt.exe"),
         make_installed("explorer", "File Explorer", "explorer.exe"),
         make_installed("settings", "Settings", "SystemSettings.exe"),
@@ -141,7 +127,6 @@ fn make_home_app(ink: &Ink, w: i32, h: i32) -> App {
         make_installed("notepad", "Notepad", "notepad.exe"),
     ];
 
-    // Preload deterministic icons (sample_pic + distinct solid hues for color grouping).
     let mut icons: HashMap<String, Pic> = HashMap::new();
     icons.insert("vscode".into(), pic("i-app-vscode"));
     icons.insert("discord".into(), pic("i-app-discord"));
@@ -153,18 +138,18 @@ fn make_home_app(ink: &Ink, w: i32, h: i32) -> App {
     icons.insert("settings".into(), pic("k-settings"));
     icons.insert("cursor".into(), pic("m-cursor"));
     icons.insert("notepad".into(), pic("k-document-text"));
-    icons.insert("zalo".into(), make_solid_pic(32, 32, 30, 120, 245)); // Blue
-    icons.insert("telegram".into(), make_solid_pic(32, 32, 42, 171, 238)); // Blue
-    icons.insert("netflix".into(), make_solid_pic(32, 32, 235, 32, 32)); // Red
-    icons.insert("coccoc".into(), make_solid_pic(32, 32, 42, 200, 75)); // Green
-    icons.insert("vlc".into(), make_solid_pic(32, 32, 245, 130, 32)); // Orange
-    icons.insert("figma".into(), make_solid_pic(32, 32, 165, 70, 240)); // Purple
-    icons.insert("word".into(), make_solid_pic(32, 32, 40, 95, 210)); // Blue
-    icons.insert("notion".into(), make_solid_pic(32, 32, 120, 120, 128)); // Neutral
-    icons.insert("calc".into(), make_solid_pic(32, 32, 130, 135, 145)); // Neutral
-    icons.insert("taskmgr".into(), make_solid_pic(32, 32, 24, 180, 110)); // Green
-    icons.insert("7zip".into(), make_solid_pic(32, 32, 230, 200, 40)); // Yellow
-    icons.insert("outlook".into(), make_solid_pic(32, 32, 20, 115, 225)); // Blue
+    icons.insert("zalo".into(), make_solid_pic(32, 32, 30, 120, 245));
+    icons.insert("telegram".into(), make_solid_pic(32, 32, 42, 171, 238));
+    icons.insert("netflix".into(), make_solid_pic(32, 32, 235, 32, 32));
+    icons.insert("coccoc".into(), make_solid_pic(32, 32, 42, 200, 75));
+    icons.insert("vlc".into(), make_solid_pic(32, 32, 245, 130, 32));
+    icons.insert("figma".into(), make_solid_pic(32, 32, 165, 70, 240));
+    icons.insert("word".into(), make_solid_pic(32, 32, 40, 95, 210));
+    icons.insert("notion".into(), make_solid_pic(32, 32, 120, 120, 128));
+    icons.insert("calc".into(), make_solid_pic(32, 32, 130, 135, 145));
+    icons.insert("taskmgr".into(), make_solid_pic(32, 32, 24, 180, 110));
+    icons.insert("7zip".into(), make_solid_pic(32, 32, 230, 200, 40));
+    icons.insert("outlook".into(), make_solid_pic(32, 32, 20, 115, 225));
 
     app.start.pinned = vec![
         "vscode".into(),
@@ -176,7 +161,6 @@ fn make_home_app(ink: &Ink, w: i32, h: i32) -> App {
     ];
     app.start.icons = icons;
 
-    // Also include Wi-Fi, Bluetooth, Volume, Drives, Bin, Network, Clipboard & Night light sample data.
     app.net = Net::Wifi(3);
     app.control.radios.wifi = Some(true);
     app.control.radios.bluetooth = Some(true);
@@ -253,7 +237,6 @@ fn make_home_app(ink: &Ink, w: i32, h: i32) -> App {
         },
     ];
 
-    // Fire Monitors and Installed so home_sync_startup and ensure_seeded execute naturally.
     app.on(
         0,
         Msg::Event(Event::Monitors(vec![MonitorInfo {
@@ -437,7 +420,6 @@ fn make_wallpaper_canvas(w: u32, h: u32) -> Bitmap {
         let ty = y as f32 / h.max(1) as f32;
         for x in 0..w {
             let tx = x as f32 / w.max(1) as f32;
-            // Smooth deep indigo -> slate -> subtle warm horizon glow.
             let r = (14.0 + 36.0 * tx + 22.0 * (1.0 - ty) * tx).clamp(0.0, 255.0) as u8;
             let g = (18.0 + 28.0 * ty + 18.0 * (1.0 - tx)).clamp(0.0, 255.0) as u8;
             let b = (34.0 + 54.0 * (1.0 - ty) + 20.0 * tx).clamp(0.0, 255.0) as u8;
@@ -478,7 +460,6 @@ fn home_screen_layout_1920_and_1366() {
         assert!(app.home.seeded && app.home.seeded_apps, "{tag}: ensure_seeded must run");
         assert!(app.config.home.pages.len() >= 2, "{tag}: rich app list should seed page 2");
 
-        // 1. Page 0 normal mode
         let cx = Cx::new(&app, 0, &ink);
         let p0 = frames::home_screen(&cx, sw, sh);
         check_frames(&ink, &p0, sw, sh, &format!("home-p0-{tag}"));
@@ -511,7 +492,6 @@ fn home_screen_layout_1920_and_1366() {
             maybe_save_scene(&ink, "home_1366", sw, sh, &[&p0, &bar_frames]);
         }
 
-        // 2. Page 1 (Large category folders)
         app.on(20, Msg::Do(0, Action::Home(Do::Page(1))));
         let p1 = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
         check_frames(&ink, &p1, sw, sh, &format!("home-p1-{tag}"));
@@ -525,7 +505,6 @@ fn home_screen_layout_1920_and_1366() {
             maybe_save_scene(&ink, "home_p2_1920", sw, sh, &[&p1, &bar_frames]);
         }
 
-        // 3. Bottom bar mode: Dock hidden, Search Pill clears bottom bar
         app.on(30, Msg::Do(0, Action::Home(Do::Page(0))));
         app.config.bar.position = Edge::Bottom;
         let bar_h = frames::bar_strip(&app.config).abs();
@@ -544,7 +523,6 @@ fn home_screen_layout_1920_and_1366() {
         }
         app.config.bar.position = Edge::Top;
 
-        // 4. Edit mode + 2 selected apps
         app.on(40, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
         assert!(app.home.editing, "{tag}: edit mode should be on");
         let edit_frames = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
@@ -570,13 +548,12 @@ fn home_screen_layout_1920_and_1366() {
         check_frames(&ink, &sel_frames, sw, sh, &format!("home-edit-sel-{tag}"));
         assert!(has_id(&sel_frames, Key::of("home-select-bar")), "{tag}: missing selection bar");
         let sel_text = collect_texts(&sel_frames, &ink).join("|");
-        assert!(sel_text.contains("Gộp thư mục") && sel_text.contains("Xóa"), "{tag}: selection bar missing buttons: {sel_text}");
+        assert!(sel_text.contains("Gộp thư mục") && sel_text.contains("Gỡ"), "{tag}: selection bar missing buttons: {sel_text}");
         if tag == "1920" {
             let (bar_frames, _) = frames::bar(&Cx::new(&app, 0, &ink), sw);
             maybe_save_scene(&ink, "home_edit_1920", sw, sh, &[&sel_frames, &bar_frames]);
         }
 
-        // 5. hide_labels = true
         app.on(50, Msg::Do(0, Action::Home(Do::ToggleEdit(false))));
         app.on(51, Msg::Do(0, Action::Home(Do::ToggleHideLabels(true))));
         let nl_frames = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
@@ -593,7 +570,6 @@ fn home_screen_layout_1920_and_1366() {
                 && let Some(f) = nl_frames.iter().find(|f| f.id == Key::at("home-app", id.as_str()))
             {
                 let t = collect_texts(std::slice::from_ref(f), &ink);
-                // App icon falls back to 1-char initial only if icon missing; no app name pill should exist.
                 assert!(
                     t.iter().all(|s| s.chars().count() <= 1),
                     "{tag}: app label should be hidden when hide_labels=true, got {t:?}"
@@ -612,7 +588,6 @@ fn home_overlays_and_folder_interactions() {
     let anchor = RectF::default();
     let mut app = make_home_app(&ink, sw as i32, sh as i32);
 
-    // 1. Folder overlay: open, rename, add picker (search -> stage -> confirm), remove down to 0
     let fid = app.config.home.pages[0]
         .items
         .iter()
@@ -629,7 +604,6 @@ fn home_overlays_and_folder_interactions() {
     check_frames(&ink, &f_open, sw, sh, "folder-open");
     maybe_save_scene(&ink, "folder_overlay", sw, sh, &[&home_bg, &f_open]);
 
-    // Rename start -> type -> save
     app.on(20, Msg::Do(0, Action::Home(Do::FolderRenameStart)));
     assert!(app.home.folder_renaming);
     let f_ren = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Folder(fid.clone()), sw, anchor);
@@ -640,7 +614,6 @@ fn home_overlays_and_folder_interactions() {
     let (_, name, _, _) = pilune_core::home::HomeState::find_folder(&app.config.home, &fid).unwrap();
     assert_eq!(name, "Ứng dụng hay");
 
-    // Add-app picker: toggle -> search -> stage -> confirm
     app.on(30, Msg::Do(0, Action::Home(Do::FolderAddToggle)));
     assert!(app.home.folder_adding);
     app.on(31, Msg::Do(0, Action::Home(Do::FolderAddSearch("".into()))));
@@ -664,7 +637,6 @@ fn home_overlays_and_folder_interactions() {
     let after_add = pilune_core::home::HomeState::find_folder(&app.config.home, &fid).unwrap().3.to_vec();
     assert!(after_add.contains(&candidate), "confirmed app must be inside folder");
 
-    // Remove apps until 0 remain -> verify auto-close / unwrap behavior!
     let all_in_folder = after_add.clone();
     for (i, aid) in all_in_folder.iter().enumerate() {
         app.on(40 + i as u64, Msg::Do(0, Action::Home(Do::FolderRemoveApp(fid.clone(), aid.clone()))));
@@ -675,14 +647,12 @@ fn home_overlays_and_folder_interactions() {
     assert_eq!(remaining_after, 0, "all apps should be removed from folder");
     let f_empty = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Folder(fid.clone()), sw, anchor);
     check_frames(&ink, &f_empty, sw, sh, "folder-empty");
-    // NOTE: check whether core auto-closes or unwraps empty folders (reported if still open).
     let still_open_empty = matches!(&app.open, Some(Open { place: Place::Folder(open_id), .. }) if open_id == &fid);
     assert!(
         !still_open_empty,
         "FolderRemoveApp removed the last app (0 remaining) but Place::Folder({fid}) stayed open without auto-closing or removing empty folder"
     );
 
-    // 2. WidgetPicker: all 6 categories / 12 widgets, AddWidget increases item count
     app.on(100, Msg::Do(0, Action::Open(Place::WidgetPicker)));
     let wp = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::WidgetPicker, sw, anchor);
     check_frames(&ink, &wp, sw, sh, "widget-picker");
@@ -699,7 +669,6 @@ fn home_overlays_and_folder_interactions() {
     app.on(105, Msg::Do(0, Action::Home(Do::AddWidget(HomeWidgetKind::WeatherCard))));
     assert_eq!(app.config.home.pages[0].items.len(), before_count + 1);
 
-    // Duplicate AddWidget on same page must be blocked and show Remove button in WidgetPicker.
     let wp_dup = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::WidgetPicker, sw, anchor);
     check_frames(&ink, &wp_dup, sw, sh, "widget-picker-dup");
     let wp_dup_texts = collect_texts(&wp_dup, &ink);
@@ -710,7 +679,6 @@ fn home_overlays_and_folder_interactions() {
     app.on(107, Msg::Do(0, Action::Home(Do::RemoveWidgetKindOnPage(HomeWidgetKind::WeatherCard))));
     assert_eq!(app.config.home.pages[0].items.len(), before_count);
 
-    // 3. HomeSettings: render, toggle all settings, verify lock_layout guard
     app.on(110, Msg::Do(0, Action::Open(Place::HomeSettings)));
     let hs = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::HomeSettings, sw, anchor);
     check_frames(&ink, &hs, sw, sh, "home-settings");
@@ -728,7 +696,6 @@ fn home_overlays_and_folder_interactions() {
     app.on(115, Msg::Do(0, Action::Home(Do::CycleTransition)));
     assert_eq!(app.config.home.transition, tr0.next());
 
-    // Lock layout -> RemoveItem & AddPage blocked, unlock still allowed
     app.on(120, Msg::Do(0, Action::Home(Do::ToggleLockLayout(true))));
     assert!(app.config.home.lock_layout);
     let pages_before = app.config.home.pages.len();
@@ -754,7 +721,6 @@ fn drawer_overlay_and_interactions() {
 
     app.on(10, Msg::Do(0, Action::Open(Place::Drawer)));
 
-    // Home bottom chrome must be hidden while Drawer is open on the same monitor.
     let home_under_drawer = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
     check_frames(&ink, &home_under_drawer, sw, sh, "home-under-drawer");
     for hidden in ["home-dock", "home-page-dots", "home-search-pill"] {
@@ -764,7 +730,6 @@ fn drawer_overlay_and_interactions() {
         );
     }
 
-    // Render in Auto, Dark, Light
     for (bg, save_name) in [
         (DrawerBg::Auto, None),
         (DrawerBg::Dark, Some("drawer_dark")),
@@ -774,7 +739,6 @@ fn drawer_overlay_and_interactions() {
         let dr = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
         check_frames(&ink, &dr, sw, sh, &format!("drawer-{bg:?}"));
         if bg == DrawerBg::Dark {
-            // Verify continuous grid (no per-letter section header rows) while keeping Key::at("drawer-letter", ...) anchors.
             let mut has_letter_anchor = false;
             let mut letter_headers = Vec::new();
             let root = &dr[0];
@@ -789,8 +753,6 @@ fn drawer_overlay_and_interactions() {
                     && n.label.is_none()
                     && ts.size >= 14.5
                 {
-                    // A-Z rail letters are interactive buttons inside rows/cols with labels on the parent button,
-                    // whereas section header rows have standalone non-interactive letter text of size >= 15.
                     letter_headers.push(s.clone());
                 }
             });
@@ -803,7 +765,6 @@ fn drawer_overlay_and_interactions() {
     }
     app.on(20, Msg::Do(0, Action::Home(Do::DrawerBg(DrawerBg::Dark))));
 
-    // Switch all category tabs
     for cat in AppCategory::ALL {
         app.on(25, Msg::Do(0, Action::Home(Do::DrawerTab(cat))));
         let dr = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
@@ -811,7 +772,6 @@ fn drawer_overlay_and_interactions() {
     }
     app.on(26, Msg::Do(0, Action::Home(Do::DrawerTab(AppCategory::All))));
 
-    // Search Vietnamese without accents
     for (q, want) in [("coc coc", "Cốc Cốc"), ("quan ly", "Quản lý tác vụ")] {
         app.on(30, Msg::Do(0, Action::Home(Do::DrawerType(q.into()))));
         let dr = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
@@ -821,13 +781,11 @@ fn drawer_overlay_and_interactions() {
     }
     app.on(31, Msg::Do(0, Action::Home(Do::DrawerType(String::new()))));
 
-    // A-Z jump
     app.on(35, Msg::Do(0, Action::Home(Do::DrawerLetter('Z'))));
     assert_eq!(app.home.drawer_letter, Some('Z'));
     let dr_az = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
     check_frames(&ink, &dr_az, sw, sh, "drawer-az-Z");
 
-    // Color grouping & filter
     app.on(40, Msg::Do(0, Action::Home(Do::DrawerGroupColor(true))));
     app.on(41, Msg::Do(0, Action::Home(Do::DrawerColorFilter(Some(ColorBucket::Blue)))));
     let dr_col = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
@@ -837,7 +795,6 @@ fn drawer_overlay_and_interactions() {
     app.on(42, Msg::Do(0, Action::Home(Do::DrawerColorFilter(None))));
     app.on(43, Msg::Do(0, Action::Home(Do::DrawerGroupColor(false))));
 
-    // Context menu open/close
     app.on(50, Msg::Do(0, Action::Home(Do::DrawerMenu(Some("vscode".into())))));
     let dr_menu = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
     check_frames_geometry(&ink, &dr_menu, sw, sh, "drawer-menu");
@@ -851,7 +808,6 @@ fn drawer_overlay_and_interactions() {
     app.on(51, Msg::Do(0, Action::Home(Do::DrawerMenu(None))));
     assert!(app.home.drawer_menu.is_none());
 
-    // Drawer settings open/close
     app.on(60, Msg::Do(0, Action::Home(Do::DrawerSettings(true))));
     let dr_set = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
     check_frames(&ink, &dr_set, sw, sh, "drawer-settings");
@@ -873,13 +829,11 @@ fn home_bilingual_vi_en() {
         let mut app = make_home_app(&ink, sw as i32, sh as i32);
         let tag = if english { "en" } else { "vi" };
 
-        // Home normal
         let h_frames = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
         check_frames(&ink, &h_frames, sw, sh, &format!("i18n-home-{tag}"));
         let h_text = collect_texts(&h_frames, &ink);
         assert!(h_text.iter().any(|t| t == if english { "Search..." } else { "Tìm kiếm..." }));
 
-        // Edit mode
         app.on(10, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
         let e_frames = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
         check_frames(&ink, &e_frames, sw, sh, &format!("i18n-edit-{tag}"));
@@ -887,7 +841,6 @@ fn home_bilingual_vi_en() {
         assert!(e_text.iter().any(|t| t == if english { "Done" } else { "Hoàn tất" }));
         app.on(11, Msg::Do(0, Action::Home(Do::ToggleEdit(false))));
 
-        // Folder
         let fid = app.config.home.pages[0]
             .items
             .iter()
@@ -899,25 +852,21 @@ fn home_bilingual_vi_en() {
         let f_frames = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Folder(fid), sw, anchor);
         check_frames(&ink, &f_frames, sw, sh, &format!("i18n-folder-{tag}"));
 
-        // WidgetPicker
         let wp = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::WidgetPicker, sw, anchor);
         check_frames(&ink, &wp, sw, sh, &format!("i18n-widgets-{tag}"));
         let wp_text = collect_texts(&wp, &ink);
         assert!(wp_text.iter().any(|t| t == if english { "Add widgets" } else { "Thêm tiện ích" }));
 
-        // HomeSettings
         let hs = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::HomeSettings, sw, anchor);
         check_frames(&ink, &hs, sw, sh, &format!("i18n-settings-{tag}"));
         let hs_text = collect_texts(&hs, &ink);
         assert!(hs_text.iter().any(|t| t == if english { "Home settings" } else { "Cài đặt Màn hình chính" }));
 
-        // Drawer
         let dr = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
         check_frames(&ink, &dr, sw, sh, &format!("i18n-drawer-{tag}"));
         let dr_text = collect_texts(&dr, &ink);
         assert!(dr_text.iter().any(|t| t == if english { "All" } else { "Tất cả" }));
 
-        // New 7 widgets showcase page bilingual check
         app.config.home.pages.push(HomePage {
             id: "p-new-widgets".into(),
             items: vec![
@@ -947,7 +896,6 @@ fn home_bilingual_vi_en() {
             );
         }
 
-        // HomeMenu bilingual check (Empty, App, Folder, Widget)
         let menu_targets = [
             HomeMenuTarget::Empty,
             HomeMenuTarget::App("vscode".into()),
@@ -988,7 +936,6 @@ fn home_all_19_widgets_and_new_showcase() {
     let (sw, sh) = (1920.0_f32, 1080.0_f32);
     let mut app = make_home_app(&ink, sw as i32, sh as i32);
 
-    // Showcase page with all 7 new widgets
     let new_kinds = [
         HomeWidgetKind::SuggestedApps,
         HomeWidgetKind::StorageCard,
@@ -1021,7 +968,6 @@ fn home_all_19_widgets_and_new_showcase() {
     let (bar_frames, _) = frames::bar(&cx, sw);
     maybe_save_scene(&ink, "home_widgets_new", sw, sh, &[&showcase, &bar_frames]);
 
-    // Verify all 19 widgets individually render cleanly with no overlap, overflow, em-dash, or tiny targets.
     assert_eq!(HomeWidgetKind::ALL.len(), 19);
     for kind in HomeWidgetKind::ALL {
         app.config.home.pages = vec![HomePage {
@@ -1086,7 +1032,6 @@ fn home_hero_visibility_rules() {
     let (sw, sh) = (1920.0_f32, 1080.0_f32);
     let mut app = make_home_app(&ink, sw as i32, sh as i32);
 
-    // 1. Default page 0 (no WeatherCard, no ClockLarge): hero visible WITH weather pill.
     app.config.home.pages = vec![HomePage {
         id: "p-hero-default".into(),
         items: vec![HomeItem::App { id: "vscode".into() }],
@@ -1098,7 +1043,6 @@ fn home_hero_visibility_rules() {
     let hero0_text = collect_texts(std::slice::from_ref(hero0), &ink).join("|");
     assert!(hero0_text.contains("26°") || hero0_text.contains("AQI 42"), "hero should show weather pill: {hero0_text}");
 
-    // 2. Page 0 WITH WeatherCard: hero visible, weather pill hidden.
     app.config.home.pages[0].items.push(HomeItem::Widget {
         id: "w-weather".into(),
         kind: HomeWidgetKind::WeatherCard,
@@ -1112,7 +1056,6 @@ fn home_hero_visibility_rules() {
         "hero must hide weather pill when WeatherCard is on page 0: {hero1_text}"
     );
 
-    // 3. Page 0 WITH ClockLarge: home-hero completely hidden.
     app.config.home.pages[0].items.push(HomeItem::Widget {
         id: "w-clock".into(),
         kind: HomeWidgetKind::ClockLarge,
@@ -1181,12 +1124,10 @@ fn home_auto_fill_false_places_apps_below() {
 
 #[test]
 fn home_config_roundtrip() {
-    // Backward compatibility: config without [home] parses with defaults
     let legacy = config::parse("[bar]\nposition = \"bottom\"\n").unwrap();
     assert_eq!(legacy.home, HomeConfig::default());
     assert_eq!(legacy.bar.position, Edge::Bottom);
 
-    // Full Edit::Home -> config::parse round-trip
     let custom = HomeConfig {
         show_search: false,
         hide_labels: true,
@@ -1289,7 +1230,6 @@ fn quota_card_single_provider_switcher_and_dual_windows() {
         },
     ];
 
-    // Mặc định chỉ hiện Antigravity (không lẫn Claude) với chi tiết 5h & Tuần.
     for (sw, sh) in [(1366.0, 768.0), (1920.0, 1080.0)] {
         app.monitors[0].rect = Rect { x: 0, y: 0, w: sw as i32, h: sh as i32 };
         let hs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
@@ -1305,7 +1245,6 @@ fn quota_card_single_provider_switcher_and_dual_windows() {
         assert!(txt.contains("bob@example.com") && txt.contains("72%") && txt.contains("55%"), "{txt}");
     }
 
-    // Bấm › chuyển sang Cursor -> không còn tài khoản Antigravity.
     app.on(100, Msg::Do(0, Action::Home(Do::QuotaToolStep(1))));
     assert_eq!(app.saved.quota_tool, Some(Tool::Cursor));
     let hs = frames::home_screen(&Cx::new(&app, 0, &ink), 1920.0, 1080.0);
@@ -1313,7 +1252,6 @@ fn quota_card_single_provider_switcher_and_dual_windows() {
     let txt = collect_texts(std::slice::from_ref(qf), &ink).join(" | ");
     assert!(txt.contains("Cursor") && !txt.contains("alice@example.com"), "{txt}");
 
-    // Bấm › lần nữa chuyển sang Claude -> chỉ hiện claude-main.
     app.on(110, Msg::Do(0, Action::Home(Do::QuotaToolStep(1))));
     assert_eq!(app.saved.quota_tool, Some(Tool::Claude));
     let hs = frames::home_screen(&Cx::new(&app, 0, &ink), 1920.0, 1080.0);
@@ -1345,23 +1283,19 @@ fn home_quota_overlay_manages_accounts_and_bilingual() {
         read_at: sample::NOW,
     }];
 
-    // Mở overlay Place::HomeQuota -> tạo RefreshQuota(CardOpened)
     let fx = app.on(100, Msg::Do(0, Action::Open(Place::HomeQuota)));
     assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::HomeQuota));
     assert!(fx.iter().any(|e| matches!(e, pilune_core::msg::Effect::RefreshQuota(Why::CardOpened))));
 
-    // Nút Làm mới -> RefreshQuota(Manual)
     let fx = app.on(110, Msg::Do(0, Action::Home(Do::QuotaRefresh)));
     assert!(fx.iter().any(|e| matches!(e, pilune_core::msg::Effect::RefreshQuota(Why::Manual))));
 
-    // Thêm slot mới -> lưu vào quotas & active_quota_account
     app.on(120, Msg::Do(0, Action::Home(Do::QuotaStartLabel("+new".into()))));
     app.on(121, Msg::Do(0, Action::Home(Do::QuotaType("Cong viec".into()))));
     app.on(122, Msg::Do(0, Action::Home(Do::QuotaCommitLabel)));
     assert_eq!(app.quotas.len(), 2);
     assert_eq!(app.saved.active_quota_account.get("antigravity").map(String::as_str), Some("Cong viec"));
 
-    // Kiểm tra hit target & song ngữ VI/EN
     let anchor = RectF { x: 0.0, y: 0.0, w: 100.0, h: 34.0 };
     for is_en in [false, true] {
         lang::set_english(is_en);
@@ -1374,7 +1308,6 @@ fn home_quota_overlay_manages_accounts_and_bilingual() {
     }
     lang::set_english(false);
 
-    // Xóa slot
     app.on(130, Msg::Do(0, Action::Home(Do::QuotaRemoveAccount(Tool::Antigravity, "Cong viec".into()))));
     assert_eq!(app.quotas.len(), 1);
     assert!(!app.saved.active_quota_account.contains_key("antigravity"));
@@ -1398,14 +1331,12 @@ fn home_edit_mode_grid_and_widget_drag_placement() {
     app.home.page = 0;
     app.on(10, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
 
-    // Edit mode renders drop grid inside backdrop and keeps frames non-overlapping & draggable.
     let edit_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
     check_frames(&ink, &edit_fs, sw, sh, "home-edit-drag-grid");
     let ws_before = edit_fs.iter().find(|f| f.id == Key::at("home-widget", "w-sys")).unwrap();
     assert!(ws_before.content.sort.is_some(), "widget root must carry sort_in in edit mode");
     let before_rect = ws_before.rect;
 
-    // Drag w-sys to bottom-right area (col=10, row=4 on 12x6 grid -> top-left [9, 3]).
     let wid = pilune_core::home::item_sort_id("w-sys");
     app.on(20, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Start))));
     app.on(
@@ -1418,7 +1349,6 @@ fn home_edit_mode_grid_and_widget_drag_placement() {
             )),
         ),
     );
-    // Preview renders cleanly while dragging.
     let drag_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
     check_frames(&ink, &drag_fs, sw, sh, "home-edit-drag-preview");
 
@@ -1457,7 +1387,6 @@ fn edit_toolbar_buttons_hit_and_edit_page_bar_geometry() {
         );
         assert!(edit_fs.iter().any(|f| f.id == Key::of("home-edit-toolbar")));
 
-        // Verify clicking the inner 56x56 icon inside each edit toolbar button resolves to its button action.
         let tb = edit_fs.iter().find(|f| f.id == Key::of("home-edit-toolbar")).unwrap();
         let laid = layout(&ink, &tb.content, tb.rect.w, tb.rect.h);
         let hit = pilune_ui::hit::build(&tb.content, &laid, (tb.rect.x, tb.rect.y), &HashMap::new());
@@ -1470,7 +1399,7 @@ fn edit_toolbar_buttons_hit_and_edit_page_bar_geometry() {
         assert_eq!(expected_actions.len(), 4, "toolbar must expose 4 buttons");
         for (btn_rect, action) in expected_actions {
             let cx_pt = tb.rect.x + btn_rect.x + btn_rect.w * 0.5;
-            let cy_pt = tb.rect.y + btn_rect.y + 28.0; // Center of the inner 56x56 hover circle
+            let cy_pt = tb.rect.y + btn_rect.y + 28.0;
             let ancestor = pilune_ui::hit::holding(&hit, cx_pt, cy_pt, |t| {
                 t.gesture(pilune_ui::node::Gesture::Click).is_some()
             })
@@ -1478,7 +1407,6 @@ fn edit_toolbar_buttons_hit_and_edit_page_bar_geometry() {
             assert_eq!(ancestor.gesture(pilune_ui::node::Gesture::Click), Some(&action));
         }
 
-        // Verify drag highlight over Next and Page(1) renders cleanly with zero overlaps.
         let first_id = app.config.home.pages[0].items[0].item_id().to_string();
         let sort_id = pilune_core::home::item_sort_id(&first_id);
         app.on(20, Msg::Do(0, Action::Home(Do::DragItem(sort_id, pilune_core::msg::Sorted::Start))));
@@ -1524,7 +1452,6 @@ fn add_widget_on_full_page_auto_places_and_renders_visibly() {
     let (sw, sh) = (1920.0_f32, 1080.0_f32);
     let mut app = make_home_app(&ink, sw as i32, sh as i32);
 
-    // Fill 12x6 page 0 completely (8 hero cells + 64 app cells).
     let full_items: Vec<HomeItem> = (0..64).map(|i| HomeItem::App { id: format!("app-{i}") }).collect();
     app.config.home.pages = vec![HomePage {
         id: "p-full".into(),
@@ -1576,7 +1503,6 @@ fn move_widget_between_pages_via_drag_and_context_menu() {
     app.home.page = 0;
     app.on(10, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
 
-    // Drag w-sys to Next (page 1).
     let wid = pilune_core::home::item_sort_id("w-sys");
     app.on(20, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Start))));
     app.on(
@@ -1598,7 +1524,6 @@ fn move_widget_between_pages_via_drag_and_context_menu() {
     check_frames(&ink, &p1_fs, sw, sh, "move-widget-p1");
     assert!(p1_fs.iter().any(|f| f.id == Key::at("home-widget", "w-sys")));
 
-    // Context menu on page 1 offers Move to previous page.
     app.home.context_menu = Some(HomeMenuTarget::Widget {
         id: "w-sys".into(),
         kind: HomeWidgetKind::SystemCard,
@@ -1610,14 +1535,12 @@ fn move_widget_between_pages_via_drag_and_context_menu() {
         "widget menu on page > 0 must offer Move to previous page: {menu_texts:?}"
     );
 
-    // Move back via Do::MoveItemPage(-1) and confirm it renders on page 0.
     app.on(30, Msg::Do(0, Action::Home(Do::MoveItemPage("w-sys".into(), -1))));
     assert_eq!(app.home.page, 0);
     let p0_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
     check_frames(&ink, &p0_fs, sw, sh, "move-widget-back-p0");
     assert!(p0_fs.iter().any(|f| f.id == Key::at("home-widget", "w-sys")));
 
-    // Drag w-sys back to page 1 via DragItem(Prev) from page 2 check omitted; drag via Page(1).
     app.on(40, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Start))));
     app.on(
         41,
@@ -1635,4 +1558,525 @@ fn move_widget_between_pages_via_drag_and_context_menu() {
     app.on(42, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Drop))));
     assert_eq!(app.home.page, 1);
     assert!(app.config.home.pages[1].items.iter().any(|it| it.item_id() == "w-sys"));
+}
+
+fn find_click_action(node: &Node<Action>, target: &Action) -> bool {
+    if node.on.iter().any(|(g, a)| *g == pilune_ui::node::Gesture::Click && a == target) {
+        return true;
+    }
+    if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &node.kind {
+        return k.iter().any(|c| find_click_action(c, target));
+    }
+    false
+}
+
+fn collect_node_texts(node: &Node<Action>, out: &mut Vec<String>) {
+    if let Kind::Text(s, _) = &node.kind {
+        out.push(s.clone());
+    }
+    if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &node.kind {
+        for c in k {
+            collect_node_texts(c, out);
+        }
+    }
+}
+
+fn find_text_color(node: &Node<Action>, want: &str) -> Option<pilune_core::color::Color> {
+    if let Kind::Text(s, _) = &node.kind
+        && s == want
+    {
+        return node.color;
+    }
+    if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &node.kind {
+        for c in k {
+            if let Some(col) = find_text_color(c, want) {
+                return Some(col);
+            }
+        }
+    }
+    None
+}
+
+fn find_node_by_key(node: &Node<Action>, key: Key) -> Option<&Node<Action>> {
+    if node.key == Some(key) {
+        return Some(node);
+    }
+    if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &node.kind {
+        for c in k {
+            if let Some(found) = find_node_by_key(c, key) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn drawer_contrast_and_empty_filter_reset() {
+    use pilune_core::color::{Color, WHITE};
+    use pilune_core::look::contrast_ratio;
+
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+    let (sw, sh) = (1920.0_f32, 1080.0_f32);
+    let anchor = RectF::default();
+    let dark_ink = Color::rgb(0x0b0e14);
+
+    for hex in [0x2563eb_u32, 0x3b82f6, 0x3dd6c6, 0x9d7cff, 0xff5c8a, 0x1e293b, 0x8ab4ff] {
+        let bg = Color::rgb(hex);
+        let best = contrast_ratio(WHITE, bg).max(contrast_ratio(dark_ink, bg));
+        assert!(best >= 4.5, "accent #{hex:06x} best contrast {best:.2} < 4.5");
+    }
+
+    let mut app = make_home_app(&ink, sw as i32, sh as i32);
+    app.on(10, Msg::Do(0, Action::Open(Place::Drawer)));
+
+    for hex in [0x3dd6c6_u32, 0x1e293b_u32, 0x8ab4ff_u32, 0x2563eb_u32] {
+        let accent = Color::rgb(hex);
+        app.themes[0].accent = accent;
+        let dr = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
+        let fg = find_text_color(&dr[0].content, "Tất cả").expect("active tab text color");
+        let ratio = contrast_ratio(fg, accent);
+        let expected = if contrast_ratio(WHITE, accent) >= contrast_ratio(dark_ink, accent) {
+            WHITE
+        } else {
+            dark_ink
+        };
+        assert_eq!(fg, expected, "accent #{hex:06x} picked wrong ink");
+        assert!(ratio >= 4.5, "accent #{hex:06x} rendered contrast {ratio:.2} < 4.5");
+    }
+
+    let other_cat = AppCategory::ALL
+        .into_iter()
+        .find(|&c| c != AppCategory::All)
+        .expect("non-All category");
+    app.on(15, Msg::Do(0, Action::Home(Do::DrawerTab(other_cat))));
+    app.on(16, Msg::Do(0, Action::Home(Do::DrawerColorFilter(Some(ColorBucket::Blue)))));
+    app.on(17, Msg::Do(0, Action::Home(Do::DrawerType("zzzzzz-nonexistent".into()))));
+
+    let dr_empty = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::Drawer, sw, anchor);
+    let empty_texts = collect_texts(&dr_empty, &ink);
+    assert!(empty_texts.iter().any(|t| t == "Xóa bộ lọc"), "missing reset button: {empty_texts:?}");
+    assert!(
+        dr_empty.iter().any(|f| find_click_action(&f.content, &Action::Home(Do::DrawerClearFilters))),
+        "reset button must dispatch DrawerClearFilters"
+    );
+
+    app.on(20, Msg::Do(0, Action::Home(Do::DrawerClearFilters)));
+    assert!(app.home.drawer_query.is_empty());
+    assert_eq!(app.home.drawer_color, None);
+    assert_eq!(app.home.drawer_tab, AppCategory::All);
+}
+
+#[test]
+fn widgets_expose_click_actions_and_quota_pagination() {
+    use pilune_core::data::{Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Tool};
+    use pilune_core::msg::{Card, ControlPage, Page};
+
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+    let (sw, sh) = (1920.0_f32, 1080.0_f32);
+    let mut app = make_home_app(&ink, sw as i32, sh as i32);
+
+    app.config.home.pages = vec![HomePage {
+        id: "p-actions".into(),
+        items: vec![
+            HomeItem::Widget { id: "w-clock".into(), kind: HomeWidgetKind::ClockLarge },
+            HomeItem::Widget { id: "w-focus".into(), kind: HomeWidgetKind::FocusCard },
+            HomeItem::Widget { id: "w-vol".into(), kind: HomeWidgetKind::VolumeCard },
+            HomeItem::Widget { id: "w-quota".into(), kind: HomeWidgetKind::QuotaCard },
+        ],
+        ..Default::default()
+    }];
+    app.home.page = 0;
+    app.quotas = (0..3)
+        .map(|i| Quota {
+            tool: Tool::Antigravity,
+            account: format!("acct-{i}@example.com"),
+            plan: Some("Pro".into()),
+            windows: vec![QuotaWindow {
+                kind: QuotaKind::FiveHours,
+                used: (i * 20 + 10) as u8,
+                resets_at: Some(sample::NOW + 3_600),
+            }],
+            source: QuotaSource::Tool,
+            state: QuotaState::Ok,
+            read_at: sample::NOW,
+        })
+        .collect();
+
+    let hs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    check_frames(&ink, &hs, sw, sh, "widget-click-actions");
+
+    let clock_f = hs.iter().find(|f| f.id == Key::at("home-widget", "w-clock")).unwrap();
+    assert!(find_click_action(&clock_f.content, &Action::Open(Place::Panel(Page::Timer))));
+
+    let focus_f = hs.iter().find(|f| f.id == Key::at("home-widget", "w-focus")).unwrap();
+    assert!(find_click_action(&focus_f.content, &Action::Open(Place::Panel(Page::Focus))));
+
+    let vol_f = hs.iter().find(|f| f.id == Key::at("home-widget", "w-vol")).unwrap();
+    assert!(find_click_action(&vol_f.content, &Action::Open(Place::Card(Card::Control(ControlPage::Sound)))));
+
+    let quota_f = hs.iter().find(|f| f.id == Key::at("home-widget", "w-quota")).unwrap();
+    let q_texts = collect_texts(std::slice::from_ref(quota_f), &ink);
+    assert!(q_texts.iter().any(|t| t.contains("Trang 1/2")), "missing pager pill: {q_texts:?}");
+    assert!(find_click_action(&quota_f.content, &Action::Home(Do::QuotaPageStep(1))));
+
+    app.on(30, Msg::Do(0, Action::Home(Do::QuotaPageStep(1))));
+    assert_eq!(app.home.quota_page, 1);
+}
+
+#[test]
+fn empty_non_hero_page_shows_onboarding_card() {
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+    let (sw, sh) = (1920.0_f32, 1080.0_f32);
+    let mut app = make_home_app(&ink, sw as i32, sh as i32);
+
+    app.config.home.pages = vec![
+        HomePage {
+            id: "p0".into(),
+            items: vec![HomeItem::App { id: "vscode".into() }],
+            ..Default::default()
+        },
+        HomePage {
+            id: "p1".into(),
+            items: Vec::new(),
+            ..Default::default()
+        },
+    ];
+    app.home.page = 1;
+    app.home.editing = false;
+
+    let fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    check_frames(&ink, &fs, sw, sh, "empty-onboarding");
+    let card = fs.iter().find(|f| f.id == Key::of("home-empty-page")).expect("missing onboarding card");
+    let texts = collect_texts(std::slice::from_ref(card), &ink);
+    assert!(texts.iter().any(|t| t == "Thêm tiện ích"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Thêm ứng dụng"), "{texts:?}");
+    assert!(find_click_action(&card.content, &Action::Open(Place::WidgetPicker)));
+    assert!(find_click_action(&card.content, &Action::Open(Place::Drawer)));
+
+    app.home.editing = true;
+    let fs_edit = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    assert!(!fs_edit.iter().any(|f| f.id == Key::of("home-empty-page")));
+
+    app.home.editing = false;
+    app.config.home.pages[1].items.push(HomeItem::App { id: "vscode".into() });
+    let fs_nonempty = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    assert!(!fs_nonempty.iter().any(|f| f.id == Key::of("home-empty-page")));
+}
+
+#[test]
+fn widget_picker_search_filter_back_and_other_page_badge() {
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+    let (sw, sh) = (1920.0_f32, 1080.0_f32);
+    let anchor = RectF::default();
+    let mut app = make_home_app(&ink, sw as i32, sh as i32);
+
+    app.config.home.pages = vec![
+        HomePage {
+            id: "p0".into(),
+            items: vec![HomeItem::Widget { id: "w-weather".into(), kind: HomeWidgetKind::WeatherCard }],
+            ..Default::default()
+        },
+        HomePage {
+            id: "p1".into(),
+            items: Vec::new(),
+            ..Default::default()
+        },
+    ];
+    app.home.page = 1;
+    app.on(10, Msg::Do(0, Action::Open(Place::WidgetPicker)));
+
+    let wp = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::WidgetPicker, sw, anchor);
+    check_frames(&ink, &wp, sw, sh, "wp-other-page");
+    let weather_card = wp
+        .iter()
+        .find_map(|f| find_node_by_key(&f.content, Key::at("wp-card", HomeWidgetKind::WeatherCard.key_name())))
+        .expect("WeatherCard in picker");
+    let mut wc_texts = Vec::new();
+    collect_node_texts(weather_card, &mut wc_texts);
+    assert!(wc_texts.iter().any(|t| t == "Trang 1"), "missing other-page badge: {wc_texts:?}");
+
+    app.on(20, Msg::Do(0, Action::Home(Do::WidgetPickerType("thoi tiet".into()))));
+    let wp_q = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::WidgetPicker, sw, anchor);
+    check_frames(&ink, &wp_q, sw, sh, "wp-search");
+    assert!(
+        wp_q.iter().any(|f| find_node_by_key(&f.content, Key::at("wp-card", HomeWidgetKind::WeatherCard.key_name())).is_some())
+    );
+    assert!(
+        !wp_q.iter().any(|f| find_node_by_key(&f.content, Key::at("wp-card", HomeWidgetKind::QuickLock.key_name())).is_some())
+    );
+
+    app.on(30, Msg::Do(0, Action::Home(Do::WidgetPickerCat(Some(WidgetCategory::Quick)))));
+    let wp_empty = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::WidgetPicker, sw, anchor);
+    check_frames(&ink, &wp_empty, sw, sh, "wp-empty");
+    let empty_texts = collect_texts(&wp_empty, &ink);
+    assert!(empty_texts.iter().any(|t| t == "Xóa bộ lọc"), "{empty_texts:?}");
+    assert!(wp_empty.iter().any(|f| find_click_action(&f.content, &Action::Home(Do::WidgetPickerClear))));
+
+    app.on(40, Msg::Do(0, Action::Back));
+    assert!(app.home.picker_query.is_empty());
+    assert_eq!(app.home.picker_cat, Some(WidgetCategory::Quick));
+    assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::WidgetPicker));
+
+    app.on(41, Msg::Do(0, Action::Back));
+    assert_eq!(app.home.picker_cat, None);
+    assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::WidgetPicker));
+
+    app.on(42, Msg::Do(0, Action::Back));
+    assert!(app.open.is_none());
+}
+
+#[test]
+fn toggle_home_enabled_syncs_desktop_icons_and_hello_settings() {
+    use pilune_core::msg::Effect;
+    use pilune_core::settings::{Settings, Tab};
+
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+    let mut app = make_home_app(&ink, 1920, 1080);
+
+    app.config.home.enabled = true;
+    app.config.home.hide_desktop_icons = true;
+    app.on(10, Msg::Do(0, Action::Open(Place::WidgetPicker)));
+    app.home.editing = true;
+    app.home.selected = vec!["vscode".into()];
+    let sort_id = pilune_core::home::item_sort_id("w-sys");
+    app.on(11, Msg::Do(0, Action::Home(Do::DragItem(sort_id, pilune_core::msg::Sorted::Start))));
+
+    let fx_off = app.on(20, Msg::Do(0, Action::Home(Do::ToggleEnabled(false))));
+    assert!(fx_off.contains(&Effect::DesktopIcons(false)), "expected DesktopIcons(false): {fx_off:?}");
+    assert!(!app.config.home.enabled);
+    assert!(app.open.is_none());
+    assert!(!app.home.editing);
+    assert!(app.home.selected.is_empty());
+    assert!(app.home.drag.is_none());
+
+    let fx_on = app.on(30, Msg::Do(0, Action::Home(Do::ToggleEnabled(true))));
+    assert!(app.config.home.enabled);
+    assert!(fx_on.contains(&Effect::DesktopIcons(true)), "expected DesktopIcons(true): {fx_on:?}");
+
+    let hello_node = pilune::view::settings::settings(
+        &Cx::new(&app, 0, &ink),
+        &Settings { tab: Tab::Hello, ..Settings::default() },
+    );
+    let mut texts = Vec::new();
+    collect_node_texts(&hello_node, &mut texts);
+    assert!(texts.iter().any(|t| t == "Màn hình chính"), "Hello tab missing Home toggle: {texts:?}");
+}
+
+fn find_rust_comments(src: &str) -> Vec<(usize, &'static str)> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut line = 1usize;
+    let mut hits = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if b == b'r' || b == b'b' || b == b'c' {
+            let mut j = i;
+            if bytes[j] == b'b' || bytes[j] == b'c' {
+                j += 1;
+            }
+            if j < len && bytes[j] == b'r' {
+                let mut hashes = 0usize;
+                let mut k = j + 1;
+                while k < len && bytes[k] == b'#' {
+                    hashes += 1;
+                    k += 1;
+                }
+                if k < len && bytes[k] == b'"' {
+                    i = k + 1;
+                    while i < len {
+                        if bytes[i] == b'\n' {
+                            line += 1;
+                            i += 1;
+                        } else if bytes[i] == b'"' {
+                            let mut h = 0usize;
+                            while h < hashes && i + 1 + h < len && bytes[i + 1 + h] == b'#' {
+                                h += 1;
+                            }
+                            if h == hashes {
+                                i += 1 + hashes;
+                                break;
+                            }
+                            i += 1;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    continue;
+                }
+            }
+            if j < len && bytes[j] == b'"' && (b == b'b' || b == b'c') {
+                i = j + 1;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        if i + 1 < len && bytes[i + 1] == b'\n' {
+                            line += 1;
+                        }
+                        i = (i + 2).min(len);
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        if bytes[i] == b'\n' {
+                            line += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            if b == b'b' && i + 1 < len && bytes[i + 1] == b'\'' {
+                i += 2;
+                if i < len && bytes[i] == b'\\' {
+                    i += 1;
+                    while i < len && bytes[i] != b'\'' {
+                        if bytes[i] == b'\n' {
+                            line += 1;
+                        }
+                        i += 1;
+                    }
+                } else if i < len {
+                    i += 1;
+                }
+                if i < len && bytes[i] == b'\'' {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if b == b'"' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    if i + 1 < len && bytes[i + 1] == b'\n' {
+                        line += 1;
+                    }
+                    i = (i + 2).min(len);
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    if bytes[i] == b'\n' {
+                        line += 1;
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b == b'\'' {
+            if i + 1 < len && bytes[i + 1] == b'\\' {
+                let mut k = i + 2;
+                while k < len && bytes[k] != b'\'' && bytes[k] != b'\n' && k - i <= 12 {
+                    k += 1;
+                }
+                if k < len && bytes[k] == b'\'' {
+                    i = k + 1;
+                    continue;
+                }
+            } else if i + 1 < len {
+                let rest = &src[i + 1..];
+                let mut ch_it = rest.chars();
+                if let Some(ch) = ch_it.next()
+                    && ch != '\''
+                    && ch != '\n'
+                    && ch_it.next() == Some('\'')
+                {
+                    i += 1 + ch.len_utf8() + 1;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len {
+            if bytes[i + 1] == b'/' {
+                hits.push((line, "//"));
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                hits.push((line, "/*"));
+                i += 2;
+                let mut depth = 1usize;
+                while i < len && depth > 0 {
+                    if bytes[i] == b'\n' {
+                        line += 1;
+                        i += 1;
+                    } else if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    hits
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n == "target") {
+                continue;
+            }
+            collect_rs_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn no_source_comments_remain_in_workspace_crates() {
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    collect_rs_files(&crates_dir, &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "no .rs files found under {}", crates_dir.display());
+
+    let mut violations = Vec::new();
+    for path in files {
+        let src = std::fs::read_to_string(&path).unwrap();
+        for (line, kind) in find_rust_comments(&src) {
+            violations.push(format!("{}:{line} ({kind})", path.display()));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "found {} comment(s) in crates/**/*.rs:\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
 }

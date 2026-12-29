@@ -1,15 +1,11 @@
-//! Giải mã gói tin `WM_COPYDATA` của khay hệ thống (thêm/sửa/xoá icon và hỏi vị trí).
-
 use pilune_core::data::Rect;
 use windows::Win32::UI::Shell::{
     NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIS_HIDDEN, NOTIFY_ICON_DATA_FLAGS,
 };
 use windows::core::GUID;
 
-/// Chữ ký đầu gói tin nội bộ mà `shell32.dll` gửi tới `Shell_TrayWnd`.
 const TRAY_SIGNATURE: u32 = 0x3475_3423;
 
-/// Các GUID icon hệ thống của Windows đã có trên cụm trạng thái của Pilune (loa, mạng, pin).
 pub const GUID_VOLUME: u128 = 0x7820ae73_23e3_4229_82c1_e41cb67d5b9c;
 pub const GUID_NETWORK: u128 = 0x7820ae74_23e3_4229_82c1_e41cb67d5b9c;
 pub const GUID_POWER: u128 = 0x7820ae75_23e3_4229_82c1_e41cb67d5b9c;
@@ -42,7 +38,6 @@ pub struct IconMsg {
     pub version: Option<u32>,
 }
 
-/// Hai phần mà `Shell_NotifyIconGetRect` hỏi lần lượt: cỡ `(w, h)` rồi góc trên trái `(x, y)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RectPart {
     Pos,
@@ -73,7 +68,6 @@ fn read_guid(b: &[u8], offset: usize) -> Option<u128> {
     Some(g.to_u128())
 }
 
-/// Đổi GUID sang dạng chữ thường chuẩn, khớp giữa gói tin và khoá lưu trong cấu hình.
 pub fn format_guid(g: u128) -> String {
     let v = GUID::from_u128(g);
     format!(
@@ -92,7 +86,6 @@ pub fn format_guid(g: u128) -> String {
     )
 }
 
-/// Đọc GUID dạng `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}` hoặc không ngoặc nhọn.
 pub fn parse_guid(s: &str) -> Option<u128> {
     let trimmed = s.trim();
     let inner = trimmed.strip_prefix('{').and_then(|x| x.strip_suffix('}')).unwrap_or(trimmed);
@@ -130,8 +123,6 @@ pub fn is_ignored_exe(exe: &str) -> bool {
     matches!(exe, "sndvolsso.dll" | "pnidui.dll" | "batmeter.dll")
 }
 
-/// Giải mã gói `WM_COPYDATA` có `dwData == 1` (`Shell_NotifyIconW`).
-/// Độ lệch tính từ đầu `lpData`, bao gồm 8 byte tiêu đề (đã đo trên Windows 11 x64 ở Đợt 0).
 pub fn parse_icon(data: &[u8]) -> Option<IconMsg> {
     let size = word(data, 8)? as usize;
     if size < 152 {
@@ -182,9 +173,6 @@ pub fn parse_icon(data: &[u8]) -> Option<IconMsg> {
     Some(IconMsg { op, key, hwnd, uid, callback, icon, tip, hidden, version })
 }
 
-/// Giải mã gói `WM_COPYDATA` có `dwData == 3` (`Shell_NotifyIconGetRect`).
-/// Đã đo trên Windows 11 x64: 40 byte gồm chữ ký, mã phần (1 = vị trí, 2 = kích thước),
-/// `cbSize = 32`, 4 byte đệm, `hwnd` 32 bit, `uid`, và `guidItem` 16 byte.
 pub fn parse_rect_query(data: &[u8]) -> Option<RectQuery> {
     let size = word(data, 8)? as usize;
     if size < 32 {
@@ -206,7 +194,6 @@ pub fn parse_rect_query(data: &[u8]) -> Option<RectQuery> {
     Some(RectQuery { part, key })
 }
 
-/// Đóng gói cặp toạ độ 16 bit có dấu thành giá trị trả về của `WM_COPYDATA` cho `Shell_NotifyIconGetRect`.
 pub fn pack_rect_part(rect: Rect, part: RectPart) -> isize {
     let (lo, hi) = match part {
         RectPart::Pos => (rect.x, rect.y),

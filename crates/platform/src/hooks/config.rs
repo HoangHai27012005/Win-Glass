@@ -1,4 +1,3 @@
-//! Chỉ sửa các đoạn thuộc Pilune. Vị trí RawValue tính trên bản che ghi chú cùng số byte.
 use super::EVENTS;
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -86,7 +85,6 @@ fn ours(raw: &str, tool: &str) -> bool {
     v == serde_json::from_str::<Value>(&expected).unwrap()
 }
 
-// Dấu cách và tab sau dấu hai chấm nhận biết khoá do Pilune tạo khi gỡ mục cuối.
 fn member(key: &str) -> String {
     format!("\"{key}\": \t")
 }
@@ -203,10 +201,7 @@ pub(super) fn update(path: &Path, tool: &str, exe: &str, on: Option<bool>) -> io
         let has = edit(&mut s, key, tool, &command, on)?;
         (all, any) = (all && has, any || has);
     }
-    // Chỉ đọc: còn một dòng của Pilune là công cụ vẫn đang gửi tin, nên coi là đang bật.
     let all = if on.is_none() { any } else { all };
-    // Đánh dấu tệp mới ngay sau khoá do Pilune chèn. Không dựa vào việc
-    // bản sao còn tồn tại để quyết định có được xoá tệp hay không.
     const CREATED: &str = "{\"hooks\": \t\t";
     if old.is_none() {
         s.insert(1 + member("hooks").len(), '\t');

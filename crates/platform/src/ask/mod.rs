@@ -1,4 +1,3 @@
-//! Chỉ tạo luồng khi gửi. Luồng điều phối giữ Job để dừng được cả khi stdout đang chờ.
 use pilune_core::t;
 use crate::{http, quota, secrets, worker};
 use pilune_core::{
@@ -136,7 +135,6 @@ pub fn start(c: ChatConfig, req: Request, emit: Emit) -> Run {
             if total > 65536 {
                 return Err(long());
             }
-            // Codex exec có thể chỉ xuất một item.completed cho toàn bộ tin.
             if c.provider == Provider::Codex && pending.len() > 100 {
                 let chunk = (pending.chars().count() / 16).max(64);
                 let mut rest = pending.as_str();

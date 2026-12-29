@@ -1,4 +1,3 @@
-//! Đăng nhập trên trình duyệt hệ thống. Không chuyển lỗi mạng hay phản hồi thô lên giao diện.
 mod openrouter;
 use pilune_core::t;
 use crate::{
@@ -53,7 +52,6 @@ pub fn request(url: &str, body: Option<(&str, &str)>) -> Result<Value> {
 }
 fn random() -> Result<String> {
     let mut bytes = [0; 32];
-    // SAFETY: Windows ghi đúng độ dài vùng đệm, dùng bộ sinh số của hệ thống.
     unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
         .ok()
         .map_err(|_| t!("Không tạo được số ngẫu nhiên", "Random number failed"))?;
@@ -231,7 +229,6 @@ struct Saved {
     refresh: String,
     until: u64,
 }
-/// Ứng dụng Desktop đã đăng ký sẵn. Các điểm cuối do mã ứng dụng xác định.
 pub struct Fixed<'a> {
     pub id: &'a str,
     pub secret: &'a str,
@@ -243,7 +240,6 @@ pub struct Fixed<'a> {
     pub consent_offline: bool,
 }
 
-/// Chỉ cất mã làm mới. Mã truy cập Graph có thể vượt giới hạn một mục Credential Manager.
 #[derive(Default)]
 pub struct Access {
     token: String,
@@ -447,7 +443,6 @@ impl<'a> Flow<'a> {
         Ok((Access { token: s.access, until: s.until }, json!([self.binding, s.refresh]).to_string()))
     }
 
-    /// Bên gọi giữ khoá từ khi đọc đến khi ghi xong mã mới, kể cả khi gỡ tài khoản.
     pub fn refresh_fixed(&self, raw: &str) -> Result<(Access, String)> {
         let c = self.fixed.ok_or(bad())?;
         let mut s = Saved {
@@ -499,7 +494,6 @@ impl<'a> Flow<'a> {
         })
     }
 
-    /// Trả về trước khi cất để bên gọi xác minh đúng tài khoản và quyền.
     pub fn login_fixed(&self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<(Access, String)> {
         self.fixed.ok_or(bad())?;
         self.authorize(cancel, open, |mut s, v| {
@@ -538,7 +532,6 @@ impl<'a> Flow<'a> {
         }
         s.binding = self.binding.clone();
         s.port = addr.port();
-        // Giữ đăng ký nếu trình duyệt không mở được hoặc người dùng từ chối.
         if self.fixed.is_none() && s.access.is_empty() {
             self.save(&s)?;
         }
@@ -613,7 +606,6 @@ impl<'a> Flow<'a> {
         result
     }
 }
-/// Mã gọi chọn địa chỉ thu hồi, không lấy địa chỉ từ file cấu hình.
 pub fn revoke_fixed(raw: &str, endpoint: &str) -> Result<()> {
     let (_, token): (String, String) = serde_json::from_str(raw).map_err(|_| bad())?;
     if !https(endpoint) {

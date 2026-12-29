@@ -1,5 +1,3 @@
-//! Control Center và các trang con.
-
 use pilune_core::{t, tf};
 use pilune_core::color::{BLACK, Color, MUTED, OK, TILE, WARN, WHITE};
 use pilune_core::control::Awake;
@@ -17,19 +15,15 @@ use super::{Cx, ellipsis, single_line, small_button, speaker_icon, wifi_icon};
 const W: f32 = 380.0;
 const PAD: f32 = 12.0;
 const GAP: f32 = 10.0;
-/// Hai cột của trang chính.
 const HALF: f32 = 173.0;
 const FULL: f32 = W - 2.0 * PAD;
-/// Lề trong của một ô.
 const INNER: f32 = 13.0;
 const CARD_TOP: f32 = 52.0;
 const EDGE: f32 = 14.0;
-/// Icon nằm trên phần trắng của thanh trượt.
 const ON_WHITE: Color = Color::rgb(0x3a3a3c);
 const SHADE: Color = WHITE.alpha(0.15);
 const HOVER: Color = WHITE.alpha(0.07);
 
-/// Rộng 380, bo 30. Nền và góc bo đặt ở nút gốc như các thẻ khác.
 pub fn control(cx: &Cx, page: ControlPage) -> Node<Action> {
     let kids = match page {
         ControlPage::Main => main(cx),
@@ -55,8 +49,6 @@ pub fn control(cx: &Cx, page: ControlPage) -> Node<Action> {
         .radius(30.0)
 }
 
-// ---- Mảnh dùng chung ----
-
 fn blank(w: f32, h: f32) -> Node<Action> {
     Node::new(Kind::Space).size(w, h)
 }
@@ -65,7 +57,6 @@ fn go(page: ControlPage) -> Action {
     Action::Open(Place::Card(Card::Control(page)))
 }
 
-/// Tên của ô, dòng thấp hơn chữ thường để hai dòng vừa 34 px.
 fn tight(s: &str) -> Node<Action> {
     Node::new(Kind::Text(single_line(s), TextStyle { line: 1.2, ..TextStyle::new(14.0, 600) }))
 }
@@ -74,7 +65,6 @@ fn tile(kids: Vec<Node<Action>>) -> Node<Action> {
     col(kids).pad(INNER, 12.0, INNER, 12.0).bg(TILE).radius(18.0)
 }
 
-/// Tiêu đề của ô. `more` là chữ bên phải và trang nó mở.
 fn head(name: &str, right: Node<Action>) -> Node<Action> {
     row([text(name, 13.0, 600).color(MUTED), space(), right]).h(Len::Px(16.25)).pad(0.0, 0.0, 0.0, 0.0)
 }
@@ -84,7 +74,6 @@ fn more(label: &str, page: ControlPage) -> Node<Action> {
 }
 
 fn more_max(label: &str, page: ControlPage, max_w: f32) -> Node<Action> {
-    // Vùng bấm rộng hơn chữ, nhưng chữ vẫn thẳng lề với ô.
     row([ellipsis(label, 13.0, 600).max_w(max_w), icon("f-chevron-right", 13.0).color(MUTED)])
         .h(Len::Px(32.25))
         .gap(3.0)
@@ -92,7 +81,6 @@ fn more_max(label: &str, page: ControlPage, max_w: f32) -> Node<Action> {
         .button(label, go(page))
 }
 
-/// Nút tròn bật tắt. Màu nhấn nở ra từ giữa.
 fn round(cx: &Cx, key: Key, image: &'static str, on: bool) -> Node<Action> {
     let d = if on { 34.0 } else { 0.0 };
     let glow = Node::new(Kind::Space).size(d, d).bg(cx.theme().accent).radius(17.0).key(key, Motion::Stretch);
@@ -109,7 +97,6 @@ fn round_button(cx: &Cx, name: &str, image: &'static str, on: bool, action: Acti
 }
 
 fn switch(cx: &Cx, name: &str, on: bool, action: Action) -> Node<Action> {
-    // Vùng bấm cao 28 px, công tắc vẽ 25 px.
     row([super::cards::switch(cx, name, on)]).center().size(42.0, 28.0).button(name, action)
 }
 
@@ -126,7 +113,6 @@ fn percent(v: f32) -> u8 {
 }
 
 impl Slider {
-    /// Thanh dày có icon. Các phần động là lớp màu trơn riêng, nên kéo không phải vẽ lại gì.
     fn thick(self, image: Node<Action>) -> Node<Action> {
         let at = 16.0 + (self.w - 32.0) * f32::from(self.value.min(100)) / 100.0;
         let part = |name: &str, w: f32, h: f32, c: Color| {
@@ -166,7 +152,6 @@ trait Named {
 }
 
 impl Named for Node<Action> {
-    /// Tên cho công cụ hỗ trợ, không hiện khi rê chuột.
     fn tip_name(mut self, name: String) -> Self {
         self.label = Some(name);
         self
@@ -198,7 +183,6 @@ fn note(s: &str) -> Node<Action> {
     row([text(s, 13.0, 500).color(MUTED)]).pad(4.0, 6.0, 4.0, 6.0)
 }
 
-/// Danh sách chỉ chọn được một dòng. Nền của dòng đang chọn trượt theo.
 fn choices(cx: &Cx, key: &str, rows: Vec<(&'static str, String, bool, Action)>) -> Node<Action> {
     let picked = rows.iter().position(|r| r.2);
     let mark = picked.map(|i| {
@@ -231,8 +215,6 @@ fn screen_name(monitor: usize) -> String {
     }
 }
 
-// ---- Trang chính ----
-
 fn main(cx: &Cx) -> Vec<Node<Action>> {
     let mut rows = vec![top(cx)];
     rows.extend(screens(cx));
@@ -246,7 +228,6 @@ fn main(cx: &Cx) -> Vec<Node<Action>> {
     out
 }
 
-/// Nút tròn bên trái, hai dòng chữ bên phải. Chữ mở trang con khi có.
 fn radio(cx: &Cx, name: &str, sub: &str, image: &'static str, on: bool, set: Action, page: Option<ControlPage>) -> Node<Action> {
     let words = col([tight(name), ellipsis(sub, 12.0, 500).color(MUTED)]).grow();
     let mut kids = vec![words];
@@ -485,7 +466,6 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     let battery = (!known.is_empty()).then(|| {
         let title = if cx.app.battery.is_some() { t!("Pin", "Battery") } else { t!("Pin thiết bị", "Devices") };
         let limit = if w == HALF { 3 } else { 6 };
-        // Không đủ chỗ thì thiết bị sắp hết pin đứng trước, chỉ sau pin của máy.
         if known.len() > limit {
             known.sort_by_key(|d| (d.id != "system", d.charging || !d.is_low()));
         }
@@ -547,10 +527,8 @@ fn battery_ring(cx: &Cx, d: &DeviceBattery) -> Node<Action> {
     .tip(format!("{} · {}", d.name, battery_status(d)))
 }
 
-/// Nhiều nút hơn thì xuống hàng.
 const PER_ROW: usize = 4;
 
-/// Các nút cạnh nhau, chỉ chọn một. Nút không có icon thì hiện tên.
 fn segments(key: &str, w: f32, h: f32, picked: usize, all: Vec<(Option<&'static str>, String, Action)>) -> Node<Action> {
     let rows = all.len().div_ceil(PER_ROW) as f32;
     let n = all.len().min(PER_ROW) as f32;
@@ -601,9 +579,6 @@ fn actions(cx: &Cx) -> Node<Action> {
     row(Vec::from(cells)).pad(0.0, 4.0, 0.0, 2.0)
 }
 
-// ---- Trang Wi-Fi ----
-
-/// Một dòng thiết bị hoặc mạng: icon tròn, tên, dòng phụ, nút.
 fn entry(cx: &Cx, image: &'static str, on: bool, name: &str, sub: Node<Action>, button: Node<Action>) -> Node<Action> {
     row([
         round(cx, Key::at("control-entry", name), image, on),
@@ -759,7 +734,6 @@ fn mask(prefix: u8) -> String {
     std::net::Ipv4Addr::from(bits).to_string()
 }
 
-/// Địa chỉ dài, bấm cả dòng để chép. Không vừa thì xuống dòng chứ không cắt.
 fn address(name: &'static str, said: &'static str, value: String) -> Node<Action> {
     let label = text(name, 14.0, 500).color(MUTED);
     let copy = icon("f-copy", 14.0).color(MUTED);
@@ -796,7 +770,6 @@ fn network(cx: &Cx, n: &WifiNet) -> Node<Action> {
     col(kids).bg(TILE).radius(12.0)
 }
 
-/// Ô mật khẩu, nút mắt để xem chữ đang gõ, và nút Nối.
 fn password(cx: &Cx, j: &Joining) -> Node<Action> {
     let field = Node::new(Kind::Input {
         hint: t!("Mật khẩu Wi-Fi", "Wi-Fi password").into(),
@@ -831,8 +804,6 @@ fn password(cx: &Cx, j: &Joining) -> Node<Action> {
         .button(t!("Nối mạng này", "Join network"), Action::Wifi(Do::Join));
     row([field, join]).gap(8.0).pad(10.0, 0.0, 10.0, 10.0)
 }
-
-// ---- Trang Bluetooth ----
 
 use pilune_core::bluetooth::{Do as Bt, Failure, Pending, Prompt, Step};
 
@@ -954,8 +925,6 @@ fn pairing(p: &Pending, serial: u64) -> Node<Action> {
     tile(kids).gap(12.0)
 }
 
-// ---- Trang âm thanh ----
-
 fn sound(cx: &Cx) -> Vec<Node<Action>> {
     let vol = cx.app.volume;
     let shown = if vol.muted { 0 } else { vol.level };
@@ -1021,8 +990,6 @@ fn mix(image: Node<Action>, gap: f32, name: &str, slider: Slider) -> Node<Action
     .pad(10.0, 0.0, 6.0, 0.0)
 }
 
-// ---- Trang màn hình ----
-
 fn display(cx: &Cx) -> Vec<Node<Action>> {
     let mut out = vec![back(t!("Màn hình", "Display"), None)];
     let Some(d) = &cx.app.control.displays else {
@@ -1077,7 +1044,6 @@ fn screen(cx: &Cx, s: &Display) -> Node<Action> {
         let key = format!("control-rate/{}", s.monitor);
         kids.push(below(segments(&key, inner, 34.0, picked, all.collect()), GAP));
     }
-    // Tần số vẫn như cũ nghĩa là Windows chưa đổi, hoặc không đổi được.
     if let Some(r) = cx.app.control.rate_checks.iter().find(|r| r.monitor == s.monitor && r.old != s.hz) {
         let left = r.until.saturating_sub(cx.app.now).div_ceil(1_000);
         let ask = text(tf!("Giữ {} Hz? Trở lại sau {left} giây", "Keep {} Hz? Revert in {left}s", s.hz), 13.0, 500).grow();
@@ -1086,8 +1052,6 @@ fn screen(cx: &Cx, s: &Display) -> Node<Action> {
     }
     tile(kids)
 }
-
-// ---- Trang nguồn ----
 
 fn power_page(cx: &Cx) -> Vec<Node<Action>> {
     let c = &cx.app.control;
@@ -1127,8 +1091,6 @@ fn power_page(cx: &Cx) -> Vec<Node<Action>> {
     out.push(below(more, 14.0));
     out
 }
-
-// ---- Trang giữ máy thức ----
 
 fn awake(cx: &Cx) -> Vec<Node<Action>> {
     let now = cx.app.control.awake;

@@ -1,4 +1,3 @@
-//! Phát lại trên desktop riêng. Chỉ bài khởi động đọc danh mục và tên, không in nội dung.
 use super::*;
 use pilune_core::{
     data::{Bitmap, Pic, Tool},
@@ -19,7 +18,6 @@ use windows::Win32::{
 fn pump() {
     let _span = span("dispatch");
     let mut msg = MSG::default();
-    // SAFETY: Chỉ xử lý tin của luồng thử.
     unsafe {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -46,7 +44,6 @@ fn cpu() -> Duration {
 
 fn cycles() -> u64 {
     let mut n = 0;
-    // SAFETY: Chỉ đọc bộ đếm luồng thử, n là vùng ghi hợp lệ.
     unsafe {
         windows::Win32::System::WindowsProgramming::QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap();
     }
@@ -63,7 +60,6 @@ impl Drop for CountCycles<'_> {
 
 fn cpu_parts() -> (Duration, Duration) {
     let [mut a, mut b, mut k, mut u] = [FILETIME::default(); 4];
-    // SAFETY: Bốn vùng ghi còn sống, dùng handle giả của chính luồng đo.
     unsafe { GetThreadTimes(GetCurrentThread(), &mut a, &mut b, &mut k, &mut u).unwrap() };
     let ticks = |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
     (Duration::from_nanos(ticks(k) * 100), Duration::from_nanos(ticks(u) * 100))
@@ -344,7 +340,6 @@ fn minute(ui: &Rc<Ui>, music: bool) {
     let main = cpu() - before;
     eprintln!("nhạc {music} sóng {steps} lời {lines} CPU {main:.2?} tổng {elapsed:.2?}");
     let totals = take();
-    // Giữ dư địa cho sai khác nền tảng, nhưng không cho dựng lại theo từng nhịp.
     assert!(totals["pill"].0 <= if music { 50 } else { 10 });
     assert!(totals["bar"].0 <= if music { 22 } else { 10 });
     assert!(totals["paint"].0 <= if music { 220 } else { 120 });
@@ -360,7 +355,6 @@ fn minute(ui: &Rc<Ui>, music: bool) {
 #[ignore = "đo chu kỳ trên desktop riêng, dùng dữ liệu mẫu"]
 fn closed_cycles() {
     let name = windows::core::HSTRING::from(format!("PiluneCycles{}", std::process::id()));
-    // SAFETY: Chỉ tạo cửa sổ ngoài màn hình trên desktop không nhận nhập liệu.
     unsafe {
         let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
         SetThreadDesktop(desk).unwrap();
@@ -476,7 +470,6 @@ fn measured_startup() {
 
 fn replay(serial: Option<bool>) {
     let name = windows::core::HSTRING::from(format!("PiluneTimings{}", std::process::id()));
-    // SAFETY: Desktop riêng trên luồng chưa tạo HWND, không chuyển desktop nhập liệu.
     unsafe {
         let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
         SetThreadDesktop(desk).unwrap();
@@ -492,7 +485,6 @@ fn replay(serial: Option<bool>) {
     let ui = Ui::new().unwrap();
     let ready = start.elapsed();
     if let Some(serial) = serial {
-        // Files đã lấy thư mục này ở cả hai bản, chỉ tính phần đọc bổ sung.
         let dir = Files::local_dir();
         let wait = Instant::now();
         let data = if serial {
@@ -537,7 +529,6 @@ fn cpu_working() {
     use pilune_ui::measure::take_cycles;
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL};
     let name = windows::core::HSTRING::from(format!("PiluneWork{}", std::process::id()));
-    // SAFETY: Desktop mới, không thay đổi desktop nhập liệu.
     unsafe {
         let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
         SetThreadDesktop(desk).unwrap();
@@ -558,7 +549,6 @@ fn cpu_working() {
             for i in 0..10 * hz {
                 let offset = if msg == WM_NCHITTEST { -16000 } else { 0 };
                 let pt = ((offset + 16) << 16) | ((offset + i % 1920) & 65535);
-                // SAFETY: Chỉ gửi số nguyên vào HWND thử.
                 unsafe { SendMessageW(pair.bar.win.hwnd(), msg, Some(WPARAM(0)), Some(LPARAM(pt))) };
             }
             eprintln!("msg {msg} {hz} {}", cycles() - start);
@@ -599,7 +589,6 @@ fn cpu_working() {
 fn measured_messages() {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowThreadProcessId, WM_NULL};
     let name = windows::core::HSTRING::from(format!("PiluneMessages{}", std::process::id()));
-    // SAFETY: Chỉ tạo cửa sổ mẫu trên desktop mới, không chuyển desktop nhập liệu.
     unsafe {
         let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
         SetThreadDesktop(desk).unwrap();
@@ -618,7 +607,6 @@ fn measured_messages() {
         eprintln!("UI {label} {n} lượt, nhân {:?}, ứng dụng {:?}", kernel - k, user - u);
     };
     measure("bơm rỗng", 100_000, &mut pump);
-    // SAFETY: Mọi thao tác giới hạn ở HWND mẫu thuộc luồng thử.
     unsafe {
         measure("gửi và bơm", 100_000, &mut || {
             PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)).unwrap();

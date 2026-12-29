@@ -1,6 +1,3 @@
-//! Ba trang mở rộng của Trình quản lý tác vụ: Lịch sử, Kết nối và Khởi động.
-//! Tái sử dụng chung kiểu vẽ, bảng ảo, thanh cuộn, ô tìm kiếm và menu chuột phải từ `view/taskmgr.rs`.
-
 use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::{Clock, Unix};
@@ -28,8 +25,6 @@ use crate::view::cards::blank;
 use crate::view::{Cx, ellipsis};
 
 type N = Node<Action>;
-
-// ---- Định dạng mốc giờ địa phương cho trục thời gian Lịch sử ----
 
 fn clock_offset_secs(c: &Clock) -> i64 {
     if c.year == 0 || c.month == 0 || c.day == 0 || c.unix == 0 {
@@ -167,10 +162,6 @@ fn search_field(
         .grow()
 }
 
-// ============================================================================
-// 1. TRANG LỊCH SỬ
-// ============================================================================
-
 pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f32) -> N {
     let inner_w = content_w - PAD * 2.0;
     let body_h = (win_h - HEAD_H - 12.0).max(320.0);
@@ -178,7 +169,6 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
     let recording_on = cx.app.config.task_manager.history;
     let offset = clock_offset_secs(&cx.app.clock);
 
-    // Thanh công cụ trên cùng: 1 giờ / 24 giờ / 7 ngày / 30 ngày + chú thích Ngủ / Tắt máy.
     let range_seg = segmented(
         &HistoryRange::ALL,
         tm.history_range,
@@ -236,7 +226,6 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
             .h(Len::Px(win_h - HEAD_H));
     }
 
-    // Chọn bản ghi đang xem chi tiết: ưu tiên `history_selected_ts`, mặc định bản ghi mới nhất.
     let selected = tm
         .history_selected_ts
         .and_then(|ts| slice.iter().copied().find(|r| r.ts == ts))
@@ -248,7 +237,6 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
     let chart_h = if compact { 118.0 } else { 154.0 };
     let top_h = (body_h - 34.0 - card_h - chart_h - 30.0).max(168.0);
 
-    // 4 ô số liệu CPU, RAM, Ổ đĩa, GPU đều có đường cong trong khoảng đang chọn.
     let gap = 8.0;
     let tile_w = (inner_w - gap * 3.0) / 4.0;
     let mini_h = if compact { 12.0 } else { 16.0 };
@@ -330,7 +318,6 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
         .collect();
     let cards_row = row(metric_cards).gap(gap).w(Len::Px(inner_w)).h(Len::Px(card_h));
 
-    // Biểu đồ lớn tương tác: chia thành tối đa 24 cột bấm >= 30 px để chọn thời điểm không chồng nút.
     let chart = history_interactive_chart(
         accent,
         tm.history_metric,
@@ -342,7 +329,6 @@ pub(super) fn history_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f3
         chart_h,
     );
 
-    // Bảng 5 app dùng nhiều nhất tại thời điểm đang chọn.
     let top_panel = history_top_panel(accent, tm, selected, offset, inner_w, top_h);
 
     col([top_bar, cards_row, chart, top_panel])
@@ -387,7 +373,6 @@ fn history_interactive_chart(
         raw_pts.iter().map(|&v| (v / peak).clamp(0.0, 1.0)).collect()
     };
 
-    // Chia thành các cột bấm rộng >= 30 px (tối đa 24 cột) phủ đều chiều ngang vùng đồ thị.
     let max_bins = ((w / 30.0).floor() as usize).clamp(1, 24);
     let bins = slice.len().min(max_bins).max(1);
     let bin_w = w / bins as f32;
@@ -398,7 +383,6 @@ fn history_interactive_chart(
         let hi = (((b + 1) * slice.len()) / bins).max(lo + 1).min(slice.len());
         let group = &slice[lo..hi];
 
-        // Ưu tiên chọn bản ghi trùng `selected_ts`, rồi đến marker Ngủ/Tắt, rồi đỉnh lớn nhất trong nhóm.
         let picked = group
             .iter()
             .copied()
@@ -616,10 +600,6 @@ fn history_top_panel(
         .bg(TILE)
         .radius(12.0)
 }
-
-// ============================================================================
-// 2. TRANG KẾT NỐI
-// ============================================================================
 
 pub(super) fn simple_list_bounds(win_h: f32, has_confirm: bool) -> (f32, f32) {
     let toolbar_h = 34.0;
@@ -918,10 +898,6 @@ pub(super) fn conn_context_menu_overlay(
         .key(Key::of("tm-conn-menu"), Motion::Jump)
         .over()
 }
-
-// ============================================================================
-// 3. TRANG KHỞI ĐỘNG (chỉ bật tắt và Mở vị trí file, không có nút xoá)
-// ============================================================================
 
 pub(super) fn startup_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f32) -> N {
     let inner_w = content_w - PAD * 2.0;

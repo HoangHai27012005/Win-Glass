@@ -8,10 +8,8 @@ use std::{
 struct Tree(PathBuf);
 impl Tree {
     fn new() -> Self {
-        // SAFETY: tạo tên duy nhất cho cây test.
         let p = std::env::temp_dir().join(format!(
             "Pilune-test-{:032x}",
-            // SAFETY: tạo GUID không cần tham số.
             unsafe { windows::Win32::System::Com::CoCreateGuid() }
                 .unwrap()
                 .to_u128()
@@ -96,7 +94,6 @@ fn readonly_locked_long_unicode_age_and_exclusions() {
     assert_eq!(walk(&fresh, true).bytes, 0);
     assert!(long.exists());
     let root = Root::new(&p, false, &[skip.display().to_string()]).unwrap();
-    // File nhỏ không thử mở lúc quét nên vẫn tính cả file đang bận, tới lúc dọn mới giữ lại.
     assert_eq!(walk(&root, false).bytes, 6);
     assert_eq!(walk(&root, true).bytes, 2);
     assert!(!long.exists() && busy.exists() && skip.join("x").exists());
@@ -125,7 +122,6 @@ fn a_big_busy_file_is_left_out_of_the_scan() {
     assert_eq!(walk(&root, false).bytes, 0);
     assert_eq!(walk(&root, false).kept, 2 << 20);
 }
-/// App bung ra Temp rồi chạy từ đó: file phụ không bị khoá nhưng xoá đi là app hỏng.
 #[test]
 fn temp_folder_of_a_running_program_is_kept_whole() {
     let t = Tree::new();
@@ -227,7 +223,6 @@ fn measure_scan() {
     }
     use windows::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
     let mut mem = PROCESS_MEMORY_COUNTERS::default();
-    // SAFETY: đọc bộ đếm của chính test.
     unsafe {
         GetProcessMemoryInfo(
             GetCurrentProcess(),
@@ -248,7 +243,6 @@ fn writer_survives_cleanup() {
     let t = Tree::new();
     let p = t.0.join("log");
     fs::write(&p, b"old").unwrap();
-    // Ứng dụng mở ghi với FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE (7).
     let writer = OpenOptions::new().write(true).share_mode(7).open(&p).unwrap();
     let mut root = Root::new(&t.0, true, &[]).unwrap();
     root.set_before(std::time::SystemTime::now() + Duration::from_secs(2));
@@ -256,7 +250,6 @@ fn writer_survives_cleanup() {
     drop(writer);
     assert!(p.exists());
 
-    // File lớn đang mở ghi với share_mode(7) cũng phải bị bỏ qua ngay lúc quét.
     let big = t.0.join("big.log");
     fs::write(&big, vec![1u8; 2 << 20]).unwrap();
     let big_writer = OpenOptions::new().write(true).share_mode(7).open(&big).unwrap();
@@ -265,7 +258,6 @@ fn writer_survives_cleanup() {
     assert_eq!(scan.kept, 2 << 20);
     drop(big_writer);
 
-    // Thư mục con trong Temp có file đang mở ghi với share_mode(7) phải giữ nguyên cả thư mục.
     let sub = t.dir("app_run");
     let sub_log = sub.join("live.log");
     let sub_other = sub.join("helper.dat");
@@ -326,7 +318,6 @@ fn shared_cache_only_known_children() {
     t_pptr.dir("Backup");
     assert_eq!(catalog::tool_dirs("Puppeteer", &t_pptr.0), vec![chrome]);
 
-    // Gốc là junction tới thư mục cache: bị chặn trước khi chuẩn hoá.
     let outside = Tree::new();
     outside.dir("http-v2");
     let link = t.0.join("pip-link");
@@ -343,7 +334,6 @@ fn offline_is_opt_in() {
             .iter()
             .any(|x| x.ends_with("CacheStorage"))
     );
-    // Lỗi liệt kê tiến trình phải coi như app đang chạy.
     assert!(catalog::process_running_conservative(None, "chrome.exe"));
     assert!(!catalog::process_running_conservative(
         Some(&[(1, "notepad.exe".into())]),
@@ -354,7 +344,6 @@ fn offline_is_opt_in() {
         "chrome.exe"
     ));
 
-    // Khi dọn mục ngoại tuyến mà tiến trình đang chạy (dùng tên chính tiến trình test), không được xoá.
     let t = Tree::new();
     let cs = t.dir("Service Worker/CacheStorage");
     fs::write(cs.join("offline.bin"), b"offline-data").unwrap();
@@ -395,7 +384,6 @@ fn bin_same_size_different_item() {
         [b"x".to_vec(), b"y".to_vec()].iter()
     ));
 
-    // Cùng dung lượng 4096 byte nhưng danh sách mục đã đổi: phải dừng, không gọi xoá và báo changed.
     let mut called = false;
     let (freed, kept, changed) = clean_bin_with(
         Some(&a),
@@ -413,7 +401,6 @@ fn bin_same_size_different_item() {
     assert!(called);
     assert_eq!((freed, kept, changed), (0, 4096, true));
 
-    // Không có bản chụp (lỗi liệt kê lúc quét): dừng ngay, không được gọi xoá.
     let mut called_none = false;
     let (freed, kept, changed) = clean_bin_with(
         None,
@@ -427,7 +414,6 @@ fn bin_same_size_different_item() {
     assert!(!called_none);
     assert_eq!((freed, kept, changed), (0, 4096, true));
 
-    // Danh sách giữ nguyên: chỉ xoá đúng các mục đã quét.
     let mut sizes = [4096u64, 0u64].into_iter();
     let mut deleted: Vec<Vec<u8>> = vec![];
     let (freed, kept, changed) = clean_bin_with(

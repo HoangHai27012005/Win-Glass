@@ -1,8 +1,3 @@
-//! Pin của chuột và bàn phím nối qua đầu thu USB 2.4G. Windows không biết mức pin này nên phải hỏi thẳng thiết bị.
-//!
-//! Thiết bị chỉ trả lời lúc đang thức, nên chỉ hỏi khi người dùng vừa chạm chuột hoặc phím, và có số rồi thì năm phút
-//! sau mới hỏi lại. Mọi câu hỏi đều chỉ đọc.
-
 use pilune_core::t;
 use std::ffi::c_void;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -23,27 +18,17 @@ use super::{Ctx, Source};
 use crate::hid::{self, Port, Shape};
 use crate::idle::still_ms;
 
-/// Có số rồi thì chừng này sau mới hỏi lại.
 const FRESH: Duration = Duration::from_secs(300);
-/// Thiết bị không trả lời thì chờ chừng này rồi hỏi lại.
 const RETRY: Duration = Duration::from_secs(15);
-/// Nhịp xem người dùng đã chạm chuột hay phím chưa, chỉ chạy khi có thiết bị tới lượt hỏi.
 const TICK: Duration = Duration::from_secs(2);
-/// Bàn phím Sonix đo pin theo điện áp, đèn sáng mạnh là số tụt cả chục phần trăm rồi lại lên. Điện áp chỉ có thể sụt chứ
-/// không tự tăng, nên số cao nhất trong khoảng này là số sát thật nhất.
 const SAG: Duration = Duration::from_secs(30 * 60);
-/// Chưa đủ chừng này lần đọc thì hỏi lại sớm.
 const SAG_READS: usize = 4;
-/// Vừa chạm trong khoảng này thì coi như thiết bị đang thức.
 const AWAKE_MS: u32 = 2_500;
-/// Một thiết bị có hàng chục nhóm khung, cắm vào là Windows báo từng nhóm một.
 const PLUG_SETTLE: Duration = Duration::from_millis(600);
 const ANSWER: Duration = Duration::from_millis(400);
 
 enum Job {
-    /// Vừa cắm hoặc rút một thiết bị HID.
     Plugged,
-    /// Thẻ vừa mở.
     Now,
     Stop,
 }
@@ -71,19 +56,15 @@ impl Source for Receivers {
 
 impl Drop for Receivers {
     fn drop(&mut self) {
-        // Không chờ luồng: nó có thể đang đợi một thiết bị ngủ trả lời.
         let _ = self.tx.send(Job::Stop);
     }
 }
 
-/// Windows gọi lại mỗi khi cắm hoặc rút thiết bị HID.
 struct PlugWatch {
     handle: HCMNOTIFICATION,
-    /// Địa chỉ này đang nằm trong tay Windows tới khi huỷ đăng ký.
     _tx: Box<Sender<Job>>,
 }
 
-// SAFETY: Handle đăng ký dùng được ở mọi luồng, chỉ huỷ một lần trong `drop`.
 unsafe impl Send for PlugWatch {}
 
 impl PlugWatch {
@@ -97,7 +78,6 @@ impl PlugWatch {
         filter.u.DeviceInterface.ClassGuid = GUID_DEVINTERFACE_HID;
         let mut handle = HCMNOTIFICATION::default();
         let context: *const Sender<Job> = &*tx;
-        // SAFETY: `context` trỏ vào `tx`, sống tới sau khi `drop` huỷ đăng ký.
         let status = unsafe { CM_Register_Notification(&filter, Some(context.cast()), Some(plugged), &mut handle) };
         (status == CR_SUCCESS).then_some(Self { handle, _tx: tx })
     }
@@ -105,7 +85,6 @@ impl PlugWatch {
 
 impl Drop for PlugWatch {
     fn drop(&mut self) {
-        // SAFETY: Lời gọi này chờ mọi lần gọi lại đang chạy xong, sau đó `_tx` mới được trả.
         unsafe {
             CM_Unregister_Notification(self.handle);
         }
@@ -115,7 +94,6 @@ impl Drop for PlugWatch {
 unsafe extern "system" fn plugged(
     _: HCMNOTIFICATION, context: *const c_void, _: CM_NOTIFY_ACTION, _: *const CM_NOTIFY_EVENT_DATA, _: u32,
 ) -> u32 {
-    // SAFETY: `context` là `Sender` của `PlugWatch`, còn sống tới khi huỷ đăng ký xong.
     let tx = unsafe { &*context.cast::<Sender<Job>>() };
     let _ = tx.send(Job::Plugged);
     0
@@ -123,11 +101,8 @@ unsafe extern "system" fn plugged(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Talk {
-    /// Chip Compx trong chuột ATK, VXE, Pulsar, Lamzu…
     Compx,
-    /// Chip Sonix trong bàn phím cơ AJAZZ, AULA, M87…
     Sonix,
-    /// HID++ của Logitech: một đầu thu có tới sáu thiết bị.
     Logitech,
     LogitechDirect,
     UnifyingShort,
@@ -161,9 +136,7 @@ struct Dongle {
     input: u16,
     talk: Talk,
     devices: Vec<DeviceBattery>,
-    /// Lần cuối có số.
     read_at: Option<Instant>,
-    /// Các số vừa đọc, chỉ cho loại đo theo điện áp.
     recent: Vec<(Instant, u8)>,
     due: Instant,
 }
@@ -175,7 +148,6 @@ pub(super) fn device_info(emit: &Emit) {
 fn run(rx: &Receiver<Job>, emit: &Emit) {
     let mut dongles = scan(Vec::new());
     let mut sent = None;
-    // Lần đầu hỏi luôn: người dùng thường vừa bật tiện ích.
     let mut force = true;
     loop {
         let force_now = std::mem::take(&mut force);
@@ -212,7 +184,6 @@ fn run(rx: &Receiver<Job>, emit: &Emit) {
     }
 }
 
-/// Các đầu thu đang cắm. Cái nào còn đó thì giữ nguyên số đã đọc.
 fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
     let mut out = Vec::new();
     for (path, vid, pid) in hid::list(|_, _| true) {
@@ -242,7 +213,6 @@ fn scan(mut old: Vec<Dongle>) -> Vec<Dongle> {
     out
 }
 
-/// Chuột cắm dây sạc hiện thành thiết bị thứ hai cùng tên: chỉ giữ số mới nhất.
 fn merged(dongles: &[Dongle]) -> Vec<DeviceBattery> {
     let mut out: Vec<(Option<Instant>, &DeviceBattery)> = Vec::new();
     for (at, d) in dongles.iter().flat_map(|d| d.devices.iter().filter(move |b| d.talk != Talk::Standard || b.percent.is_some()).map(move |b| (d.read_at, b))) {
@@ -298,7 +268,6 @@ impl Dongle {
                         (f[2..4] == request[2..4]).then(|| Ok([f[4], f[5], f[6]]))
                     })
                 })).collect();
-                // A receiver with only modern peripherals should not trigger rapid retries.
                 return true;
             }
             Talk::Logitech | Talk::LogitechDirect => {
@@ -330,7 +299,6 @@ impl Dongle {
     }
 }
 
-// HyperX Cloud II Wireless: level and charger are separate read-only commands.
 fn cloud_level(mut ask: impl FnMut([u8; 52]) -> Option<[u8; 2]>) -> Option<(u8, bool)> {
     let mut request = [0; 52];
     request[..4].copy_from_slice(&[6, 0xFF, 0xBB, 2]);
@@ -339,9 +307,6 @@ fn cloud_level(mut ask: impl FnMut([u8; 52]) -> Option<[u8; 2]>) -> Option<(u8, 
     Some((percent, ask(request).is_some_and(|[status, _]| status == 1)))
 }
 
-// ---- Compx ----
-
-/// Khung 17 byte: mã khung 8, lệnh 4 hỏi nguồn điện, byte cuối là 0x55 trừ tổng các byte trước.
 fn compx_request() -> [u8; 17] {
     let mut f = [0; 17];
     (f[0], f[1]) = (8, 4);
@@ -353,41 +318,30 @@ fn compx_sum(frame: &[u8]) -> u8 {
     frame[..16].iter().fold(0x55, |sum: u8, b| sum.wrapping_sub(*b))
 }
 
-/// Phần trăm và đang sạc hay không.
 fn compx_level(f: &[u8]) -> Option<(u8, bool)> {
     let ok = f.len() == 17 && f[..2] == [8, 4] && f[16] == compx_sum(f) && (1..=100).contains(&f[6]);
     ok.then(|| (f[6], f[7] == 1))
 }
 
-// ---- Sonix ----
-
-/// Khung 33 byte: mã khung 0, lệnh `20 01`, byte cuối là tổng các byte trước.
 fn sonix_request() -> [u8; 33] {
     let mut f = [0; 33];
     (f[1], f[2], f[32]) = (0x20, 1, 0x21);
     f
 }
 
-/// Bàn phím tắt hoặc không ở chế độ 2.4G thì đầu thu trả 0.
 fn sonix_level(f: &[u8]) -> Option<u8> {
     let ok = f.len() == 33 && f[..4] == [0, 0x20, 1, 0] && (1..=100).contains(&f[4]);
     ok.then(|| f[4])
 }
 
-/// Ghi thêm một lần đọc, trả số cao nhất trong [`SAG`] vừa qua.
 fn steady(recent: &mut Vec<(Instant, u8)>, now: Instant, percent: u8) -> u8 {
     recent.retain(|(at, _)| now.saturating_duration_since(*at) < SAG);
     recent.push((now, percent));
     recent.iter().map(|r| r.1).max().unwrap_or(percent)
 }
 
-// ---- Logitech ----
-
-/// Số nhận ra câu trả lời của mình giữa câu trả lời cho phần mềm khác.
 const SOFTWARE: u8 = 0x0B;
 
-// HID++ 1.0 rejects the protocol version query with INVALID_SUB_ID_COMMAND.
-// Only then read the charge register, falling back to coarse levels on older devices.
 fn legacy_device(slot: u8, mut ask: impl FnMut([u8; 7]) -> Option<Result<[u8; 3], u8>>) -> Option<DeviceBattery> {
     if ask([0x10, slot, 0, 0x10 | SOFTWARE, 0, 0, 0xA5])? != Err(1) {
         return None;
@@ -420,7 +374,6 @@ fn logitech_request(slot: u8, index: u8, func: u8, params: [u8; 3]) -> [u8; 20] 
     f
 }
 
-/// `Some(None)` là thiết bị báo lỗi, không cần chờ thêm.
 fn logitech_answer(f: &[u8], slot: u8, index: u8, func: u8) -> Option<Option<[u8; 16]>> {
     let call = func << 4 | SOFTWARE;
     if f.len() != 20 || f[0] != 0x11 || (f[1] != slot && !(slot == 255 && f[1] == 0)) {
@@ -432,13 +385,11 @@ fn logitech_answer(f: &[u8], slot: u8, index: u8, func: u8) -> Option<Option<[u8
     (f[2..4] == [index, call]).then(|| f[4..].try_into().ok())
 }
 
-/// Đọc tên và pin của một thiết bị HID++ 2.0. `call(mục, hàm, tham số)` trả 16 byte, hoặc `None` khi im lặng.
 fn logitech_device(mut call: impl FnMut(u8, u8, [u8; 3]) -> Option<[u8; 16]>) -> Option<DeviceBattery> {
     let feature = |call: &mut dyn FnMut(u8, u8, [u8; 3]) -> Option<[u8; 16]>, id: u16| {
         let [hi, lo] = id.to_be_bytes();
         call(0, 0, [hi, lo, 0]).map(|r| r[0])
     };
-    // Im lặng ngay câu đầu là ô trống hoặc thiết bị đang ngủ.
     let naming = feature(&mut call, 0x0005)?;
     let mut name = String::new();
     let mut kind = DeviceKind::Other;
@@ -477,7 +428,6 @@ fn logitech_device(mut call: impl FnMut(u8, u8, [u8; 3]) -> Option<[u8; 16]>) ->
 fn logitech_level(feature: u16, r: [u8; 16]) -> Option<(Option<u8>, Option<BatteryLevel>, bool)> {
     let percent = |p: u8| (1..=100).contains(&p).then_some(p);
     match feature {
-        // Unified battery may expose only a coarse level flag.
         0x1004 => {
             let percent = percent(r[0]);
             let band = match (percent, r[1], r[2]) {
@@ -490,15 +440,12 @@ fn logitech_level(feature: u16, r: [u8; 16]) -> Option<(Option<u8>, Option<Batte
             };
             Some((percent, band, matches!(r[2], 1 | 2 | 4)))
         }
-        // Đời cũ: phần trăm, mức kế, trạng thái (1, 2, 4 đang sạc, 3 đầy).
         0x1000 => Some((percent(r[0]).or((r[2] == 3).then_some(100)), None, matches!(r[2], 1 | 2 | 4))),
-        // Chỉ báo điện áp.
         0x1001 => Some((Some(li_ion_percent(u16::from_be_bytes([r[0], r[1]]))), None, r[2] & 0x83 == 0x80)),
         _ => None,
     }
 }
 
-/// Phần trăm của một viên pin Li-ion theo điện áp lúc đang xả.
 fn li_ion_percent(mv: u16) -> u8 {
     const CURVE: [(u16, u8); 13] = [
         (4186, 100), (4067, 90), (3989, 80), (3922, 70), (3859, 60), (3811, 50), (3778, 40), (3751, 30), (3717, 20),
@@ -516,7 +463,6 @@ fn li_ion_percent(mv: u16) -> u8 {
 mod tests {
     use super::*;
 
-    /// Đọc từ chuột và bàn phím thật.
     const MOUSE: [u8; 17] = [8, 4, 0, 0, 0, 2, 0x37, 0, 0x0F, 0xBF, 0, 0, 0, 0, 0, 0, 0x42];
     const MOUSE_LINK: [u8; 17] = [8, 3, 0, 0, 0, 1, 1, 0xF2, 0x14, 0x4C, 0, 0, 0, 0, 0, 0, 0xF6];
 
@@ -564,13 +510,11 @@ mod tests {
         assert_eq!(sonix_level(&[0; 33]), None);
     }
 
-    /// Số thật của một bàn phím trong vài phút: đèn bật thì tụt, rồi lại lên.
     #[test]
     fn a_sagging_keyboard_keeps_its_highest_recent_level() {
         let (mut recent, start) = (vec![], Instant::now());
         let mut at = |mins: u64, p| steady(&mut recent, start + Duration::from_secs(mins * 60), p);
         assert_eq!([at(0, 8), at(1, 21), at(2, 23), at(3, 22), at(20, 9)], [8, 21, 23, 23, 23]);
-        // Tụt thật thì nửa giờ sau số cũng xuống theo.
         assert_eq!([at(33, 19), at(51, 18)], [19, 19]);
         assert_eq!(at(64, 95), 95, "vừa sạc thì lên ngay");
     }
@@ -593,7 +537,6 @@ mod tests {
         assert_eq!(talk(0x03F0, 0x0697, s(0xFF90, 0x303, 20, 52)), None);
     }
 
-    /// Một con chuột HID++ 2.0 giả: tên ở mục 3, pin hợp nhất ở mục 6.
     fn fake_mouse(index: u8, func: u8, p: [u8; 3]) -> Option<[u8; 16]> {
         let name = b"G304 Lightspeed Wireless Gaming Mouse";
         let mut r = [0; 16];
@@ -697,7 +640,6 @@ mod tests {
         assert_eq!((list[0].percent, list[0].charging), (Some(95), true));
     }
 
-    /// Hỏi thiết bị thật nếu máy có: danh sách phải về ngay cả khi mọi thứ đang ngủ.
     #[test]
     fn real_receivers_are_listed_right_after_start() {
         let (tx, rx) = mpsc::channel();

@@ -1,5 +1,3 @@
-//! Alt+Tab.
-
 use pilune_core::{t, tf};
 use pilune_core::color::{MUTED, WHITE};
 use pilune_core::data::{AppEntry, AppWindow, WindowId};
@@ -11,20 +9,15 @@ use super::{Cx, ellipsis};
 
 const PAD: f32 = 16.0;
 const GAP: f32 = 4.0;
-/// Từ mép ô tới ảnh: viền 2 px và lề 7 px.
 const INSET: f32 = 9.0;
 const CAPTION_H: f32 = 33.75;
 const RING: f32 = 2.5;
 const RADIUS: f32 = 19.0;
 const SHOWN_ROWS: usize = 3;
-/// Lề trên dưới của khung và của màn hình, cùng dòng gợi ý.
 const AROUND: f32 = 101.0;
-/// Nhiều cửa sổ hơn thì dùng ô nhỏ.
 const LARGE_MAX: usize = 12;
-/// Đủ chỗ cho dòng gợi ý ở dưới.
 const MIN_W: f32 = 520.0;
 
-/// Hàng cửa sổ của `cx.app.switch`, bo 28. Rộng nhất là `max_w`: thừa thì xuống hàng, thừa hàng thì cuộn.
 pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
     let Some(s) = &cx.app.switch else {
         return col([]);
@@ -63,14 +56,12 @@ pub fn switch(cx: &Cx, max_w: f32) -> Node<Action> {
         let grid = col(cells.chunks(cols).map(|line| row(line.to_vec()).gap(GAP)).collect::<Vec<_>>())
             .gap(GAP)
             .align(Align::Start);
-        // Viền chọn là một lớp riêng, trượt theo ô được chọn mà không phải vẽ lại ô nào.
         let ring = shape(Shape::Edge { width: RING, value: 1.0, color: WHITE }, Len::Px(cell_w), Len::Px(cell_h))
             .radius(RADIUS)
             .key(Key::of("switch-ring"), Motion::Slide);
         let at = |i: usize, size: f32| i as f32 * (size + GAP);
         let ring = row([ring]).pad(at(s.picked % cols, cell_w), at(s.picked / cols, cell_h), 0.0, 0.0);
         let mut grid = stack([grid, ring]).w(Len::Px(grid_w));
-        // Màn hình thấp hay tỉ lệ hiển thị lớn thì không đủ chỗ cho ba hàng.
         let screen = cx.app.monitors.get(cx.monitor).map_or(1080.0, |m| m.rect.h as f32 / m.scale);
         let rows = (((screen - AROUND + GAP) / (cell_h + GAP)) as usize).clamp(1, SHOWN_ROWS);
         if count.div_ceil(cols) > rows {
@@ -98,7 +89,6 @@ fn cell_key(id: WindowId) -> Key {
     Key::at("switch", id)
 }
 
-/// Hình đang chạy của một cửa sổ. Cửa sổ thu nhỏ hoặc không cho lấy ảnh thì hiện icon của app.
 pub(super) fn shot(cx: &Cx, app: &AppEntry, window: &AppWindow, w: f32, h: f32, dim: f32) -> Node<Action> {
     let image = match &app.icon {
         Some(p) => pic(p, 58.0, 58.0),
@@ -106,7 +96,6 @@ pub(super) fn shot(cx: &Cx, app: &AppEntry, window: &AppWindow, w: f32, h: f32, 
     };
     let back = Node::new(Kind::Space).size(w, h).bg(cx.theme().surface.shot).radius(12.0);
     let icon = row([image]).center().size(w, h);
-    // Cửa sổ thu nhỏ thì Windows không còn hình để cho xem.
     let shot = if window.minimized {
         stack([back, icon])
     } else {

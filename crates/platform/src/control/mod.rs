@@ -1,5 +1,3 @@
-//! Control Center: đọc và đổi các thiết đặt của Windows. Trang nào đang mở thì chỉ đọc phần của trang đó.
-
 pub mod display;
 pub mod power;
 pub mod radio;

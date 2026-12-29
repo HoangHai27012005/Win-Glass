@@ -1,5 +1,3 @@
-//! Đổi đơn vị: 10 nhóm (Dài, Nặng, Dung lượng 1000/1024, Thời gian, Nhiệt độ, Tốc độ, Diện tích, Thể tích, Góc, CSS).
-
 use std::f64::consts::PI;
 
 use super::Do;
@@ -12,15 +10,10 @@ const TEMP_CAT: usize = 4;
 const CSS_CAT: usize = 9;
 
 struct Unit {
-    /// Ký hiệu hiển thị trong kết quả và trên thanh.
     sym: &'static str,
-    /// Nhãn nút chọn đơn vị gốc (tránh ký tự quá mảnh).
     chip: &'static str,
-    /// Tên tiếng Việt trên từng dòng.
     name: &'static str,
-    /// Hệ số đổi sang đơn vị cơ sở (không dùng cho Nhiệt độ).
     factor: f64,
-    /// Các cách gõ tắt nhận diện được (chữ thường).
     aliases: &'static [&'static str],
 }
 
@@ -50,8 +43,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Dài", "Length"),
         default_value: 1.0,
-        default_from: 3, // km
-        default_to: 7,   // mi
+        default_from: 3,
+        default_to: 7,
         units: &[
             u("mm", label("Milimét", "Millimeter"), 0.001, &["mm", "milimet"]),
             u("cm", label("Centimét", "Centimeter"), 0.01, &["cm", "centimet"]),
@@ -66,8 +59,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Nặng", "Weight"),
         default_value: 1.0,
-        default_from: 2, // kg
-        default_to: 5,   // lb
+        default_from: 2,
+        default_to: 5,
         units: &[
             u("mg", label("Miligam", "Milligram"), 0.001, &["mg"]),
             u("g", label("Gam", "Gram"), 1.0, &["g", "gam", "gram", "grams"]),
@@ -80,8 +73,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Dung lượng", "Storage"),
         default_value: 1.0,
-        default_from: 4, // GB
-        default_to: 8,   // GiB
+        default_from: 4,
+        default_to: 8,
         units: &[
             u("bit", "Bit", 0.125, &["bit", "bits"]),
             u("B", "Byte", 1.0, &["b", "byte", "bytes"]),
@@ -98,8 +91,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Thời gian", "Time"),
         default_value: 1.0,
-        default_from: 3, // h
-        default_to: 2,   // min
+        default_from: 3,
+        default_to: 2,
         units: &[
             u("ms", label("Mili giây", "Millisecond"), 0.001, &["ms", "msec"]),
             u("s", label("Giây", "Second"), 1.0, &["s", "sec", "giay", "giây"]),
@@ -112,8 +105,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Nhiệt độ", "Temperature"),
         default_value: 25.0,
-        default_from: 0, // °C
-        default_to: 1,   // °F
+        default_from: 0,
+        default_to: 1,
         units: &[
             u("°C", label("Độ C", "Celsius"), 1.0, &["c", "°c", "celsius"]),
             u("°F", label("Độ F", "Fahrenheit"), 1.0, &["f", "°f", "fahrenheit"]),
@@ -123,8 +116,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Tốc độ", "Speed"),
         default_value: 100.0,
-        default_from: 1, // km/h
-        default_to: 2,   // mph
+        default_from: 1,
+        default_to: 2,
         units: &[
             u("m/s", label("Mét/giây", "Meters/second"), 1.0, &["m/s", "mps"]),
             u("km/h", label("Kilômét/giờ", "Kilometers/hour"), 1_000.0 / 3_600.0, &["km/h", "kmh", "kph"]),
@@ -135,8 +128,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Diện tích", "Area"),
         default_value: 1.0,
-        default_from: 2, // m²
-        default_to: 5,   // ft²
+        default_from: 2,
+        default_to: 5,
         units: &[
             u("mm²", label("Milimét vuông", "Square millimeter"), 1e-6, &["mm2", "mm²"]),
             u("cm²", label("Centimét vuông", "Square centimeter"), 1e-4, &["cm2", "cm²"]),
@@ -150,8 +143,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Thể tích", "Volume"),
         default_value: 1.0,
-        default_from: 1, // L
-        default_to: 5,   // gal
+        default_from: 1,
+        default_to: 5,
         units: &[
             u("mL", label("Mililít", "Milliliter"), 0.001, &["ml", "mililit"]),
             u("L", label("Lít", "Liter"), 1.0, &["l", "lit", "lít", "liter", "litre"]),
@@ -164,8 +157,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: label("Góc", "Angle"),
         default_value: 180.0,
-        default_from: 0, // °
-        default_to: 1,   // rad
+        default_from: 0,
+        default_to: 1,
         units: &[
             u_chip("°", label("độ", "deg"), label("Độ", "Degree"), 1.0, &["°", "deg", "độ", "do"]),
             u("rad", "Radian", 180.0 / PI, &["rad", "radian"]),
@@ -176,8 +169,8 @@ static CATEGORIES: crate::lang::Table<Category> = crate::lang::table!(label, [
     Category {
         name: "CSS",
         default_value: 16.0,
-        default_from: 0, // px
-        default_to: 1,   // rem
+        default_from: 0,
+        default_to: 1,
         units: &[
             u("px", "Pixel", 1.0, &["px"]),
             u("rem", "Root em", 16.0, &["rem"]),
@@ -233,7 +226,6 @@ fn convert(cat: usize, from: usize, to: usize, v: f64) -> f64 {
     v * units[from].factor / units[to].factor
 }
 
-/// Viết số kiểu Việt Nam: dấu chấm ngăn hàng nghìn, dấu phẩy thập phân.
 pub fn format_vn(v: f64) -> String {
     if !v.is_finite() {
         return "—".into();
@@ -390,7 +382,6 @@ pub fn pick_source(app: &mut App, cat: usize, unit: usize) {
     slot.from = unit;
 }
 
-/// Chọn dòng kết quả làm cặp chính trên thanh và trả chuỗi để chép.
 pub fn pick_target(app: &mut App, cat: usize, unit: usize) -> Option<String> {
     if cat >= CAT_COUNT || unit >= CATEGORIES[cat].units.len() {
         return None;
@@ -477,7 +468,6 @@ fn find_unit(prefer_cat: usize, raw: &str) -> Option<(usize, usize)> {
         }
         None
     };
-    // Ưu tiên khớp đúng hoa/thường trong nhóm đang chọn, rồi mọi nhóm, cuối cùng mới bỏ hoa/thường.
     if let Some(hit) = check_cat(prefer_cat, true) {
         return Some(hit);
     }
@@ -522,7 +512,6 @@ mod tests {
         let f = face(&app);
         assert_eq!(f.chip, vec![Bit::Text("5 km = 3,1069 mi".into(), Tone::Plain)]);
 
-        // "1,5 GB" tự chuyển sang nhóm Dung lượng và có cả hệ 1000 lẫn 1024.
         set_input(&mut app, "1,5 GB");
         assert_eq!(app.tab("unit_converter"), 2);
         let f = face(&app);
@@ -538,7 +527,6 @@ mod tests {
         assert!(lines.iter().any(|(_, v)| v == "1.500 MB"), "{lines:?}");
         assert!(lines.iter().any(|(_, v)| v == "1,397 GiB"), "{lines:?}");
 
-        // "72 F" tự chuyển sang Nhiệt độ.
         set_input(&mut app, "72 F");
         assert_eq!(app.tab("unit_converter"), 4);
         let f = face(&app);
@@ -554,11 +542,9 @@ mod tests {
         assert!(lines.iter().any(|v| v == "22,2222 °C"), "{lines:?}");
         assert!(lines.iter().any(|v| v == "295,3722 K"), "{lines:?}");
 
-        // Nhiệt độ âm: -40 C = -40 F.
         set_input(&mut app, "-40 C");
         assert_eq!(convert(TEMP_CAT, 0, 1, -40.0), -40.0);
 
-        // CSS gốc 16: 16 px = 1 rem = 1 em = 12 pt.
         set_input(&mut app, "16 px");
         assert_eq!(app.tab("unit_converter"), 9);
         let f = face(&app);

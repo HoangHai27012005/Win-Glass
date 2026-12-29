@@ -1,5 +1,3 @@
-//! Nguồn tin tức RSS 2.0 và Atom với bộ tách XML gọn nhẹ tự viết.
-
 use pilune_core::{t, tf};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -201,8 +199,6 @@ fn fetch_aside(shared: &Arc<Shared>) {
     });
 }
 
-// ---- Tách XML cho RSS 2.0 và Atom ----
-
 struct Cursor<'a> {
     src: &'a str,
     pos: usize,
@@ -278,7 +274,6 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Đọc hết chữ bên trong một thẻ tới thẻ đóng tương ứng, giữ chữ trong thẻ con và CDATA.
     fn read_text(&mut self, tag: &str, is_html: bool) -> String {
         let mut out = String::new();
         let mut depth = 0usize;
@@ -423,7 +418,6 @@ fn collapse_ws(s: &str) -> String {
     out
 }
 
-/// Giải mã thực thể XML và các thực thể HTML thường gặp trong tiêu đề tin tức.
 pub fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
@@ -640,8 +634,6 @@ pub fn merge_items(lists: Vec<Vec<NewsItem>>) -> Vec<NewsItem> {
     all.truncate(8);
     all
 }
-
-// ---- Đọc ngày RFC 2822 và ISO 8601 ----
 
 pub fn parse_date(raw: &str) -> Option<Unix> {
     let s = raw.trim();

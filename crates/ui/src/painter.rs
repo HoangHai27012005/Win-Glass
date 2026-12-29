@@ -1,7 +1,3 @@
-//! Tầng vẽ Direct2D:
-//! - Vẽ thẳng lên `CompositionDrawingSurface` qua một thiết bị D3D11 WARP dùng chung cho cả tiến trình.
-//! - Vẽ ra [`Bitmap`] trong bộ nhớ qua WIC cho `paint`, `paint_layer` và công cụ so ảnh mẫu.
-
 use std::time::Duration;
 
 use pilune_core::data::Bitmap;
@@ -43,17 +39,13 @@ use windows::Win32::System::WinRT::Composition::{
 };
 use windows::core::Interface;
 
-/// Bỏ một lúc chừng này bố cục chữ thì đáng trả bộ nhớ về cho Windows.
 const MANY_SHAPES: usize = 40;
-/// Hoặc khi các mặt vẽ đã bỏ cộng lại chừng này byte. Thanh đổi con số mỗi giây cũng bỏ mặt vẽ nhỏ, phải lâu mới tới ngưỡng.
 const MUCH_FREED: usize = 4 << 20;
 
 thread_local! {
-    /// Số byte mặt vẽ đã bỏ kể từ lần dọn trước.
     static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Ghi nhận một mặt vẽ vừa bỏ. WARP giữ lại bộ nhớ của nó tới khi được bảo dọn.
 pub fn note_freed(bytes: usize) {
     FREED.with(|f| f.set(f.get() + bytes));
 }
@@ -66,11 +58,9 @@ const FEATURE_LEVELS: &[D3D_FEATURE_LEVEL] = &[
 ];
 
 pub(crate) fn create_d2d_factory() -> windows::core::Result<ID2D1Factory1> {
-    // SAFETY: Tạo ID2D1Factory1 đơn luồng cho luồng hiện tại.
     unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
 }
 
-/// Vẽ bằng Direct2D phần mềm lên `IWICBitmap` rồi trả về [`Bitmap`] BGRA nhân sẵn alpha.
 pub(crate) fn render_wic(
     d2d: &ID2D1Factory1,
     wic: &IWICImagingFactory,
@@ -80,7 +70,6 @@ pub(crate) fn render_wic(
 ) -> windows::core::Result<Bitmap> {
     let w = w.max(1);
     let h = h.max(1);
-    // SAFETY: Cấp phát bitmap WIC CPU 32bppPBGRA.
     let bitmap: IWICBitmap = unsafe {
         wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?
     };
@@ -94,9 +83,7 @@ pub(crate) fn render_wic(
         dpiY: 96.0,
         ..Default::default()
     };
-    // SAFETY: CreateWicBitmapRenderTarget vẽ thuần CPU Direct2D trên `bitmap`.
     let rt: ID2D1RenderTarget = unsafe { d2d.CreateWicBitmapRenderTarget(&bitmap, &props)? };
-    // SAFETY: Bắt đầu và kết thúc phiên vẽ Direct2D với khử răng cưa chuẩn.
     unsafe {
         rt.BeginDraw();
         rt.SetTransform(&Matrix3x2::identity());
@@ -121,7 +108,6 @@ pub(crate) fn render_wic(
         Width: w as i32,
         Height: h as i32,
     };
-    // SAFETY: Khoá đọc toàn bộ ảnh WIC; con trỏ `ptr` hợp lệ trong suốt thời gian `lock` còn sống.
     unsafe {
         let lock = bitmap.Lock(&lock_rect, WICBitmapLockRead.0 as u32)?;
         let stride = lock.GetStride()? as usize;
@@ -143,16 +129,13 @@ pub(crate) fn render_wic(
     }
 }
 
-/// WARP và Direct2D đã thả bộ nhớ nhưng SegmentHeap còn giữ. Đo được 0,1–1,2 ms, trả 1–4 MB sau khi đóng cửa sổ lớn.
 fn release_heap() {
     let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
-    // SAFETY: Không chỉ định heap thì áp cho mọi heap của tiến trình, cấu trúc đúng kích thước và chỉ đọc trong lời gọi.
     unsafe {
         let _ = HeapSetInformation(None, HeapOptimizeResources, Some((&raw const info).cast()), size_of_val(&info));
     }
 }
 
-/// Thiết bị D3D11 WARP + Direct2D dùng chung cho cả tiến trình, vẽ thẳng lên `CompositionDrawingSurface`.
 pub struct WarpPainter {
     d3d_device: ID3D11Device,
     _d2d_device: ID2D1Device,
@@ -167,7 +150,6 @@ thread_local! {
 impl WarpPainter {
     pub fn new(compositor: &Compositor, d2d_factory: &ID2D1Factory1) -> windows::core::Result<Self> {
         let mut device = None;
-        // SAFETY: Tạo một thiết bị D3D11 phần mềm WARP hỗ trợ BGRA cho Direct2D/Composition.
         unsafe {
             D3D11CreateDevice(
                 None,
@@ -183,14 +165,9 @@ impl WarpPainter {
         }
         let d3d_device = device.expect("D3D11CreateDevice thành công nhưng không trả thiết bị");
         let dxgi_device: IDXGIDevice = d3d_device.cast()?;
-        // SAFETY: `dxgi_device` tạo với cờ BGRA_SUPPORT nên hợp lệ để tạo ID2D1Device.
         let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device)? };
-        // Sau khi đóng bảng, WARP vẫn giữ khoảng 11 MiB nếu D2D được tự chọn
-        // dung lượng đệm texture. Giới hạn đệm không đổi kích thước mặt vẽ.
-        // SAFETY: Thiết bị vừa tạo trên luồng vẽ, tham số tính theo byte.
         unsafe { d2d_device.SetMaximumTextureMemory(1 << 20) };
         let interop: ICompositorInterop = compositor.cast()?;
-        // SAFETY: Gắn `d2d_device` vào `Compositor` của luồng hiện tại.
         let graphics_device = unsafe { interop.CreateGraphicsDevice(&d2d_device)? };
         Ok(Self {
             d3d_device,
@@ -199,8 +176,6 @@ impl WarpPainter {
         })
     }
 
-    /// Bỏ những bố cục chữ không dùng tới suốt `age`. Khi vừa bỏ nhiều chữ hoặc nhiều mặt vẽ, tức là một thẻ hay bảng đã
-    /// đóng, thì trả luôn bộ nhớ tạm của DXGI/WARP. Đừng gọi thêm `ID2D1Device::ClearResources`: lần vẽ sau nó tạo lại gấp ba.
     pub fn trim(&self, age: Duration) -> bool {
         let shapes = crate::text::forget_unused(age);
         if shapes < MANY_SHAPES && FREED.get() < MUCH_FREED {
@@ -208,7 +183,6 @@ impl WarpPainter {
         }
         FREED.set(0);
         if let Ok(dxgi3) = self.d3d_device.cast::<IDXGIDevice3>() {
-            // SAFETY: `dxgi3` lấy trực tiếp từ `self.d3d_device` đang sống.
             unsafe {
                 dxgi3.Trim();
             }
@@ -217,8 +191,6 @@ impl WarpPainter {
         true
     }
 
-    /// Tạo mặt vẽ Composition cỡ `(ceil(w*scale) + 2*pad_px, ceil(h*scale) + 2*pad_px)` rồi vẽ thẳng Direct2D.
-    /// Trả về `(surface, phys_w, phys_h)`.
     pub fn paint_surface(
         &self,
         logical_w: f32,
@@ -249,7 +221,6 @@ impl WarpPainter {
         Ok((surface, pw, ph))
     }
 
-    /// Vẽ lại trên mặt vẽ đã có mà không cấp phát lại texture.
     pub fn repaint_surface(
         &self,
         surface: &CompositionDrawingSurface,
@@ -269,9 +240,7 @@ impl WarpPainter {
         let dpi = 96.0 * s;
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut offset = POINT::default();
-        // SAFETY: BeginDraw trả ID2D1DeviceContext và điểm lệch `offset` trong texture dùng chung của Composition.
         let ctx: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut offset)? };
-        // SAFETY: Cấu hình DPI, dịch tâm vào sau vùng đệm trong suốt `pad_px`, vẽ rồi gọi EndDraw cân đối.
         unsafe {
             ctx.SetDpi(dpi, dpi);
             ctx.SetTransform(&Matrix3x2::translation(

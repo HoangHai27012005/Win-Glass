@@ -1,6 +1,3 @@
-//! Giao diện Sắp xếp file: trang `Page::Sort` trong bảng của pill (rộng 438 px)
-//! và trang Cài đặt → "Sắp xếp file" để quản lý luật, kéo đổi thứ tự và xem trước trực tiếp.
-
 use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, WARN, WHITE};
 use pilune_core::msg::Action;
@@ -20,7 +17,6 @@ use super::{Cx, digits, ellipsis, icon_button, small_button};
 
 type N = Node<Action>;
 
-/// Nhóm kéo thả riêng của danh sách luật trong Cài đặt → Sắp xếp file.
 pub const SORT_RULES_GROUP: u64 = 3;
 
 const PAD_X: f32 = 18.0;
@@ -32,7 +28,6 @@ fn act(what: Do) -> Action {
     Action::Sort(what)
 }
 
-/// Icon thật của thư mục từ Windows (fallback icon mảnh nếu đang nạp).
 pub(crate) fn real_folder_icon(cx: &Cx, size: f32) -> N {
     match cx.app.sort.icon_for_key(ICON_DIR) {
         Some(p) => pic(p, size, size),
@@ -40,7 +35,6 @@ pub(crate) fn real_folder_icon(cx: &Cx, size: f32) -> N {
     }
 }
 
-/// Icon thật của loại file từ Windows theo tên file (hoặc đường dẫn đầy đủ cho `.exe`/`.lnk`).
 pub(crate) fn real_file_icon(
     cx: &Cx,
     full_path: Option<&str>,
@@ -55,7 +49,6 @@ pub(crate) fn real_file_icon(
     }
 }
 
-/// Icon thật của loại file theo khoá đuôi (ví dụ `".pdf"`, `".jpg"`, `ICON_DIR`).
 pub(crate) fn real_key_icon(cx: &Cx, key: &str, size: f32) -> N {
     match cx.app.sort.icon_for_key(key) {
         Some(p) => pic(p, size, size),
@@ -64,7 +57,6 @@ pub(crate) fn real_key_icon(cx: &Cx, key: &str, size: f32) -> N {
     }
 }
 
-/// Ô đánh dấu (tất cả / một phần / bỏ chọn), vùng bấm tối thiểu 28×28 px.
 fn check_box(accent: Color, checked: usize, total: usize, label: String, action: Action) -> N {
     let box_node = if total > 0 && checked == total {
         row([icon("f-checkmark", 12.0).color(BLACK)])
@@ -89,7 +81,6 @@ fn check_box(accent: Color, checked: usize, total: usize, label: String, action:
         .button(label, action)
 }
 
-/// Thanh cuộn mảnh cho danh sách ảo hoá.
 fn virtual_scrollbar(list_h: f32, thumb_h: f32, thumb_y: f32, active: bool) -> N {
     if !active {
         return space().size(SCROLLBAR_W, list_h);
@@ -107,10 +98,6 @@ fn virtual_scrollbar(list_h: f32, thumb_h: f32, thumb_y: f32, active: bool) -> N
     .size(SCROLLBAR_W, list_h)
 }
 
-// ============================================================================
-// Trang "Sắp xếp" trong bảng của pill (`Page::Sort`, rộng 438 px)
-// ============================================================================
-
 pub fn page_sort(cx: &Cx, max_h: f32) -> N {
     let sort = &cx.app.sort;
     let accent = cx.theme().accent;
@@ -123,13 +110,11 @@ pub fn page_sort(cx: &Cx, max_h: f32) -> N {
     let mut top_cards: Vec<N> = Vec::new();
     let mut top_h = 0.0_f32;
 
-    // Lần dở dang sau khi mất điện luôn hiện trên cùng.
     if let Some(inter) = sort.interrupted.first() {
         top_cards.push(interrupted_banner(accent, inter));
         top_h += 98.0;
     }
 
-    // Cảnh báo theo dõi của thư mục đang xem (ví dụ ổ rời, ổ mạng).
     if let Some(folder) = sort.current_folder() {
         let key = normalize_path(&folder.path);
         if let Some((_, msg)) = sort
@@ -142,10 +127,8 @@ pub fn page_sort(cx: &Cx, max_h: f32) -> N {
         }
     }
 
-    // Chân trang đứng yên: công tắc Tự xếp file mới + nút Chuyển N file.
     let (footer, footer_h) = sort_footer(cx);
 
-    // Chiều cao khả dụng cho phần thân chính (đầu trang 62 px + hàng thư mục + thông báo + chân trang).
     let body_h = (max_h.min(620.0) - 62.0 - folder_bar_h - top_h - footer_h).max(76.0);
 
     let main_body = if let Some(err) = &sort.error {
@@ -194,7 +177,6 @@ pub fn page_sort(cx: &Cx, max_h: f32) -> N {
     }
 }
 
-/// Hàng chọn thư mục (Tải xuống, Màn hình nền, các thư mục đã thêm) kèm số file chờ + nút `+`.
 fn folder_strip(cx: &Cx, pad: f32) -> (N, f32) {
     let sort = &cx.app.sort;
     let accent = cx.theme().accent;
@@ -254,7 +236,6 @@ fn folder_strip(cx: &Cx, pad: f32) -> (N, f32) {
         icon_button("f-add", 14.0, t!("Thêm thư mục", "Add folder"), act(Do::PickFolder)).tip(t!("Thêm thư mục", "Add folder"));
     chips.push((add_btn, 28.0));
 
-    // Tự xuống hàng nếu nhiều thư mục để không bao giờ tràn chiều ngang 438 px.
     let gap = 6.0;
     let mut rows: Vec<Vec<N>> = vec![Vec::new()];
     let mut used = 0.0_f32;
@@ -497,7 +478,6 @@ fn recent_head_node(row_w: f32) -> N {
     .pad(4.0, 6.0, 4.0, 0.0)
 }
 
-/// Chữ đứng sau số file.
 fn files(n: usize) -> &'static str {
     if n == 1 { "file" } else { t!("file", "files") }
 }
@@ -542,7 +522,6 @@ fn recent_run_row(cx: &Cx, run: &HistoryEntry, row_w: f32) -> N {
         .key(Key::at("sort-recent", &run.id), Motion::Slide)
 }
 
-/// Danh sách đích + file đang mở + "Chưa có luật" + "Gần đây", ảo hoá để danh sách dài chỉ dựng dòng đang thấy.
 fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
     let sort = &cx.app.sort;
     let accent = cx.theme().accent;
@@ -816,7 +795,6 @@ fn virtual_plan_list(cx: &Cx, body_h: f32) -> N {
     }
 }
 
-/// Chân trang đứng yên: công tắc Tự xếp file mới + nút Chuyển N file.
 fn sort_footer(cx: &Cx) -> (N, f32) {
     let sort = &cx.app.sort;
     let accent = cx.theme().accent;
@@ -872,7 +850,6 @@ fn sort_footer(cx: &Cx) -> (N, f32) {
     (node, total_h)
 }
 
-/// Menu chuột phải trên một file trong danh sách (Mở, Mở vị trí file, Để yên file này, Tạo luật từ file này).
 fn file_context_menu(cx: &Cx, menu: &SortFileMenu, max_h: f32) -> N {
     let menu_bg = cx.theme().surface.menu;
     let menu_w = 224.0;

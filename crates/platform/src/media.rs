@@ -1,5 +1,3 @@
-//! Đọc phiên nhạc hiện tại của Windows (SMTC) và điều khiển phát, dừng, chuyển bài.
-
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,15 +15,10 @@ use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
-/// Cửa sổ gộp các sự kiện nhạc tới dồn liên tiếp.
 const COALESCE: Duration = Duration::from_millis(150);
-/// Sai lệch vị trí tối thiểu để phát lại `Event::Media` khi nhạc đang phát.
 const POSITION_DRIFT_MS: Ms = 300;
-/// App nhạc cần chừng này để nhảy tới chỗ vừa tua rồi mới báo số mới.
 const SETTLE_MS: Ms = 1_000;
-/// Nhạc vừa tạm dừng vẫn giữ chỗ chừng này trước khi nhường cho video đang phát.
 const PAUSE_HOLD_MS: Ms = 60_000;
-/// Giới hạn dung lượng ảnh bìa tải vào RAM để tránh app gửi luồng quá lớn.
 const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 
 enum Cmd {
@@ -68,7 +61,6 @@ impl MediaSource {
         let _ = self.tx.send(Cmd::Press(k));
     }
 
-    /// Nhảy tới `at` mili giây tính từ đầu bài.
     pub fn seek(&self, at: Ms) {
         let _ = self.tx.send(Cmd::Seek(at));
     }
@@ -87,7 +79,6 @@ struct RoGuard;
 
 impl RoGuard {
     fn init() -> Option<Self> {
-        // SAFETY: Luồng nền mới chưa khởi tạo WinRT; `RoGuard` sẽ gọi `RoUninitialize` khi thoát.
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
         Some(Self)
     }
@@ -95,7 +86,6 @@ impl RoGuard {
 
 impl Drop for RoGuard {
     fn drop(&mut self) {
-        // SAFETY: Gọi trên đúng luồng đã `RoInitialize`, sau khi mọi đối tượng WinRT đã thả.
         unsafe { RoUninitialize() };
     }
 }
@@ -189,7 +179,6 @@ fn run(
     emit: Emit,
     decode: fn(&[u8], u32) -> Option<Pic>,
 ) {
-    // Khai báo `_ro` trước để Rust thả hết đối tượng WinRT trước khi `RoUninitialize`.
     let Some(_ro) = RoGuard::init() else {
         return;
     };
@@ -229,7 +218,6 @@ fn run(
         props: true,
     };
 
-    // Đọc trạng thái ban đầu ngay lúc khởi động.
     flush(
         &sub.manager,
         &mut bound,
@@ -302,7 +290,6 @@ fn run(
         }
 
         if coal.take_if_due(Instant::now()) {
-            // Nhạc đang dừng có thể vừa hết lượt giữ chỗ.
             state.refresh_apps |= state.paused_since.is_some();
             flush(
                 &sub.manager,
@@ -315,7 +302,6 @@ fn run(
                 decode,
             );
         }
-        // Hết lúc chờ app nhạc nhảy chỗ thì đọc lại một lần: nó từ chối thì thanh phải về đúng chỗ thật.
         match state.settling(now_tick_ms()) {
             Some(0) => state.settle = None,
             Some(left) => coal.at(Instant::now() + Duration::from_millis(left + 20)),
@@ -345,7 +331,6 @@ fn app_sessions(manager: &SessionManager) -> Vec<(String, Session)> {
 }
 
 fn press_session(session: &Session, key: MediaKey) {
-    // Khởi chạy bất đồng bộ để không treo luồng nhận sự kiện nếu app nhạc đang đơ.
     let _ = match key {
         MediaKey::Prev => session.TrySkipPreviousAsync(),
         MediaKey::Toggle => session.TryTogglePlayPauseAsync(),
@@ -353,8 +338,6 @@ fn press_session(session: &Session, key: MediaKey) {
     };
 }
 
-/// Trình duyệt báo mọi video là nhạc, nên chỉ tin phiên của nó khi có tên album.
-/// Firefox và Zen dùng mã 16 chữ số hex thay cho tên.
 fn is_web(app: &str) -> bool {
     let app = app.to_ascii_lowercase();
     [
@@ -372,12 +355,10 @@ fn is_music(app: &str, video: bool, album: impl FnOnce() -> bool) -> bool {
 struct Player {
     music: bool,
     playing: bool,
-    /// Phiên Windows đang trỏ tới, thường là phiên vừa phát gần nhất.
     current: bool,
     bound: bool,
 }
 
-/// Video vừa mở không chiếm chỗ của nhạc đang phát. Không có nhạc thì theo Windows.
 fn choose(players: &[Player], hold_paused: bool) -> Option<usize> {
     let find = |f: fn(&Player) -> bool| players.iter().position(f);
     find(|p| p.current && p.music && p.playing)
@@ -387,7 +368,6 @@ fn choose(players: &[Player], hold_paused: bool) -> Option<usize> {
         .or_else(|| find(|p| p.current))
 }
 
-/// Phiên nên hiện trên pill. Chỉ hỏi thêm thông tin khi có từ hai phiên trở lên.
 fn pick_session(manager: &SessionManager, bound: Option<&Session>, paused_since: &mut Option<Ms>) -> Option<Session> {
     let current = manager.GetCurrentSession().ok();
     let status = |s: &Session| s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus());
@@ -396,7 +376,6 @@ fn pick_session(manager: &SessionManager, bound: Option<&Session>, paused_since:
         *paused_since = None;
         return list.into_iter().next().map(|(_, s)| s).or(current);
     }
-    // Windows trả phiên hiện tại bằng một đối tượng khác với danh sách, nên so theo app.
     let app = current.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|s| s.to_string_lossy());
     let mut players: Vec<_> = list.iter().map(|(id, s)| {
         let video = s.GetPlaybackInfo().and_then(|p| p.PlaybackType()).and_then(|t| t.Value()) == Ok(MediaPlaybackType::Video);
@@ -404,7 +383,6 @@ fn pick_session(manager: &SessionManager, bound: Option<&Session>, paused_since:
             music: is_music(id, video, || {
                 s.TryGetMediaPropertiesAsync().and_then(|op| op.join()).and_then(|p| p.AlbumTitle()).is_ok_and(|a| !a.is_empty())
             }),
-            // Giữa hai bài, app nhạc báo đang đổi chứ chưa phải dừng.
             playing: matches!(status(s), Ok(PlaybackStatus::Playing | PlaybackStatus::Changing)),
             current: false,
             bound: bound == Some(s),
@@ -506,7 +484,6 @@ fn flush(
     };
 
     let Ok(playback) = b.session.GetPlaybackInfo() else {
-        // Phiên cũ có thể vừa tắt đột ngột; kiểm tra lại danh sách phiên của Windows.
         handle_dead_session(
             manager, bound, meta, state, tx, emit, decode, now_tick, now_ft,
         );
@@ -709,7 +686,6 @@ fn read_stream_bytes(stream_ref: &IRandomAccessStreamReference) -> Option<Vec<u8
     (!out.is_empty()).then_some(out)
 }
 
-/// Cỡ ảnh bìa theo pixel thật: 65 px nhân tỉ lệ lớn nhất của các màn hình.
 fn max_cover_px() -> u32 {
     let scale = crate::screens::screens()
         .ok()
@@ -717,17 +693,14 @@ fn max_cover_px() -> u32 {
         .flatten()
         .map(|s| s.info.scale)
         .fold(1.0_f32, f32::max);
-    // Giữ ít nhất 2× cho ô bìa 65 px, WIC không phóng to ảnh gốc nhỏ.
     (65.0 * scale).ceil().max(130.0) as u32
 }
 
 fn now_tick_ms() -> Ms {
-    // SAFETY: `GetTickCount64` không dùng con trỏ và an toàn trên mọi luồng.
     unsafe { GetTickCount64() }
 }
 
 fn now_filetime() -> i64 {
-    // SAFETY: `GetSystemTimeAsFileTime` trả về `FILETIME` theo giá trị.
     let ft = unsafe { GetSystemTimeAsFileTime() };
     ((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)) as i64
 }
@@ -742,7 +715,6 @@ fn resolve_position(
     let mut pos = raw_pos_ms;
     if playing && last_updated_ft > 0 {
         let delta_ms = (i128::from(now_ft) - i128::from(last_updated_ft)) / 10_000;
-        // Mốc hệ thống có thể đi trước đồng hồ vừa đọc. Không kéo lời lùi theo sai số này.
         let adjusted = i128::from(raw_pos_ms) + delta_ms.max(0);
         pos = adjusted.min(i128::from(Ms::MAX)) as Ms;
     }
@@ -776,13 +748,10 @@ struct MediaState {
     refresh_apps: bool,
     other_players: Vec<PlaybackWatch>,
     emitted: Option<Media>,
-    /// App, tên bài, ca sĩ, album. Album có thể đổi sau tên bài một nhịp.
     track_key: Option<(String, String, String, String)>,
     cover: Option<Pic>,
     backdrop: Option<Pic>,
-    /// Vừa bảo app nhạc nhảy chỗ: trước lúc này thì số nó báo có thể còn là chỗ cũ.
     settle: Option<Ms>,
-    /// Lúc bài đang hiện bị tạm dừng trong khi còn nguồn phát khác.
     paused_since: Option<Ms>,
 }
 
@@ -794,7 +763,6 @@ impl MediaState {
         }
     }
 
-    /// Còn phải chờ bao lâu. `None` khi không chờ gì.
     fn settling(&self, now: Ms) -> Option<Ms> {
         self.settle.map(|at| at.saturating_sub(now))
     }
@@ -818,7 +786,6 @@ impl MediaState {
         let key = (r.app_id, r.title.clone(), r.artist.clone(), r.album.clone());
         let same_track = self.track_key.as_ref() == Some(&key);
         if !same_track {
-            // Không có ca sĩ thì tên album chung chưa đủ để coi là cùng bìa.
             let same_album = !r.album.is_empty() && !r.artist.is_empty()
                 && self.track_key.as_ref().is_some_and(|k| (&k.0, &k.2, &k.3) == (&key.0, &key.2, &key.3));
             self.track_key = Some(key);
@@ -828,10 +795,8 @@ impl MediaState {
             }
         }
         if self.cover.is_none() && r.has_cover {
-            // Cùng bài nhưng bìa tới trễ hơn tên bài: giải mã rồi gửi lại.
             let bytes = fetch_cover();
             self.cover = bytes.as_ref().and_then(|b| decode(b, cover_px));
-            // 548 là chiều cao trang lời, còn ô nhạc vẽ `cover_px` cho 65.
             self.backdrop = bytes.as_ref().and_then(|b| decode(b, (cover_px * 548).div_ceil(130)))
                 .filter(|p| p.0.w.min(p.0.h) > cover_px);
         }
@@ -861,7 +826,6 @@ impl MediaState {
             can_prev: r.can_prev,
             can_next: r.can_next,
             can_seek: r.can_seek,
-            // Trình duyệt chỉ ghi tên album khi phát nhạc.
             video,
         };
 
@@ -902,7 +866,6 @@ impl Coalescer {
         self.at(now + COALESCE);
     }
 
-    /// Có nhiều mốc thì giữ mốc sớm nhất.
     fn at(&mut self, t: Instant) {
         self.deadline = Some(self.deadline.map_or(t, |d| d.min(t)));
     }
@@ -965,17 +928,12 @@ mod tests {
     #[test]
     fn a_video_does_not_take_the_pill_from_playing_music() {
         let p = |music, playing, current, bound| Player { music, playing, current, bound };
-        // Mở video khi nhạc đang phát: Windows trỏ sang video, pill vẫn giữ nhạc.
         assert_eq!(choose(&[p(false, true, true, false), p(true, true, false, true)], false), Some(1));
-        // Pilune vừa mở lên cũng tìm ra nhạc.
         assert_eq!(choose(&[p(false, true, true, false), p(true, true, false, false)], false), Some(1));
-        // Vừa bấm dừng nhạc thì còn giữ một lúc để bấm phát lại, rồi mới nhường.
         let paused = [p(false, true, true, false), p(true, false, false, true)];
         assert_eq!(choose(&paused, true), Some(1));
         assert_eq!(choose(&paused, false), Some(0));
-        // Mở app nhạc khác thì chuyển theo.
         assert_eq!(choose(&[p(true, true, true, false), p(true, true, false, true)], false), Some(0));
-        // Chỉ có video thì vẫn hiện video.
         assert_eq!(choose(&[p(false, true, true, true)], false), Some(0));
         assert_eq!(choose(&[], true), None);
 
@@ -1001,7 +959,6 @@ mod tests {
         assert_eq!(tell(&mut st, 101_200, 2_200), None, "đã tới đúng chỗ thì không cần báo lại");
         assert_eq!(st.settling(2_300), None);
 
-        // App nhạc không nghe lời: hết lúc chờ thì thanh về chỗ thật.
         st.seeked(20_000, 3_000);
         assert_eq!(tell(&mut st, 102_200, 3_200), None);
         assert_eq!(tell(&mut st, 103_200, 4_200), Some(103_200));
@@ -1068,7 +1025,6 @@ mod tests {
             fetched
         };
         assert_eq!(tell("Một", "A", "Cũ"), 1);
-        // Tên bài đổi trước, album đổi sau một nhịp.
         assert_eq!(tell("Hai", "A", "Cũ"), 1);
         assert_eq!(tell("Hai", "A", "Mới"), 2);
         assert_eq!(tell("Ba", "", "Chung"), 3);
@@ -1088,7 +1044,6 @@ mod tests {
             .flatten().unwrap();
         assert!(a.cover.is_some());
         assert_eq!(a.cover, b.cover);
-        // Trình phát thường báo tên bài trước, bìa tới sau. Cùng album thì giữ bìa để khỏi nháy.
         let late = RawMedia { has_cover: false, ..track("C") };
         let c = state.apply(Some(late), 3, 0, 130, || None, counting_decode).flatten().unwrap();
         assert_eq!((a.cover, a.backdrop), (c.cover, c.backdrop));
@@ -1111,11 +1066,9 @@ mod tests {
             )
             .flatten()
             .expect("phải phát bài mới");
-        // Một bản nhỏ cho pill, một bản nét phủ cả bảng.
         assert_eq!(DECODE_COUNT.with(Cell::get), 2);
         let first_pic = first.cover.clone().expect("phải có bìa");
 
-        // Tua sang 60 giây trên cùng bài: phải phát lại Media nhưng dùng lại Pic cũ, không giải mã lại.
         let second = state
             .apply(
                 Some(sample_raw("Bài B", 60_000, ft + 10_000_000, true)),
@@ -1153,7 +1106,6 @@ mod tests {
     fn converts_last_updated_time_and_suppresses_normal_drift() {
         let mut state = MediaState::default();
         let ft0 = 133_000_000_000_000_000_i64;
-        // Windows báo vị trí 10 s cách đây 2 s -> quy đổi sang mốc hiện tại phải là 12 s tại at = 50_000.
         let first = state
             .apply(
                 Some(sample_raw("Bài C", 10_000, ft0 - 20_000_000, false)),
@@ -1168,7 +1120,6 @@ mod tests {
         assert_eq!(first.position, 12_000);
         assert_eq!(first.at, 50_000);
 
-        // 1 giây sau, vị trí trôi đúng theo thời gian (lệch 200 ms < 300 ms) -> không gửi lại Event::Media.
         let drift_small = state.apply(
             Some(sample_raw("Bài C", 13_200, ft0 + 10_000_000, false)),
             51_000,
@@ -1179,7 +1130,6 @@ mod tests {
         );
         assert!(drift_small.is_none());
 
-        // Tua ngắn cũng có thể sang câu khác.
         let short = state.apply(Some(sample_raw("Bài C", 13_600, ft0 + 10_000_000, false)),
             51_000, ft0 + 10_000_000, 65, || None, counting_decode).flatten().unwrap();
         assert_eq!(short.position, 13_600);
@@ -1199,7 +1149,6 @@ mod tests {
         assert_eq!(jumped.position, 45_000);
         assert_eq!(jumped.at, 52_000);
 
-        // Tạm dừng: vị trí giữ nguyên, không cộng thêm khoảng trôi từ LastUpdatedTime.
         let mut paused = sample_raw("Bài C", 45_000, ft0 - 50_000_000, false);
         paused.playing = false;
         let out_paused = state

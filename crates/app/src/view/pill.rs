@@ -1,5 +1,3 @@
-//! Dựng viên pill ở giữa thanh theo trạng thái hiện tại.
-
 use pilune_core::{t, tf};
 use std::sync::{Arc, OnceLock};
 
@@ -20,32 +18,25 @@ use pilune_ui::layout;
 
 use super::{Cx, digits, ellipsis, single_line, speaker_icon, tool_logo};
 
-/// Chiều cao viên pill ở trạng thái thu gọn: luôn khớp với chiều cao thanh đang đặt (Nổi và Notch).
 fn pill_h(cx: &Cx) -> f32 {
     f32::from(cx.app.bar_size(true))
 }
 const MAX_PILL_W: f32 = 440.0;
-/// Bề rộng của pill nhạc. Bài có câu hát dài thì rộng thêm, nhiều nhất tới [`LYRIC_MAX_W`], dài nữa thì xuống hai dòng.
 pub const LYRIC_W: f32 = 288.0;
 pub const LYRIC_MAX_W: f32 = 400.0;
-/// Pill đứng một mình ở mép kia thì không phải nhường ai.
 pub const LYRIC_ALONE_W: f32 = 480.0;
-/// Pill nhạc chỉ có tên bài thì ôm vừa tên, không hẹp hơn mức này.
 const TITLE_MIN_W: f32 = 200.0;
 pub const SHOULDER_SZ: f32 = 9.0;
 pub const NOTCH_RADIUS: f32 = 13.0;
-/// Vạch còn lại ở mép màn hình khi pill đã thu vào.
 pub const TUCKED: (f32, f32) = (112.0, 4.0);
 const CODE_DURATION_MS: f32 = 60_000.0;
 const CONFIG_ERR_PREFIX: &str = "File cấu hình sai";
 
-/// Dựng viên pill. Ở dáng Notch, nút trả về gồm cả hai vai cong 9 px hai bên.
 pub fn pill(cx: &Cx) -> Node<Action> {
     let body = pill_body(cx);
     if !cx.notch() {
         return body;
     }
-    // Nền bo hai góc phía trong màn hình 13 px: lớp dưới bo bốn góc, lớp trên phủ vuông phía dính mép.
     let edge = if cx.below() { Align::End } else { Align::Start };
     let notch_bg = cx.theme().surface.notch;
     let base = |h: Len| Node::new(Kind::Space).w(Len::Fill(1.0)).h(h).bg(notch_bg);
@@ -56,7 +47,6 @@ pub fn pill(cx: &Cx) -> Node<Action> {
     row([left, body, right]).align(edge).h(Len::Px(h))
 }
 
-/// Phần thân của pill. Khoá đổi theo loại nội dung để hai loại mờ chéo sang nhau.
 pub fn pill_body(cx: &Cx) -> Node<Action> {
     let base_h = pill_h(cx);
     if let Some(id) = cx.app.terminal_alert {
@@ -169,7 +159,6 @@ pub fn pill_body(cx: &Cx) -> Node<Action> {
     body.button(t!("Viên thuốc", "Pill"), Action::PillClick).on(Gesture::Right, Action::Open(Place::Menu(Menu::Pill)))
 }
 
-/// Hai vai cong nối pill với mép màn hình ở dáng Notch.
 pub fn shoulders(cx: &Cx) -> (Node<Action>, Node<Action>) {
     let (left, right) = &notch_shoulders()[usize::from(cx.below())];
     (pic(left, SHOULDER_SZ, SHOULDER_SZ), pic(right, SHOULDER_SZ, SHOULDER_SZ))
@@ -181,12 +170,10 @@ fn pill_date(cx: &Cx, h: f32) -> Node<Action> {
         .pad(14.0, 0.0, 14.0, 0.0)
 }
 
-/// Bìa, sóng nhạc, lề và khe quanh chữ trong pill nhạc.
 fn around_lyric(show_wait: bool) -> f32 {
     6.0 + 23.0 + 9.0 + 9.0 + 17.5 + if show_wait { 24.0 } else { 14.0 }
 }
 
-/// Đủ rộng cho phần lớn câu hát của bài, và giữ nguyên lúc đang hát để các cụm hai bên không xê dịch theo từng câu.
 fn lyric_pill_w(cx: &Cx, media: &Media, show_wait: bool, h: f32) -> f32 {
     let need = |s: &str| (layout(cx.ink, &ellipsis(s, 14.5, 600), f32::INFINITY, h).rect.w + around_lyric(show_wait)).ceil();
     let Some(line) = cx.app.lyric_for_width() else { return need(&media.title).clamp(TITLE_MIN_W, LYRIC_W) };
@@ -194,7 +181,6 @@ fn lyric_pill_w(cx: &Cx, media: &Media, show_wait: bool, h: f32) -> f32 {
     need(line).min(room).max(LYRIC_W)
 }
 
-/// Câu hát dài hơn chỗ có thì xuống hai dòng chữ nhỏ, để vẫn đọc được trọn câu.
 fn lyric(cx: &Cx, line: &str, room: f32, h: f32) -> Node<Action> {
     let one = ellipsis(line, 14.5, 600);
     if layout(cx.ink, &one, f32::INFINITY, h).rect.w <= room {
@@ -429,7 +415,6 @@ fn pill_battery_icon(bat: BatterySaid) -> Node<Action> {
     }
 }
 
-/// Khung pin 24×14 lấy mẫu 4× theo bốn màu: đang sạc (`OK`), rút sạc (`WHITE`), cảnh báo 20% (`WARN`), đỏ 10% (`BAD`).
 fn pill_battery_shells() -> &'static [Pic; 4] {
     static CACHE: OnceLock<[Pic; 4]> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -469,7 +454,6 @@ fn build_pill_battery_shell(color: Color) -> Pic {
 
             let a = (border.max(nub) * color.a).clamp(0.0, 1.0);
             let i = ((y * W + x) * 4) as usize;
-            // BGRA nhân sẵn alpha.
             px[i] = (f32::from(color.b) * a).round() as u8;
             px[i + 1] = (f32::from(color.g) * a).round() as u8;
             px[i + 2] = (f32::from(color.r) * a).round() as u8;
@@ -493,7 +477,6 @@ fn pill_notice(notice: &Notice, h: f32) -> Node<Action> {
     row(kids).h(Len::Px(h)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
 }
 
-/// Tin hỏng: icon, việc gì, ở đâu, rồi chấm đỏ.
 fn pill_broken(mark: &'static str, lead: String, place: String, h: f32) -> Node<Action> {
     row([
         icon(mark, 16.0).color(WHITE),
@@ -621,8 +604,6 @@ fn format_otp(code: &str) -> String {
     trimmed.to_string()
 }
 
-/// Vai trái và phải cho mép trên, rồi cho mép dưới. Ảnh 9×9 (lấy mẫu 4× để sắc nét ở mọi DPI), khớp CSS
-/// `radial-gradient(circle at 0 100%, transparent 8.6px, #000 9px)`.
 fn notch_shoulders() -> &'static [(Pic, Pic); 2] {
     static CACHE: OnceLock<[(Pic, Pic); 2]> = OnceLock::new();
     CACHE.get_or_init(|| [false, true].map(|below| (build_shoulder(false, below), build_shoulder(true, below))))
@@ -641,14 +622,11 @@ fn build_shoulder(right: bool, below: bool) -> Pic {
             let d = (lx - cx).hypot(ly - cy);
             let a = ((d - 8.6) / 0.4).clamp(0.0, 1.0);
             let i = ((y * SZ + x) * 4) as usize;
-            // Đen nhân sẵn alpha: B=0, G=0, R=0, A=a.
             px[i + 3] = (a * 255.0).round() as u8;
         }
     }
     Pic(Arc::new(Bitmap { w: SZ, h: SZ, px }))
 }
-
-// ---- Việc 6: kéo file vào kệ và tai nghe Bluetooth ----
 
 const DROP_PILL_H: f32 = 44.0;
 const DROP_PILL_W: f32 = 232.0;
@@ -690,8 +668,6 @@ fn pill_headset(cx: &Cx, h_dev: &Headset, h: f32) -> Node<Action> {
     row(kids).h(Len::Px(h)).pad(14.0, 0.0, 14.0, 0.0).gap(9.0)
 }
 
-// ---- Tải file ----
-
 const KB: f64 = 1_024.0;
 const MB: f64 = 1_048_576.0;
 const GB: f64 = 1_073_741_824.0;
@@ -709,7 +685,6 @@ fn fmt_speed(bps: u64) -> String {
     }
 }
 
-/// Cắt giữa tên file theo ký tự Unicode (không cắt giữa byte UTF-8) và giữ nguyên phần đuôi mở rộng.
 pub(crate) fn middle_truncate(name: &str, max_chars: usize) -> String {
     let chars: Vec<char> = name.chars().collect();
     if chars.len() <= max_chars || max_chars < 4 {

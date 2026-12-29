@@ -1,4 +1,3 @@
-//! Tách riêng vì cờ ngôn ngữ dùng chung cả tiến trình.
 use pilune::view::{self, Cx};
 use pilune_core::{
     app::App,
@@ -120,7 +119,6 @@ fn batteries_and_bluetooth_in_both_languages() {
         app.control.bt.error = Some(Failure::Rejected);
         draw(&app, ControlPage::Bluetooth, "error");
 
-        // Gamepads with discrete levels, percentages, and charging indicators in the battery card and Control Center.
         let mut pad_app = sample::control(&pic, ControlPage::Main);
         pad_app.battery = None;
         pad_app.widgets.machine.receiver_batteries = Some(vec![]);

@@ -1,6 +1,3 @@
-//! Vòng chạy của thanh: nguồn báo sự kiện vào hàng đợi, luồng giao diện lấy hết một lượt, đưa qua
-//! [`App::on`], làm các [`Effect`] rồi dựng lại một lần.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
@@ -82,9 +79,7 @@ use crate::view::{self, ARROW, Cluster, Cx, LYRIC_W, lyric_room, tray_key};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
-    /// Ẩn taskbar của Windows, nhận khay hệ thống và phím `Win`+số. Tắt để thử mà không đụng tới máy.
     pub take_over: bool,
-    /// Tự mở mọi trang và thẻ, đo bộ nhớ rồi thoát.
     pub check: bool,
 }
 
@@ -102,27 +97,18 @@ const TIMER_TASKMGR_VIS: usize = 9;
 const TIMER_ART_IDLE: usize = 10;
 const TIMER_SWITCH: usize = 11;
 const TIMER_DISPLAY: usize = 12;
-/// Đóng bảng quá 10 giây thì bỏ hẳn bộ phát bìa động để trả RAM.
 const ART_IDLE_MS: u32 = 10_000;
-/// Chu kỳ kiểm tra cửa sổ Trình quản lý tác vụ có bị thu nhỏ hay che kín không (chỉ chạy khi cửa sổ đang mở).
 const TASKMGR_VIS_MS: u32 = 1_000;
-/// Nhịp xem menu của app khay còn mở không, chỉ chạy trong lúc nó mở.
 const TRAY_MENU_MS: u32 = 100;
-/// Thẻ khay mất quyền gõ trong chừng này sau cú bấm phải là do app mở menu.
 const TRAY_MENU_OPENS: Ms = 3_000;
-/// Mười lần mỗi giây. Đợt 0 đo được 15 lần làm `dwm.exe` tăng sát trần 0,5%.
 const WAVE_MS: u32 = 100;
-/// Chỉ chạy khi có app toàn màn hình ở chế độ `cham_mep`.
 const FS_EDGE_MS: u32 = 50;
 
-/// Cửa sổ nào của Pilune: thanh không bao giờ nhận phím, còn pill và thẻ thì có khi mở bằng cách bấm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     Pill(MonitorId),
     Pop(MonitorId),
-    /// Cửa sổ Cài đặt: tự nhận phím như mọi cửa sổ thường, nên không nằm trong phần giành và trả quyền gõ.
     Settings,
-    /// Cửa sổ Trình quản lý tác vụ: cửa sổ độc lập, tự nhận phím và tự quản lý vòng đời.
     TaskMgr,
 }
 
@@ -179,7 +165,6 @@ enum Item {
     ArtLoading(pilune_core::artwork::ArtKey),
 }
 
-/// Hàng đợi từ mọi luồng về luồng giao diện. Nhiều tin dồn lại chỉ gửi một thông điệp Windows.
 #[derive(Default)]
 struct Queue {
     items: Mutex<Vec<Item>>,
@@ -194,11 +179,11 @@ impl Queue {
     }
     fn post(&self) {
         let host = self.host.load(Ordering::Acquire);
-        if host != 0 && !self.posted.swap(true, Ordering::AcqRel) {
-            // SAFETY: Chỉ gửi mã tin. Cửa sổ đã đóng thì Windows trả lỗi, không sao.
-            if unsafe { PostMessageW(Some(HWND(host as _)), WM_QUEUE, WPARAM(0), LPARAM(0)) }.is_err() {
-                self.posted.store(false, Ordering::Release);
-            }
+        if host != 0
+            && !self.posted.swap(true, Ordering::AcqRel)
+            && unsafe { PostMessageW(Some(HWND(host as _)), WM_QUEUE, WPARAM(0), LPARAM(0)) }.is_err()
+        {
+            self.posted.store(false, Ordering::Release);
         }
     }
     fn take(&self) -> Vec<Item> {
@@ -228,7 +213,6 @@ struct Monitor {
     wait_for_display: bool,
 }
 
-/// Các nguồn dữ liệu. Thứ tự khai báo là thứ tự dừng: trả phím và khay trước, taskbar sau cùng.
 struct Sources {
     update: Updater,
     keys: Option<Keys>,
@@ -240,7 +224,6 @@ struct Sources {
     _status: Status,
     wallpaper: Wallpaper,
     apps: Apps,
-    /// `None` khi chỉ kiểm tra.
     landing: Option<Landing>,
     media: MediaSource,
     notices: Notices,
@@ -258,7 +241,6 @@ struct Sources {
     github: GitHubSource,
     dev: Dev,
     _sites: Sites,
-    /// `None` khi người dùng tắt kho tạm.
     clips: Option<Clips>,
     walls: WallLibrary,
     sweep: pilune_platform::sweep::Session,
@@ -270,7 +252,6 @@ struct Sources {
     shelf: Shelf,
     lyrics: LyricsSource,
     artwork: ArtworkSource,
-    /// `None` khi người dùng tắt báo tải file trên pill.
     downloads: Option<Downloads>,
     _idle: PollHandle,
     quiet: Option<QuietWindows>,
@@ -278,17 +259,13 @@ struct Sources {
     hidden: Option<Hidden>,
 }
 
-/// Icon trên thanh đáp lại cửa sổ: phồng lên khi cửa sổ vừa bay về, nảy từng nhịp trong lúc app đang mở.
 struct Hop {
     app: String,
     at: Ms,
-    /// Số nhịp nảy còn lại. `None` là một lần phồng.
     jumps: Option<u8>,
-    /// Số cửa sổ lúc bấm mở: có thêm cửa sổ là app đã lên, thôi nảy.
     windows: usize,
 }
 
-/// Cửa sổ bay về tới icon mất chừng này kể từ lúc Pilune biết nó đang thu nhỏ.
 const LAND_MS: Ms = 130;
 const JUMP_MS: Ms = 620;
 
@@ -306,49 +283,34 @@ struct Shell {
     queue: Arc<Queue>,
     host: HWND,
     ui: Rc<Ui>,
-    /// Danh sách màn hình gốc theo DPI của Windows, trước khi nhân hệ số `[appearance] size`.
     raw_screens: Vec<Screen>,
     monitors: Vec<Monitor>,
     pop: Win<Action>,
     pop_on: Option<MonitorId>,
-    /// Chỗ thẻ đang mở chảy ra, chốt từ lúc mở.
     pop_anchor: Option<(Place, RectF)>,
     pop_frames: Vec<Frame<Action>>,
-    /// Alt+Tab. Cửa sổ riêng vì ảnh trực tiếp đè lên mọi thứ khác trong cùng cửa sổ.
     switch: Win<Action>,
-    /// Cửa sổ toàn màn hình đã nhường chỗ cho bảng Alt+Tab, để trả lại khi huỷ chọn.
     switch_back: Option<HWND>,
-    /// Đợi luồng kích hoạt chuyển tiêu điểm trước khi ẩn bảng đang ở trước.
     switch_wait: Option<Instant>,
     screens_pending: bool,
     switch_frames: Vec<Frame<Action>>,
-    /// Cửa sổ Cài đặt, chỉ tạo khi mở lần đầu rồi dùng lại.
     settings: Option<Win<Action>>,
     settings_frames: Vec<Frame<Action>>,
-    /// Cửa sổ Trình quản lý tác vụ: tạo khi mở, đóng là huỷ hẳn để trả toàn bộ bộ nhớ vẽ.
     taskmgr: Option<Win<Action>>,
     taskmgr_frames: Vec<Frame<Action>>,
     taskmgr_ui: Rc<RefCell<TaskMgrUi>>,
     taskmgr_vis_on: bool,
     taskmgr_page: Option<taskmgr::Page>,
     ui_health: UiHealth,
-    /// Đang lấy màu: cửa sổ nhận chuột, và cửa sổ của kính lúp.
     picking: Option<(Picker, Win<Action>)>,
-    /// Nếu đang lấy màu cho trang Cài đặt → Giao diện thay vì tiện ích Lấy màu.
     picking_for: Option<settings::ThemeColorSlot>,
     chat: Option<pilune_platform::ask::Run>,
-    /// Lớp phủ chụp màn hình đang mở; thả ra là trả ngay bộ nhớ ảnh các màn hình.
     snapping: Option<SnapOverlay>,
-    /// Các ảnh đã ghim nổi lên màn hình.
     prompt: Option<Box<prompt::Prompt>>,
     pinned_snaps: Vec<PinnedSnap>,
-    /// Cửa sổ đang giữ quyền gõ, và cửa sổ của app khác để trả lại khi đóng.
     typing: Option<Role>,
-    /// Mạng Wi-Fi đang có ô mật khẩu.
     asking: Option<String>,
-    /// Màn hình đang mở danh sách Kho tạm có ô tìm cần tự nhận tiêu điểm.
     clips_focus: Option<MonitorId>,
-    /// Lần bấm phải gần nhất vào icon trong thẻ khay, và menu của app đang mở từ đó.
     tray_right: Option<(Ms, MenuWatch)>,
     tray_menu: Option<MenuWatch>,
     focus_back: HWND,
@@ -361,14 +323,12 @@ struct Shell {
     art_surface_id: u64,
     art_idle: ArtIdle,
     art_loading: Option<pilune_core::artwork::ArtKey>,
-    /// File `.mp4` gần nhất phát lỗi, tránh mở lặp lại ở mỗi khung hình.
     art_failed_path: Option<std::path::PathBuf>,
     hops: Vec<Hop>,
     opt: Options,
     check: Option<Check>,
 }
 
-/// Giữ dấu album sau khi trả bộ giải mã để lần vẽ sau không mở lại.
 #[derive(Default)]
 struct ArtIdle {
     prepared: Option<std::path::PathBuf>,
@@ -418,11 +378,9 @@ fn art_idle_releases_once_and_only_reopens_on_demand() {
 }
 
 fn now() -> u64 {
-    // SAFETY: Không có tham số. Cùng đồng hồ với `Media::at`.
     unsafe { GetTickCount64() }
 }
 
-/// Chạy thanh tới khi người dùng thoát.
 pub fn run(opt: Options) -> ExitCode {
     match start(opt) {
         Ok(()) => {}
@@ -451,7 +409,6 @@ fn start(opt: Options) -> windows::core::Result<()> {
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("bar");
     let worker = Worker::start();
-    // Đọc trong lúc dựng UI, vẫn có đủ dữ liệu trước khi nhận lệnh mở Start.
     let (send, ready) = std::sync::mpsc::channel();
     worker.run(move || {
         let _ = send.send((Catalog::cached(&Files::local_dir()), desktop::display_name()));
@@ -479,7 +436,6 @@ fn start(opt: Options) -> windows::core::Result<()> {
 
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("cấu hình");
-    // Ẩn taskbar trước rồi mới nhận khay, để icon khay không nháy trên taskbar cũ.
     let hidden = opt.take_over.then(|| Hidden::start(&with_bar(&screens, &config), &frames::reserved(&config), emit.clone()));
     let hidden = match hidden {
         Some(Err(reason)) => {
@@ -583,7 +539,6 @@ fn start(opt: Options) -> windows::core::Result<()> {
     }
     src.quotas.refresh(Why::Idle);
 
-    // Hỏi Task Scheduler mất vài chục mili giây, không bắt thanh chờ.
     {
         let (emit, log, upgrade) = (emit.clone(), files.logger(), opt.take_over && !opt.check);
         worker.run(move || {
@@ -598,7 +553,6 @@ fn start(opt: Options) -> windows::core::Result<()> {
     let pop = {
         let queue = queue.clone();
         Win::new(&ui, true, move |input| {
-            // Thẻ chỉ mở ở một màn hình, nên màn hình thật được điền lúc lấy khỏi hàng đợi.
             queue.push(item(input, Role::Pop(MonitorId::MAX), MonitorId::MAX));
         })?
     };
@@ -629,7 +583,6 @@ fn start(opt: Options) -> windows::core::Result<()> {
     pilune_ui::measure::startup("cửa sổ phụ");
     let mut app = App::new(config, saved);
     let mut decimal = [0u16; 4];
-    // SAFETY: Tên null chọn vùng người dùng, Windows chỉ ghi trong lát cắt được truyền.
     let written = unsafe {
         use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SDECIMAL};
         GetLocaleInfoEx(windows::core::PCWSTR::null(), LOCALE_SDECIMAL, Some(&mut decimal))
@@ -714,7 +667,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         opt,
         check: opt.check.then(Check::new),
     };
-    if shell.app.config.home.enabled && !opt.check {
+    if shell.app.config.home.enabled && opt.take_over && !opt.check {
         shell.src.desktop_icons.set_hidden(shell.app.config.home.hide_desktop_icons);
     }
     let mut effects = Vec::new();
@@ -789,7 +742,6 @@ fn glass_saturation_factor(c: &Config) -> f32 {
     }
 }
 
-/// Áp độ đậm chữ, kiểu chuyển động, độ mờ/bão hoà kính và hệ số cỡ giao diện vào `Ui`.
 fn apply_look_ui(ui: &Ui, c: &Config) {
     ui.set_ui_scale(c.appearance.size.factor());
     ui.set_weight_shift(c.appearance.font_weight.delta());
@@ -798,7 +750,6 @@ fn apply_look_ui(ui: &Ui, c: &Config) {
     ui.set_glass_saturation(glass_saturation_factor(c));
 }
 
-/// Đồng bộ độ mờ và bão hoà kính với `Ui` sau mỗi đợt xử lý tin nhắn, xoá bộ nhớ đệm khung khi thông số đổi.
 fn sync_glass_blur_after_batch(ui: &Ui, c: &Config, clear_frames: impl FnOnce()) -> bool {
     let blur_changed = ui.set_glass_blur(glass_blur_sigma(c));
     let sat_changed = ui.set_glass_saturation(glass_saturation_factor(c));
@@ -809,7 +760,6 @@ fn sync_glass_blur_after_batch(ui: &Ui, c: &Config, clear_frames: impl FnOnce())
     true
 }
 
-/// Nhân cỡ giao diện vào tỉ lệ DPI của từng màn hình ở một chỗ duy nhất.
 fn scale_screens(raw: &[Screen], c: &Config) -> Vec<Screen> {
     let factor = c.appearance.size.factor();
     raw.iter()
@@ -821,17 +771,14 @@ fn scale_screens(raw: &[Screen], c: &Config) -> Vec<Screen> {
         .collect()
 }
 
-/// Vùng làm việc khả dụng của màn hình, lùi về khung toàn màn nếu hệ thống không báo work area.
 fn usable_rect(screen: &Screen) -> Rect {
     if screen.work.w > 0 && screen.work.h > 0 { screen.work } else { screen.info.rect }
 }
 
-/// Khoá phiên RDP hoặc rút màn cuối có lúc báo danh sách rỗng. Giữ thanh cũ tới khi có màn thật.
 fn displays_changed<T: PartialEq>(old: &[T], new: &[T]) -> bool {
     !new.is_empty() && old != new
 }
 
-/// Màn để đặt cửa sổ, `None` khi máy chưa báo màn nào.
 fn window_monitor(requested: usize, count: usize) -> Option<usize> {
     Some(requested.min(count.checked_sub(1)?))
 }
@@ -850,7 +797,6 @@ fn other_pc_empty_display_snapshot_cannot_replace_the_last_screen() {
     assert!(!displays_changed(&[1], &[1]));
 }
 
-/// Những màn hình có thanh.
 fn with_bar(screens: &[Screen], c: &Config) -> Vec<Screen> {
     let mut shown: Vec<_> = screens.iter().enumerate()
         .filter(|(i, s)| c.bar.enabled_for(*i, &s.key)).map(|(_, s)| s.clone()).collect();
@@ -863,7 +809,6 @@ fn walls(worker: &Worker, files: &Files, config: &Config, screens: &[Screen], em
     WallLibrary::start(worker, files.local(), folder, screens, |path, max| pilune_ui::load(path, max).ok(), emit.clone())
 }
 
-/// Lần chạy đầu: chép app ghim và icon khay đang hiện từ taskbar của Windows vào file cấu hình.
 fn first_run(files: &Files, config: &mut Config, write: bool) {
     if config.apps.pinned.is_none() {
         let pins = apps::taskbar_pins();
@@ -921,11 +866,8 @@ fn apply_language(config: &Config) {
     lang::select(config.appearance.language, || !pilune_platform::system::speaks_vietnamese());
 }
 
-/// Phím trợ thủ quyền quản trị vừa báo.
 static ADMIN_KEY: Mutex<Option<(Hot, Instant)>> = Mutex::new(None);
 
-/// Giữ Win+V trong game: lần đầu tới từ trợ thủ, bảng Pilune lên trước, rồi những lần lặp tới hook thường. Đó không phải
-/// lần bấm mới, nhận thì bảng vừa mở lại đóng.
 fn repeats(last: &mut Option<(Hot, Instant)>, key: Hot, now: Instant) -> bool {
     if matches!(key, Hot::Switch { .. } | Hot::VolumeUp | Hot::VolumeDown | Hot::VolumeMute | Hot::Commit | Hot::Cancel) {
         return false;
@@ -965,7 +907,6 @@ fn admin_keys(queue: &Arc<Queue>, c: &Config, hidden: bool, health: &UiHealth) -
 fn hot_keys(queue: &Arc<Queue>, config: &Config, hidden: bool, health: &UiHealth) -> std::io::Result<Keys> {
     let queue = queue.clone();
     let want = keys_want(config, hidden);
-    // Màn hình thật được điền lúc lấy khỏi hàng đợi.
     Keys::start_with_health(want, Some(health.clone()), move |key| {
         if !repeats(&mut ADMIN_KEY.lock().unwrap(), key, Instant::now()) {
             queue.push(Item::Msg(Msg::Do(0, Action::Hot(key))));
@@ -986,14 +927,12 @@ fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
         Input::PreparePage(page) => Item::PreparePage(monitor, page),
         Input::Do(Action::TrayClick(id, TrayClick::Right, _))
             if {
-                // SAFETY: Đọc trạng thái phím Shift ngay trong callback WM_RBUTTONUP (cả trên thanh không giữ bàn phím).
                 unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0 }
             } =>
         {
             Item::Msg(Msg::Do(monitor, Action::Open(Place::Menu(Menu::Tray(id)))))
         }
         Input::Do(Action::TaskMgr(taskmgr::Do::RowClick { key, .. })) if role == Role::TaskMgr => {
-            // SAFETY: Đọc trạng thái Ctrl và Shift ngay trong cú bấm chuột lên hàng tiến trình.
             let (ctrl, shift) = unsafe {
                 (GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0, GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0)
             };
@@ -1023,7 +962,6 @@ fn item(input: Input<Action>, role: Role, monitor: MonitorId) -> Item {
     }
 }
 
-/// Nhóm việc cho bộ đếm CPU, không mang nội dung.
 fn kind(item: &Item) -> &'static str {
     match item {
         Item::Msg(Msg::Event(e)) => match e {
@@ -1104,7 +1042,6 @@ impl Shell {
                     }
                     Item::AdminStatus(running) => {
                         let failed = !running && self.src.admin.is_some();
-                        // Còn thử lại nhiều lần, chỉ báo lần đầu.
                         if std::mem::replace(&mut self.app.admin_keys_failed, failed) != failed && failed {
                             self.files.log("admin", "Không nối được trợ thủ quyền quản trị");
                             self.feed(Msg::Event(Event::Say(admin_update().into())), &mut effects);
@@ -1113,7 +1050,6 @@ impl Shell {
                     Item::Shells(list) => self.app.terminal_shells = Some(list),
                     Item::Term(e) => self.term_event(e),
                     Item::Diagnostics(sequence, report) => {
-                        // SAFETY: Read only the change counter, never clipboard content.
                         let unchanged = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() } == sequence;
                         if let Some(s) = &mut self.app.settings && s.tab == settings::Tab::About {
                             let copied = unchanged && desktop::copy_secret(self.host, &report).is_ok();
@@ -1180,7 +1116,6 @@ impl Shell {
                             );
                         }
                     },
-                    // Đổi từ thẻ sang bảng cũng làm thẻ mất quyền gõ: chỉ đóng khi đúng nơi đang mở bị mất.
                     Item::Activated(Role::Settings) => self.clipboard_key(false),
                     Item::Activated(_) => {}
                     Item::FocusLost(role) => {
@@ -1192,7 +1127,6 @@ impl Shell {
                             self.feed(Msg::Do(0, Action::Dismiss), &mut effects);
                         }
                     }
-                    // Bấm ô gõ trong bảng mở bằng rê chuột: giữ bảng lại để `move_typing` cấp quyền gõ ngay.
                     Item::WantKeys(Role::Pill(mon)) => {
                         if matches!(
                             self.app.open,
@@ -1244,7 +1178,6 @@ impl Shell {
                     }
                 }
             }
-            // Dựng lại trước, để thẻ trả quyền gõ rồi mới đưa cửa sổ khác lên.
             let blur_changed = self.sync_glass_blur();
             let redraw = blur_changed
                 || if only_glass {
@@ -1316,9 +1249,7 @@ impl Shell {
         }
     }
 
-    /// App quản trị đang ở trước thì Windows không cho Pilune tự đổi cửa sổ, nên nhờ trợ thủ phím.
     fn claim(&self, hwnd: HWND) {
-        // SAFETY: Chỉ đọc cửa sổ đang ở trước.
         if let Some(client) = &self.src.admin && unsafe { GetForegroundWindow() } != hwnd {
             client.front(hwnd.0 as isize);
         }
@@ -1337,7 +1268,6 @@ impl Shell {
         {
             if !self.src.admin_busy && self.opt.take_over && !self.opt.check {
                 self.src.admin_busy = true;
-                // Ngắt trợ thủ đang chạy để file của nó gỡ được.
                 self.src.admin = None;
                 let queue = self.queue.clone();
                 let enable = *enable;
@@ -1375,7 +1305,6 @@ impl Shell {
             }
             Msg::Do(_, Action::Hot(Hot::TaskManager)) => {
                 let foreground = self.taskmgr.as_ref().is_some_and(|w| {
-                    // SAFETY: Chỉ hỏi trạng thái hiện hành của cửa sổ thuộc chính tiến trình.
                     unsafe { GetForegroundWindow() == w.hwnd() && !IsIconic(w.hwnd()).as_bool() }
                 });
                 Msg::Do(self.under_cursor(), Action::TaskMgr(taskmgr::Do::ToggleHotkey { foreground }))
@@ -1392,7 +1321,6 @@ impl Shell {
                 pilune_core::home::Do::OpenContextMenu(_) | pilune_core::home::Do::DrawerMenu(Some(_)),
             )) => {
                 let mut p = POINT::default();
-                // SAFETY: `p` là vùng ghi hợp lệ cho `GetCursorPos`.
                 let ok = unsafe { GetCursorPos(&mut p).is_ok() };
                 self.app.home.menu_at = ok.then(|| {
                     let info = self.monitors.get(*m).map(|mon| &mon.screen.info);
@@ -1411,7 +1339,6 @@ impl Shell {
             )) => {
                 let ui = self.taskmgr_ui.borrow();
                 let (mut p, mut r) = (POINT::default(), windows::Win32::Foundation::RECT::default());
-                // SAFETY: Cửa sổ Tác vụ thuộc luồng này, hai vùng ghi hợp lệ.
                 let known = unsafe { GetCursorPos(&mut p).is_ok() && GetWindowRect(ui.hwnd, &mut r).is_ok() };
                 let inside = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
                 if let Some(tm) = &mut self.app.taskmgr {
@@ -1464,10 +1391,8 @@ impl Shell {
         }
     }
 
-    /// Màn hình đang chứa tâm của một cửa sổ thuộc Pilune.
     fn monitor_of_hwnd(&self, hwnd: HWND) -> Option<MonitorId> {
         let mut r = windows::Win32::Foundation::RECT::default();
-        // SAFETY: `hwnd` là cửa sổ của chính tiến trình, `r` là vùng ghi hợp lệ.
         unsafe { GetWindowRect(hwnd, &mut r).ok()? };
         let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         self.monitors.iter().position(|m| {
@@ -1476,7 +1401,6 @@ impl Shell {
         })
     }
 
-    /// Màn hình đang có con trỏ chuột.
     fn under_cursor(&self) -> MonitorId {
         let i = self.cursor_monitor();
         if self.app.bar_enabled(i) { i } else { self.app.first_bar() }
@@ -1484,7 +1408,6 @@ impl Shell {
 
     fn cursor_monitor(&self) -> MonitorId {
         let mut at = POINT::default();
-        // SAFETY: `at` là vùng ghi hợp lệ.
         let _ = unsafe { GetCursorPos(&mut at) };
         let inside = |r: &Rect| (r.x..r.x + r.w).contains(&at.x) && (r.y..r.y + r.h).contains(&at.y);
         self.monitors.iter().position(|m| inside(&m.screen.info.rect)).unwrap_or(0)
@@ -1496,7 +1419,6 @@ impl Shell {
         let Some(p) = self.app.widgets.plugins.iter().find(|p| Some(p.id) == s.plugin) else { return };
         let Some(win) = &self.settings else { return };
         let Some(field) = p.fields.iter().find(|f| f.secret && f.hint.ends_with(['…', '.'])) else { return };
-        // SAFETY: Chỉ đọc bộ đếm của Windows, không mở hay sửa clipboard.
         let sequence = || unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
         let current = sequence();
         if current == 0 || (current == before) != confirmed {
@@ -1515,7 +1437,6 @@ impl Shell {
 
     fn sync_glass(&mut self) {
         self.app.set_glass_block(self.ui.glass_block());
-        // glass_block đã đọc trạng thái nguồn, trừ phiên từ xa và máy không có kính.
         self.app.power_saver = match self.app.glass_block {
             Some(pilune_core::data::GlassBlock::Remote | pilune_core::data::GlassBlock::Unsupported) => {
                 pilune_platform::artwork::is_power_saver()
@@ -1554,7 +1475,6 @@ impl Shell {
         if self.app.config.appearance != old.appearance || self.app.config.color != old.color {
             apply_language(&self.app.config);
             if self.app.config.appearance.language != old.appearance.language {
-                // Chữ của plugin dịch lúc đọc file.
                 self.src.plugins.ask(&settings::Ask::Reload);
             }
             apply_look_ui(&self.ui, &self.app.config);
@@ -1662,12 +1582,32 @@ impl Shell {
         if quiet_changed {
             self.sync_quiet_windows();
         }
+        let home_enabled = self.app.config.home.enabled;
+        let hide_icons = self.app.config.home.hide_desktop_icons;
+        if !self.opt.check
+            && self.opt.take_over
+            && (home_enabled != old.home.enabled || hide_icons != old.home.hide_desktop_icons)
+        {
+            self.src.desktop_icons.set_hidden(home_enabled && hide_icons);
+        }
+        if !home_enabled && old.home.enabled {
+            self.app.home.editing = false;
+            self.app.home.selected.clear();
+            self.app.home.drag = None;
+            self.app.home.started = false;
+            if self.app.open.as_ref().is_some_and(|o| view::home_overlays::is_fullscreen_place(&o.place)) {
+                self.app.open = None;
+            }
+        } else if home_enabled && !old.home.enabled {
+            self.app.home.ensure_seeded(
+                &mut self.app.config.home,
+                &self.app.start.apps,
+                self.app.start.pinned.as_slice(),
+            );
+        }
     }
 
-    // ---- Màn hình ----
-
     fn set_screens(&mut self, screens: Vec<Screen>, effects: &mut Vec<Effect>) -> windows::core::Result<()> {
-        // Rút một màn hoặc các màn đổi thứ tự: đóng thẻ và huỷ lần rê chuột đang chờ, không để chúng nhảy sang màn khác.
         let same = |(i, m): (usize, &Monitor)| screens.get(i).is_some_and(|s| s.device == m.screen.device);
         if !self.monitors.iter().enumerate().all(same) {
             let new_ids: Vec<_> = self.monitors.iter().map(|m| {
@@ -1680,7 +1620,6 @@ impl Shell {
             if i == self.monitors.len() {
                 let queue = self.queue.clone();
                 let bar = Win::new(&self.ui, false, move |x| queue.push(item(x, Role::Pill(i), i)))?;
-                // Thanh dưới cùng không cần một HWND cao từ đỉnh đến đáy màn hình.
                 bar.compact_overlay(true);
                 bar.drag_room(320.0);
                 let queue = self.queue.clone();
@@ -1749,7 +1688,6 @@ impl Shell {
                 win.origin(info.rect.x, info.rect.y, info.scale);
             }
             self.pop_anchor = None;
-            // Đổi tỉ lệ thì phải dựng lại dù cây giao diện không đổi.
             m.bar_frames.clear();
             m.pill_frames.clear();
             m.home_frames.clear();
@@ -1773,7 +1711,6 @@ impl Shell {
         Ok(())
     }
 
-    /// Cập nhật tỉ lệ mới cho mọi cửa sổ và vùng làm việc khi `[appearance] size` đổi, không nạp lại hình nền.
     fn apply_scale(&mut self, effects: &mut Vec<Effect>) {
         let screens = scale_screens(&self.raw_screens, &self.app.config);
         for (m, screen) in self.monitors.iter_mut().zip(&screens) {
@@ -1815,7 +1752,6 @@ impl Shell {
     }
 
     fn set_fs_edge(&mut self) {
-        // Task Manager và Cài đặt là cửa sổ riêng, vẫn cần số liệu khi mọi thanh bị che.
         let open = self.app.open.is_some() || self.app.settings.is_some() || self.app.taskmgr.is_some();
         let asleep = bar_asleep(self.app.away, open,
             (0..self.monitors.len()).any(|i| self.bar_visible(i)));
@@ -1833,7 +1769,6 @@ impl Shell {
                 m.fs_peek.reset();
             }
         }
-        // Không hỏi vị trí chuột định kỳ khi không có app toàn màn hình.
         let want = edge_touch
             && !self.app.away
             && self
@@ -1884,12 +1819,9 @@ impl Shell {
         }
     }
 
-    // ---- Dựng hình ----
-
     fn render(&mut self) {
         let _cost = crate::ram::cost("build");
         self.render_once();
-        // DWM hoặc compositor có thể từ chối ngay trong lần dựng đầu tiên.
         if self.app.glass() && self.ui.glass_failed() {
             self.sync_glass();
             self.render_once();
@@ -1931,19 +1863,16 @@ impl Shell {
 
     fn render_once(&mut self) {
         self.set_fs_edge();
-        // Trả tiêu điểm trước khi ẩn cửa sổ, lúc Windows vẫn biết bảng nào đang ở trước.
         let typing = self.wants_typing();
         let entering = self.typing != typing;
         if typing.is_none() && self.typing.is_some() {
             self.move_typing();
         }
-        // Hiện bảng đích và chuyển quyền gõ trước khi ẩn pill đang giữ tiêu điểm.
         let to_pop = matches!((self.typing, typing), (Some(Role::Pill(_)), Some(Role::Pop(_))));
         if to_pop {
             self.render_pop();
             self.move_typing();
         }
-        // Nhận chữ ngay khi Start hiện. Trên game, chờ cả Win+V có nội dung rồi mới lấy tiêu điểm.
         let first = start_first(self.app.open.as_ref(), self.typing).or_else(|| match typing {
             Some(Role::Pill(i)) if self.app.fullscreen.get(i) == Some(&true) && self.typing != typing => Some(i),
             _ => None,
@@ -1959,7 +1888,6 @@ impl Shell {
                 waiting_pill = Some(i);
             }
         }
-        // Giữ bộ phát cũ tới sau `render_pill` để mọi lớp Composition tách khỏi brush trước khi đóng.
         let _retired_art = self.sync_art_player();
         for i in 0..self.monitors.len() {
             let on = self.bar_visible(i);
@@ -1996,7 +1924,6 @@ impl Shell {
                     m.bar.set(Vec::new());
                 }
             }
-            // Start, Chat và các trang mở bằng phím dùng cửa sổ pill, kể cả khi thanh bị ẩn.
             let pill_on = on || typing == Some(Role::Pill(i));
             if pill_on && first != Some(i) {
                 self.render_pill(i);
@@ -2009,9 +1936,7 @@ impl Shell {
                 }
             }
             let m = &self.monitors[i];
-            // Khi rời game, chuẩn bị thanh và pill trong cùng lượt ghép hình.
             if on && typing != Some(Role::Pill(i)) && !self.overlay_ready(&m.bar) { continue; }
-            // Thanh vừa hiện lên đầu nhóm: đưa pill và bảng đang mở trở lại trên thanh, không thì chúng mất chuột.
             if show(&m.bar, on) {
                 if m.pill.is_visible() { raise(&m.pill); }
                 if self.pop.is_visible() { raise(&self.pop); }
@@ -2066,7 +1991,6 @@ impl Shell {
         if !self.home_open(i) || i >= self.monitors.len() || page > self.app.config.pill.pages.len() {
             return;
         }
-        // Chỉ mượn chỉ số để dựng ảnh. Nguồn tiện ích đổi sau khi trượt xong.
         let old = std::mem::replace(&mut self.app.pill_page, page);
         let result = self.monitors[i].pill.prepare_page(page, || {
             let art = self.art_surface_for(i);
@@ -2175,7 +2099,6 @@ impl Shell {
         }
         if let Some(p) = &mut self.art_player {
             if p.path() == path {
-                // Bảng đóng: chỉ chạy tới FIRSTFRAMEREADY, giữ khung đó tới lúc hết giờ nghỉ.
                 p.set_playing(media.playing && (panel_open || !p.ready()));
                 return None;
             }
@@ -2187,7 +2110,6 @@ impl Shell {
                 return None;
             }
         }
-        // Không mở tiến trình phụ mới khi nhạc đang tạm dừng để tránh tốn RAM vô ích.
         if !media.playing {
             return self.take_art_player();
         }
@@ -2220,7 +2142,6 @@ impl Shell {
         let _ = self.take_art_player();
     }
 
-    /// Nơi thẻ hoặc menu chảy ra.
     fn anchor(&self, i: MonitorId, place: &Place) -> RectF {
         let m = &self.monitors[i];
         let key = |k: Key| m.bar.rect_of(k);
@@ -2240,7 +2161,6 @@ impl Shell {
             }
             Place::Card(card) => cluster(frames::home(card)),
             Place::Menu(Menu::StartApp(id)) => m.pill.rect_of(Key::at("start-app", id)),
-            // Opened from an empty part of the bar, the menu comes out where the pointer is.
             Place::Menu(Menu::Windows) => frames::BAR_SPACE.iter()
                 .find_map(|id| m.bar.pointer_on(Key::of(id)))
                 .or_else(|| key(Key::of("app-start"))),
@@ -2284,7 +2204,6 @@ impl Shell {
         };
         let i = open.monitor;
         if self.pop_on != Some(i) {
-            // Sang màn hình khác thì không trượt ngang qua hai màn: đóng hẳn rồi mở mới.
             self.pop.set(Vec::new());
             self.pop.visible(false);
             self.pop_frames.clear();
@@ -2322,8 +2241,6 @@ impl Shell {
     fn render_switch(&mut self) {
         let on = self.app.visible_switch().map(|s| s.monitor).filter(|&i| i < self.monitors.len());
         if let Some(since) = self.switch_wait {
-            // SW_HIDE khi bảng còn ở trước có thể làm Windows tự kích hoạt lại game.
-            // SAFETY: Chỉ đọc cửa sổ ở trước.
             let held = unsafe { GetForegroundWindow() } == self.switch.hwnd();
             let Some(keep) = switch_settled(on.is_some(), held, since.elapsed()) else { return };
             self.timer(TIMER_SWITCH, None);
@@ -2336,9 +2253,7 @@ impl Shell {
         if on.is_none() {
             if let Some(back) = self.switch_back.take() {
                 self.switch.takes_keys(false);
-                // SAFETY: Trả tiêu điểm trước khi ẩn, chỉ khi bảng vẫn giữ tiêu điểm.
                 if unsafe { GetForegroundWindow() } == self.switch.hwnd() {
-                    // SAFETY: Windows bỏ qua nếu cửa sổ đã đóng.
                     let _ = unsafe { SetForegroundWindow(back) };
                     self.claim(back);
                 }
@@ -2359,7 +2274,6 @@ impl Shell {
             self.switch.set(frames);
         }
         if on.is_none() || self.switch.is_visible() || !self.overlay_ready(&self.switch) { return; }
-        // Phải hỏi trước khi đặt bảng lên trên. Game không viền chỉ cần DWM ghép bảng vào.
         let back = if self.opt.check { None } else { apps::exclusive_foreground() };
         self.switch_back = back;
         open_switch(&self.switch, back.is_some(), |win| {
@@ -2382,7 +2296,6 @@ impl Shell {
             });
         }
         let Some(s) = &self.app.settings else {
-            // Đóng là bỏ hẳn cửa sổ, để trả lại bộ nhớ vẽ của nó.
             self.settings_frames.clear();
             self.settings = None;
             return;
@@ -2406,7 +2319,6 @@ impl Shell {
         let screen = &self.monitors[mon].screen;
         let (ox, oy, scale) = view::settings::window_placement(usable_rect(screen), screen.info.scale, size);
         if opening {
-            // Giữa màn hình đang mở. Sau đó người dùng kéo đi đâu thì nằm đó.
             win.origin(ox, oy, scale);
         }
         if self.settings_frames != frames {
@@ -2429,7 +2341,6 @@ impl Shell {
     fn render_taskmgr(&mut self) {
         self.src.taskmgr.watch_history(self.app.taskmgr.as_ref().is_some_and(|tm| tm.page == taskmgr::Page::History));
         if self.app.taskmgr.is_none() {
-            // Đóng là bỏ hẳn cửa sổ và khung vẽ để trả toàn bộ bộ nhớ D2D/GPU về hệ điều hành.
             self.taskmgr_frames.clear();
             self.taskmgr_frames.shrink_to_fit();
             self.taskmgr = None;
@@ -2474,7 +2385,6 @@ impl Shell {
         let paused = self.app.taskmgr.as_ref().is_some_and(|tm| tm.paused);
         let page = self.app.taskmgr.as_ref().unwrap().page;
         let changed = self.taskmgr_page.replace(page) != Some(page);
-        // SAFETY: Cửa sổ thuộc luồng này, còn sống trong suốt lần dựng.
         let minimized = unsafe { IsIconic(hwnd).as_bool() };
         let check = check_visibility(page, minimized, self.app.away);
         let resume = check && !self.taskmgr_vis_on;
@@ -2555,8 +2465,6 @@ impl Shell {
         }
     }
 
-    // ---- Lấy màu ----
-
     fn pick_color(&mut self) {
         let queue = self.queue.clone();
         let started = Win::new(&self.ui, false, |_| {})
@@ -2566,8 +2474,6 @@ impl Shell {
             Err(e) => self.files.log("sample", &e.to_string()),
         }
     }
-
-    // ---- Chụp màn hình ----
 
     fn own_hwnds(&self) -> Vec<WindowId> {
         let mut out: Vec<WindowId> = vec![self.host.0 as isize, self.pop.hwnd().0 as isize, self.switch.hwnd().0 as isize];
@@ -2593,7 +2499,6 @@ impl Shell {
 
     fn start_snap(&mut self) {
         self.snapping = None;
-        // Ẩn ngay thẻ đang thu nhỏ để không lọt vào ảnh chụp.
         self.pop.visible(false);
         self.pop_frames.clear();
         self.pop_on = None;
@@ -2693,7 +2598,6 @@ impl Shell {
                     match pilune_platform::snap::save_unique_png(&save_dir, &stamp, &png) {
                         Ok(saved) => {
                             let history = pilune_platform::snap::save_history(&hist_dir, &png).ok();
-                            // Ảnh không có chữ thì giữ tên theo giờ, vẫn báo đã lưu như thường.
                             let named = auto.then(|| pilune_platform::snap::naming::name_saved(&saved, history.as_deref()).ok()).flatten();
                             let (saved, history) = named.unwrap_or((saved, history));
                             emit(Event::Snap(core_snap::SnapEvent::Saved {
@@ -2729,7 +2633,6 @@ impl Shell {
         }
     }
 
-    /// Kính lúp nằm chếch dưới con trỏ, sát mép màn hình thì đổi sang phía còn lại.
     fn loupe(&self, x: i32, y: i32, area: &[u8]) {
         let Some((_, win)) = &self.picking else { return };
         let i = self.monitors.iter().position(|m| {
@@ -2749,27 +2652,22 @@ impl Shell {
             .map_or(pilune_core::color::Color::rgb(0x1c1c1f), |t| t.surface.menu);
         let node = view::picker::loupe_on(area, picker::middle(area), surface);
         let size = pilune_ui::layout(self.ui.ink(), &node, 400.0, 400.0).rect;
-        // Dời cả cửa sổ chứ không dời khung bên trong: khung trượt theo lò xo nên sẽ đuổi theo sau chuột.
         let (x, y) = (place(x, info.rect.x, info.rect.w, size.w), place(y, info.rect.y, info.rect.h, size.h));
         win.origin(x, y, info.scale);
         win.set(vec![frames::loupe(size, node)]);
         show(win, true);
     }
 
-    // ---- Quyền gõ ----
-
     fn wants_typing(&self) -> Option<Role> {
         let open = self.app.open.as_ref()?;
         match open.place {
             Place::Panel(_) => open.held.then_some(Role::Pill(open.monitor)),
             Place::Start | Place::Chat => Some(Role::Pill(open.monitor)),
-            // Hình xem trước hoặc hàng nhóm hiện ra lúc rê chuột thì không được cướp chỗ đang gõ của app khác.
             Place::Card(Card::Windows(_) | Card::Group(_)) if !open.held => None,
             _ => Some(Role::Pop(open.monitor)),
         }
     }
 
-    /// Ô mật khẩu hoặc ô đổi tên nhóm vừa hiện trong thẻ đang mở thì gõ được ngay, khỏi bấm thêm lần nữa.
     fn focus_password(&mut self) {
         let joining = self.app.control.wifi_ui.joining.as_ref().filter(|j| j.ask);
         let now = joining
@@ -2790,7 +2688,6 @@ impl Shell {
         }
     }
 
-    /// Trang Kho tạm vừa mở (hoặc vừa đóng xem trước) thì ô tìm nhận phím ngay.
     fn focus_clips(&mut self, entering: bool) {
         let now = self.app.open.as_ref().and_then(|o| {
             (o.held
@@ -2821,9 +2718,7 @@ impl Shell {
         for (i, m) in self.monitors.iter().enumerate() {
             m.pill.takes_keys(want == Some(Role::Pill(i)));
         }
-        // Menu nằm đè lên Start thì không được lấy quyền gõ của ô tìm.
         self.pop.takes_keys(matches!(want, Some(Role::Pop(_))));
-        // SAFETY: Chỉ đọc cửa sổ đang ở trước.
         let front = unsafe { GetForegroundWindow() };
         let ours = self.owns(front);
         match want {
@@ -2843,9 +2738,7 @@ impl Shell {
                     Role::Settings | Role::TaskMgr => {}
                 }
             }
-            // Đang ở app khác rồi thì không giành lại.
             None if ours && !self.focus_back.is_invalid() => {
-                // SAFETY: Cửa sổ có thể đã đóng, khi đó Windows bỏ qua.
                 unsafe {
                     let _ = SetForegroundWindow(self.focus_back);
                 }
@@ -2864,15 +2757,12 @@ impl Shell {
                 .any(|m| hwnd == m.pill.hwnd() || hwnd == m.bar.hwnd() || hwnd == m.home.hwnd())
     }
 
-    // ---- Khay ----
-
     fn to_screen(&self, i: MonitorId, r: RectF) -> Rect {
         let info = &self.monitors[i].screen.info;
         let px = |v: f32| (v * info.scale).round() as i32;
         Rect { x: info.rect.x + px(r.x), y: info.rect.y + px(r.y), w: px(r.w), h: px(r.h) }
     }
 
-    /// Chỗ của icon trên màn hình, để app đặt menu của nó sát icon.
     fn tray_rect(&self, i: MonitorId, id: TrayId) -> Rect {
         let i = i.min(self.monitors.len().saturating_sub(1));
         let Some(m) = self.monitors.get(i) else {
@@ -2887,7 +2777,6 @@ impl Shell {
         matches!(self.app.open, Some(Open { place: Place::Card(Card::Tray), .. }))
     }
 
-    /// Thẻ khay vừa mất quyền gõ vì app mở menu chuột phải: giữ thẻ lại và bắt đầu theo dõi menu đó.
     fn tray_menu_opens(&mut self) -> bool {
         let Some((at, watch)) = self.tray_right.take() else { return false };
         let now = now();
@@ -2912,8 +2801,6 @@ impl Shell {
             (Step::Wait, _) | (_, None) => {}
             (Step::Back, Some(front)) => {
                 self.pop.focus();
-                // Mục vừa chọn trong menu vẫn được mở cửa sổ của app lên trước thẻ.
-                // SAFETY: Chỉ cấp quyền lên trước cho tiến trình của app khay.
                 let _ = unsafe { AllowSetForegroundWindow(front.pid) };
             }
             (Step::Leave, _) => {
@@ -2939,9 +2826,6 @@ impl Shell {
         }
     }
 
-    // ---- Cửa sổ bay về icon ----
-
-    /// Khoá của icon đang đại diện cho app này trên thanh của màn hình `i`.
     fn icon_key(&self, i: MonitorId, id: &str) -> Option<Key> {
         self.app.apps.iter().find(|a| a.id == id)?;
         [Some(Key::at("app", id)), self.app.group_of(id).map(|g| Key::at("group", g)), Some(Key::of("app-more"))]
@@ -2950,7 +2834,6 @@ impl Shell {
             .find(|k| self.monitors[i].bar.rect_of(*k).is_some())
     }
 
-    /// Báo cho Windows ô icon của từng cửa sổ, để hiệu ứng thu nhỏ và mở lại bay đúng về đó.
     fn place_landing(&self) {
         const ICON: f32 = 22.0;
         let Some(landing) = &self.src.landing else { return };
@@ -2962,7 +2845,6 @@ impl Shell {
                         continue;
                     };
                     let m = &self.monitors[i];
-                    // Thanh đang tự ẩn thì không có icon, bay về giữa cụm ứng dụng ở mép màn hình.
                     let spot = self.icon_key(i, &app.id).and_then(|k| m.bar.rect_of(k));
                     let Some(r) = spot.or_else(|| m.clusters.iter().find(|p| p.0 == Cluster::Apps).map(|p| p.1)) else {
                         continue;
@@ -2975,21 +2857,18 @@ impl Shell {
         landing.set(spots);
     }
 
-    /// Cửa sổ nào trong `shown` vừa thu nhỏ thì hẹn icon của nó phồng lên lúc cửa sổ bay tới nơi.
     fn catch_windows(&mut self, shown: &HashSet<WindowId>) {
         let landed = |a: &&pilune_core::data::AppEntry| a.windows.iter().any(|w| w.minimized && shown.contains(&w.id));
         let at = now() + LAND_MS;
         let new: Vec<Hop> =
             self.app.apps.iter().filter(landed).map(|a| Hop { app: a.id.clone(), at, jumps: None, windows: 0 }).collect();
         if !new.is_empty() {
-            // Bấm dồn dập thì mỗi icon chỉ chờ một lần phồng.
             self.hops.retain(|h| h.jumps.is_some() || new.iter().all(|n| n.app != h.app));
             self.hops.extend(new);
             self.hop_tick();
         }
     }
 
-    /// Icon của app vừa bấm mở nảy cho tới khi có cửa sổ mới, để biết máy đã nhận lệnh.
     fn jump_until_open(&mut self, id: &str) {
         let windows = self.app.apps.iter().find(|a| a.id == id).map_or(0, |a| a.windows.len());
         self.hops.retain(|h| h.app != id);
@@ -3005,7 +2884,6 @@ impl Shell {
             let app = self.app.apps.iter().find(|a| a.id == h.app);
             match h.jumps {
                 Some(_) => app.is_none_or(|a| a.windows.len() <= h.windows),
-                // Cửa sổ đã được phóng ra lại trước khi bay tới nơi: không có gì để đón.
                 None => app.is_some_and(|a| a.windows.iter().any(|w| w.minimized)),
             }
         });
@@ -3025,8 +2903,6 @@ impl Shell {
         self.timer(TIMER_HOP, next.map(|ms| ms.clamp(10, JUMP_MS) as u32));
     }
 
-    // ---- Sóng nhạc ----
-
     fn set_wave(&mut self) {
         let app = &self.app;
         let on = (0..self.monitors.len()).any(|i| wave_visible(app, i, self.bar_visible(i)));
@@ -3039,7 +2915,6 @@ impl Shell {
         }
     }
 
-    /// Bốn cột theo độ lớn của tiếng đang phát. Mỗi cột một tỉ lệ khác nhau, xoay vòng để không lên xuống đều nhau.
     fn wave_tick(&mut self) {
         let _cost = crate::ram::cost("wave");
         self.wave_step = self.wave_step.wrapping_add(1);
@@ -3057,10 +2932,7 @@ impl Shell {
         }
     }
 
-    // ---- Việc phải làm ----
-
     fn perform(&mut self, effect: Effect) {
-        // Kiểm tra thì không được đổi gì của người dùng.
         if self.opt.check
             && matches!(
                 effect,
@@ -3219,8 +3091,6 @@ impl Shell {
             }
             Effect::ClipPaste { id, plain } => {
                 if let Some(clips) = &self.src.clips {
-                    // Bảng mở bằng rê chuột không lấy tiêu điểm, khi đó cửa sổ đang ở trước mới là nơi cần dán.
-                    // SAFETY: Chỉ đọc cửa sổ đang ở trước.
                     let front = unsafe { GetForegroundWindow() };
                     let back = if self.owns(front) { self.focus_back } else { front };
                     let target = (!back.is_invalid() && !self.owns(back)).then_some(back.0 as isize);
@@ -3314,7 +3184,6 @@ impl Shell {
                     && let Some(p) = self.app.widgets.plugins.iter().find(|p| Some(p.id) == s.plugin)
                     && let Some(url) = p.key_page.clone()
                 {
-                    // SAFETY: Chỉ đọc số thứ tự để bỏ qua nội dung có sẵn.
                     s.key_watch = Some(unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() });
                     s.key_offer = None;
                     self.aside("web", move || system::open_url(&url));
@@ -3327,7 +3196,6 @@ impl Shell {
             Effect::Settings(settings::Ask::CopyDiagnostics) => {
                 let queue = self.queue.clone();
                 let screens = self.raw_screens.clone();
-                // SAFETY: Only read the counter to avoid replacing a newer copy.
                 let sequence = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
                 worker::aside(move || queue.push(Item::Diagnostics(sequence, diagnostics::collect(&screens))));
             }
@@ -3611,7 +3479,11 @@ impl Shell {
                 });
             }
             Effect::ShowTaskbar => self.toggle_taskbar(),
-            Effect::DesktopIcons(hide) => self.src.desktop_icons.set_hidden(hide),
+            Effect::DesktopIcons(hide) => {
+                if self.opt.take_over && !self.opt.check {
+                    self.src.desktop_icons.set_hidden(hide);
+                }
+            }
             Effect::ScrollPop(dy) => {
                 self.pop.scroll_by(dy as f32);
             }
@@ -3625,20 +3497,15 @@ impl Shell {
                 });
             }
             Effect::CheckUpdate => self.src.update.check(),
-            // Bộ cài tự dừng Pilune, nên hỏi về lệnh đang chạy trước.
             Effect::InstallUpdate => if self.terminal_quit() {
                 self.src.update.install();
             },
-            // SAFETY: Kết thúc vòng lặp của chính luồng này.
             Effect::Quit => if self.terminal_quit() {
-                // SAFETY: Dừng vòng lặp trên luồng của shell.
                 unsafe { PostQuitMessage(0) }
             },
         }
     }
 
-    /// Việc mở app có thể đứng chờ rất lâu, ví dụ tới khi người dùng trả lời hộp thoại xin quyền, nên không làm trên
-    /// luồng giao diện.
     fn aside<E: std::fmt::Display>(&self, what: &'static str, job: impl FnOnce() -> Result<(), E> + Send + 'static) {
         let log = self.files.logger();
         worker::aside(move || {
@@ -3690,7 +3557,6 @@ impl Shell {
         }
     }
 
-    /// Đóng các cửa sổ. Cửa sổ của app chạy bằng quyền quản trị thì nhờ `pilune-clean`, không đóng được thì báo.
     fn close_windows(&self, windows: &[WindowId]) {
         let admin: Vec<_> = windows.iter().filter_map(|&w| Some((w, apps::close(w)?))).collect();
         if admin.is_empty() {
@@ -3706,7 +3572,6 @@ impl Shell {
     }
 
     fn timer(&self, id: usize, after: Option<u32>) {
-        // SAFETY: Hẹn giờ thuộc cửa sổ `host` của luồng này. Đặt lại cùng số thì thay cho lần trước.
         unsafe {
             match after {
                 Some(ms) if matches!(id, TIMER_ART_IDLE | TIMER_TASKMGR_VIS) && ms >= 1_000 => {
@@ -3724,7 +3589,7 @@ impl Shell {
 
     fn on_timer(&mut self, id: usize) {
         let _cost = match id {
-            TIMER_WAVE => None, // wave_tick đã tính riêng
+            TIMER_WAVE => None,
             TIMER_TERM => Some(crate::ram::cost("timer-terminal")),
             TIMER_FS_EDGE => Some(crate::ram::cost("edge")),
             TIMER_TRAY => Some(crate::ram::cost("tray-menu")),
@@ -3737,9 +3602,7 @@ impl Shell {
                 self.queue.push(Item::Msg(Msg::Event(Event::Wake)));
             }
             TIMER_TERM => self.term_tick(),
-            // KillTimer không rút tin đã xếp hàng. Đừng mở lại bộ đo vừa trả.
             TIMER_WAVE if self.wave_on => self.wave_tick(),
-            // Thẻ đã thu xong thì ẩn cửa sổ, 15 giây sau mặt vẽ của nó được bỏ.
             TIMER_POP if self.pop.settled() => {
                 self.timer(TIMER_POP, None);
                 self.pop.visible(false);
@@ -3755,7 +3618,6 @@ impl Shell {
                 if self.art_idle.expired(at) {
                     self.drop_art_player();
                 } else if let Some(end) = self.art_idle.deadline {
-                    // Tin hẹn cũ có thể đã nằm trong hàng đợi khi đổi album.
                     self.timer(TIMER_ART_IDLE, Some((end - at) as u32));
                 }
             }
@@ -3781,8 +3643,6 @@ impl Shell {
     }
 }
 
-/// Sau lệnh chuyển từ bảng Alt+Tab phủ game: `None` là còn chờ đích nhận tiêu điểm, `Some(true)` là vẫn giữ đường
-/// trả về game. Đích đã đóng hay từ chối thì hết giờ trả về game, không để bảng ẩn đi mà không ai giữ phím.
 fn switch_settled(reopened: bool, held: bool, waited: Duration) -> Option<bool> {
     if !reopened && held && waited < Duration::from_millis(800) {
         return None;
@@ -3815,7 +3675,6 @@ fn game_focus_on_private_desktop() {
     use pilune_core::data::{AppEntry, AppWindow};
     use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
     use windows::Win32::UI::{Input::KeyboardAndMouse::{GetFocus, SetFocus}, WindowsAndMessaging::WM_SETFOCUS};
-    // SAFETY: Chỉ gắn luồng thử vào desktop riêng, không chuyển desktop nhập liệu.
     unsafe {
         let desk = CreateDesktopW(w!("PiluneThuChuyenGame"), None, None, Default::default(), 0x1ff, None).unwrap();
         SetThreadDesktop(desk).unwrap();
@@ -3832,9 +3691,7 @@ fn game_focus_on_private_desktop() {
         win
     };
     let (game, dest, panel) = (window(true), window(true), window(false));
-    // Không dùng Win::focus vì bản liên kết ngoài crate UI còn gửi tin chuột.
     let focus = |win: &Win<Action>| {
-        // SAFETY: Ba cửa sổ nhỏ cùng luồng thử, chỉ đổi tiêu điểm nội bộ.
         unsafe { let _ = SetFocus(Some(win.hwnd())); }
     };
     game.visible(true);
@@ -3863,7 +3720,6 @@ fn game_focus_on_private_desktop() {
         } else {
             app.on(2, Msg::Do(0, Action::Hot(Hot::Switch { back: false })));
             if held { app.on(150, Msg::Event(Event::Wake)); }
-            // Mô phỏng bản cũ đặt trễ 0 và lấy tiêu điểm với mọi cửa sổ kín màn hình.
             if old || app.visible_switch().is_some() {
                 open_switch(&panel, old || exclusive, focus);
             }
@@ -3879,7 +3735,6 @@ fn game_focus_on_private_desktop() {
         }
         panel.takes_keys(false);
         panel.visible(false);
-        // SAFETY: Chỉ đọc tiêu điểm trên luồng thử.
         assert_eq!(unsafe { GetFocus() }, if end == Hot::Commit { dest.hwnd() } else { game.hwnd() });
         count.get()
     };
@@ -3912,7 +3767,6 @@ fn admin_raise_only_on_panel_entry() {
 fn start_commit_latency_on_private_desktop() {
     use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
-    // SAFETY: Desktop thử không bao giờ được nối với màn hình nhập liệu.
     unsafe {
         let desk = CreateDesktopW(w!("PiluneThuChoStart"), None, None, Default::default(), 0x1ff, None).unwrap();
         SetThreadDesktop(desk).unwrap();
@@ -3935,7 +3789,6 @@ fn start_commit_latency_on_private_desktop() {
             if !pill.first_frame_ready(move || { let _ = tx.send(()); }) {
                 while rx.try_recv().is_err() {
                     assert!(built.elapsed() < Duration::from_secs(2));
-                    // SAFETY: Chỉ bơm tin trên luồng thử. Không gửi phím hay tin chuột.
                     unsafe {
                         let mut msg = MSG::default();
                         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -3963,15 +3816,12 @@ fn start_commit_latency_on_private_desktop() {
 fn v38_start_focus_on_private_desktop() {
     use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
-    // Không gọi Win::focus từ crate phụ vì bản ngoài cfg(test) còn gửi tin chuột.
     let focus = |win: &Win<Action>| {
-        // SAFETY: Hai cửa sổ đều do luồng thử tạo trên desktop ẩn.
         unsafe {
             let _ = SetForegroundWindow(win.hwnd());
             let _ = SetFocus(Some(win.hwnd()));
         }
     };
-    // SAFETY: Luồng thử chưa tạo cửa sổ, không chuyển desktop đang dùng.
     unsafe {
         let desk = CreateDesktopW(windows::core::w!("PiluneThuStart38"), None, None, Default::default(), 0x1ff, None).unwrap();
         SetThreadDesktop(desk).unwrap();
@@ -4004,7 +3854,6 @@ fn v38_start_focus_on_private_desktop() {
         show(&pill, true);
         pill.takes_keys(true);
         focus(&pill);
-        // SAFETY: Chỉ đọc tiêu điểm và cửa sổ tiền cảnh trên desktop thử.
         unsafe {
             assert_eq!(GetFocus(), pill.hwnd());
             foreground += usize::from(GetForegroundWindow() == pill.hwnd());
@@ -4018,8 +3867,6 @@ fn v38_start_focus_on_private_desktop() {
     assert_eq!(early, 21);
 }
 
-/// Hiện hay ẩn. Cửa sổ vừa hiện phải tự lên trên các cửa sổ luôn-ở-trên khác.
-/// Trả về `true` khi cửa sổ vừa chuyển từ ẩn sang hiện.
 fn show(win: &Win<Action>, on: bool) -> bool {
     let shown = on && !win.is_visible();
     win.visible(on);
@@ -4030,14 +3877,12 @@ fn show(win: &Win<Action>, on: bool) -> bool {
 }
 
 fn raise(win: &Win<Action>) {
-    // SAFETY: Các lớp phủ đã có WS_EX_TOPMOST từ lúc tạo. Chỉ đưa lên đầu nhóm một lần.
     unsafe {
         let _ = SetWindowPos(win.hwnd(), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
 fn host_window() -> windows::core::Result<HWND> {
-    // SAFETY: Lớp cửa sổ và tên là chuỗi tĩnh, hàm xử lý sống hết tiến trình.
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
@@ -4067,13 +3912,19 @@ fn host_window() -> windows::core::Result<HWND> {
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        // Tắt máy hay đăng xuất thì Windows dừng Pilune ngay, không kịp chạy phần dọn thường lệ.
         WM_ENDSESSION if wp.0 != 0 => {
             pilune_platform::banners::restore();
             SHELL.with(|shell| {
                 if let Ok(mut shell) = shell.try_borrow_mut()
                     && let Some(shell) = shell.as_mut()
                 {
+                    if shell.opt.take_over
+                        && !shell.opt.check
+                        && shell.app.config.home.enabled
+                        && shell.app.config.home.hide_desktop_icons
+                    {
+                        pilune_platform::desktop_icons::restore();
+                    }
                     shell.files.flush(Some(&shell.app.saved));
                 }
             });
@@ -4081,7 +3932,6 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_QUEUE | WM_TIMER | WM_UI_PING | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
             SHELL.with(|shell| {
-                // Một lời gọi Windows bên trong có thể chạy vòng tin riêng. Tin còn trong hàng đợi, lượt đang chạy lấy tiếp.
                 if let Ok(mut shell) = shell.try_borrow_mut()
                     && let Some(shell) = shell.as_mut()
                 {
@@ -4104,13 +3954,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             });
             LRESULT(0)
         }
-        // SAFETY: Tin khác giao lại cho Windows.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
 }
 
-/// Xử lý phím điều hướng, giữ Ctrl đóng băng danh sách, kéo thanh cuộn ảo và trạng thái thu nhỏ/dời cửa sổ
-/// cho Trình quản lý tác vụ mà không sửa `crates/ui`.
 fn taskmgr_raw_input(queue: &Arc<Queue>, ui: &Rc<RefCell<TaskMgrUi>>, msg: u32, wp: usize, lp: isize) -> bool {
     let push = |what: taskmgr::Do| queue.push(Item::Msg(Msg::Do(0, Action::TaskMgr(what))));
     match msg {
@@ -4124,11 +3971,9 @@ fn taskmgr_raw_input(queue: &Arc<Queue>, ui: &Rc<RefCell<TaskMgrUi>>, msg: u32, 
         }
         WM_EXITSIZEMOVE => {
             let hwnd = ui.borrow().hwnd;
-            // SAFETY: `hwnd` là cửa sổ Trình quản lý tác vụ thuộc luồng hiện tại.
             let iconic = unsafe { IsIconic(hwnd).as_bool() };
             if !iconic {
                 let mut r = windows::Win32::Foundation::RECT::default();
-                // SAFETY: `r` là vùng ghi hợp lệ cho `GetWindowRect`.
                 if unsafe { GetWindowRect(hwnd, &mut r) }.is_ok() {
                     push(taskmgr::Do::WindowMoved(r.left, r.top));
                 }
@@ -4157,7 +4002,6 @@ fn taskmgr_raw_input(queue: &Arc<Queue>, ui: &Rc<RefCell<TaskMgrUi>>, msg: u32, 
                 ui.borrow_mut().search_focused = false;
                 return false;
             }
-            // SAFETY: Đọc trạng thái Ctrl và Shift ngay trong WM_KEYDOWN.
             let (ctrl, shift) = unsafe {
                 (GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0, GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0)
             };
@@ -4247,7 +4091,6 @@ fn taskmgr_raw_input(queue: &Arc<Queue>, ui: &Rc<RefCell<TaskMgrUi>>, msg: u32, 
                 let target = ratio * st.max_scroll;
                 let hwnd = st.hwnd;
                 drop(st);
-                // SAFETY: Giữ chuột trong lúc kéo thanh cuộn trên chính cửa sổ này.
                 unsafe { SetCapture(hwnd) };
                 push(taskmgr::Do::ScrollTo(target));
                 return true;
@@ -4275,7 +4118,6 @@ fn taskmgr_raw_input(queue: &Arc<Queue>, ui: &Rc<RefCell<TaskMgrUi>>, msg: u32, 
             st.dragging_scroll = false;
             drop(st);
             if msg == WM_LBUTTONUP {
-                // SAFETY: Nhả chuột sau khi kết thúc kéo thanh cuộn.
                 let _ = unsafe { ReleaseCapture() };
                 return true;
             }
@@ -4289,7 +4131,6 @@ fn screens_changed(app: &mut App, new_ids: &[Option<usize>], effects: &mut Vec<E
     use pilune_core::msg::Set;
     effects.extend(app.on(at, Msg::Do(0, Action::Hot(Hot::Cancel))));
     effects.extend(app.on(at, Msg::Do(0, Action::Dismiss)));
-    // Cả lệnh đã xếp hàng trong lượt này vẫn dùng chỉ số của danh sách cũ.
     let remap = |id: &mut MonitorId| {
         let Some(&Some(new)) = new_ids.get(*id) else { return false };
         *id = new;
@@ -4306,12 +4147,9 @@ fn screens_changed(app: &mut App, new_ids: &[Option<usize>], effects: &mut Vec<E
     }
 }
 
-// Chỉ áp dụng cho Sample và Wake. Không đoán nguồn của Wake: nếu trùng
-// hạn khác (kể cả giây đồng hồ, hover và tự ẩn), dùng đường dựng đầy đủ.
 struct QuietBatch {
     media: bool,
     waiting: bool,
-    /// Pill đang rộng theo lời. Đổi thì cả thanh phải xếp lại.
     wide: bool,
     deadlines: [Option<Ms>; 2],
 }
@@ -4344,8 +4182,6 @@ impl QuietBatch {
     }
 }
 
-// Khi thanh chỉ hiện icon, tiêu đề mới vẫn vào App để mở thẻ sau này.
-// So sánh cả danh sách sau khi App đã áp dụng ghim, nhóm và icon tùy chỉnh.
 struct TitleBatch(QuietBatch, Vec<pilune_core::data::AppEntry>);
 
 impl TitleBatch {
@@ -4383,8 +4219,6 @@ fn title_batch_keeps_icon_and_attention_changes() {
     assert_eq!(renders, 2);
 }
 
-// Win đã cập nhật lớp phủ ngay khi nhận WM_MOUSEMOVE. Core chỉ cần biết có giữ
-// thứ tự dòng ở lần lấy mẫu sau hay không. Giữ nguyên thứ tự khi có tin khác xen vào.
 fn coalesce_dock(items: &mut Vec<Item>) -> bool {
     if !items.iter().all(|item| matches!(item, Item::Msg(Msg::Do(_, Action::Dock(_))))) {
         return false;
@@ -4418,7 +4252,6 @@ fn table_hover_keeps_last_state_and_preserves_mixed_batches() {
 
 fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> bool {
     use pilune_core::msg::Tab;
-    // Thẻ có đồ thị, còn bảng và Cài đặt có thể hiện cả số ngoài thanh.
     if app.open.is_some() || app.settings.is_some() || app.sorting.is_some() {
         return true;
     }
@@ -4460,7 +4293,6 @@ fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> boo
         })
 }
 
-// Khi đóng bảng chỉ icon ghim và mũi tên khay xuất hiện trên thanh.
 type TrayAgentFace = (Vec<pilune_core::data::TrayIcon>, bool, Pill, bool, Option<u64>);
 
 fn tray_agent_face(app: &App) -> TrayAgentFace {
@@ -4486,7 +4318,6 @@ fn perf_minute() {
     use pilune_core::{data::{Bitmap, Pic}, lyrics, msg::Card, sample};
     use windows::{Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop}, core::HSTRING};
     let name = HSTRING::from(format!("PiluneMinute{}", std::process::id()));
-    // SAFETY: Luồng thử chưa có HWND, desktop riêng tồn tại tới khi tiến trình thoát.
     unsafe {
         let desk = CreateDesktopW(&name, None, None, Default::default(), 0x1ff, None).unwrap();
         SetThreadDesktop(desk).unwrap();
@@ -4535,7 +4366,6 @@ fn perf_minute() {
                 continue;
             }
             if skip {
-                // Dựng đối chứng trong bài thử để phát hiện bỏ sót thay đổi.
                 skipped[kind] += 1;
                 let cx = Cx::new(&app, 0, ui.ink());
                 assert!(prev[0] == frames::bar(&cx, 1920.).0);
@@ -4629,12 +4459,10 @@ fn wave_levels(step: usize, peak: f32) -> [f32; 4] {
     let level = peak.clamp(0.0, 1.0).sqrt();
     std::array::from_fn(|i| {
         let k = SHAPE[(step * 3 + i * 2) % SHAPE.len()];
-        // Làm tròn theo pixel của cột cao 14 px, để lúc im tiếng thì không có gì phải vẽ lại.
         ((0.15 + 0.85 * level * k) * 14.0).round() / 14.0
     })
 }
 
-/// App vẫn giữ banner của Windows khi Pilune nhận phần báo tin, `None` là để Windows tự lo.
 fn own_banners(c: &Config, check: bool, took_over: bool) -> Option<Vec<String>> {
     (c.pill.hide_banners && !check && took_over).then(|| c.pill.ignored_apps.clone())
 }
@@ -4718,14 +4546,12 @@ fn set_glass_blur_updates_ui_and_clears_frame_cache() {
     let mut app = App::new(cfg, Default::default());
     let mut cached_frames = 3usize;
 
-    // Bấm đổi thanh Độ mờ: core sửa thẳng `app.config.appearance.glass_opacity` trước khi ghi file.
     let _ = app.on(
         100,
         Msg::Do(0, Action::Settings(settings::Do::SetGlass { blur: Some(10), opacity: None, tint: None })),
     );
     assert_eq!(app.config.appearance.glass_blur, 10);
 
-    // Sau đợt xử lý tin, Ui phải nhận sigma mới và xoá bộ nhớ đệm khung.
     let changed = sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0);
     assert!(changed, "đổi Độ mờ phải cập nhật Ui");
     assert_eq!(cached_frames, 0, "đổi Độ mờ phải xoá bộ nhớ đệm khung để vẽ lại lớp kính");
@@ -4734,26 +4560,22 @@ fn set_glass_blur_updates_ui_and_clears_frame_cache() {
         "Ui phải đang giữ đúng sigma của mức 10"
     );
 
-    // Khi Event::Config đọc lại từ đĩa với cùng mức 10 thì không xoá khung thừa.
     cached_frames = 3;
     let echoed = app.config.clone();
     let _ = app.on(120, Msg::Event(Event::Config(Box::new(echoed))));
     assert!(!sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0));
     assert_eq!(cached_frames, 3);
 
-    // Đặt lại mặc định (60) cũng phải cập nhật lại ngay.
     let _ = app.on(140, Msg::Do(0, Action::Settings(settings::Do::ResetGlass)));
     assert!(sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0));
     assert_eq!(cached_frames, 0);
 
-    // Chuyển sang Kính lỏng: cả blur sigma và saturation factor đều phải đổi và xoá bộ nhớ đệm khung.
     cached_frames = 3;
     let _ = app.on(160, Msg::Do(0, Action::Settings(settings::Do::SetMaterial(Material::LiquidGlass))));
     assert!(sync_glass_blur_after_batch(&ui, &app.config, || cached_frames = 0));
     assert_eq!(cached_frames, 0);
     assert!(!ui.set_glass_saturation(glass_saturation_factor(&app.config)));
 
-    // Đổi thanh thứ 3 (Độ khúc xạ & sắc) khi đang ở Kính lỏng phải cập nhật saturation và xoá khung.
     cached_frames = 3;
     let _ = app.on(
         180,

@@ -1,4 +1,3 @@
-//! Dò bằng tên miền. Chỉ gửi thông tin đăng nhập một lần, sau khi nối TLS thành công.
 use super::*;
 use crate::http;
 use windows_sys::Win32::NetworkManagement::Dns::{
@@ -38,7 +37,6 @@ fn srv(domain: &str) -> Option<String> {
     let name = std::ffi::CString::new(format!("_imaps._tcp.{domain}.")).ok()?;
     let mut first = std::ptr::null_mut();
     let mut targets = Vec::new();
-    // SAFETY: Windows cấp danh sách, chỉ đọc nhánh SRV đúng loại trước khi trả bằng DnsFree.
     unsafe {
         if DnsQuery_UTF8(
             name.as_ptr().cast(),
@@ -93,7 +91,6 @@ fn find<T>(
             return Some(pair);
         }
     }
-    // DNS thường không chứng minh quyền sở hữu tên miền khác. Không gửi mật khẩu sang đó.
     if let Some(host) = dns(domain)
         && let Some((name, _)) = mail::imap_endpoint(&host)
         && (name == domain || name.ends_with(&format!(".{domain}")))

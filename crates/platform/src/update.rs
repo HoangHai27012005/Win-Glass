@@ -1,8 +1,3 @@
-//! Tự cập nhật: hỏi GitHub mỗi ngày một lần, tải bộ cài ở nền, kiểm tra rồi để dành tới lần mở Pilune sau.
-//!
-//! Chỉ bản chạy từ đúng nơi cài mới tự cập nhật. Bộ cài đã thử một lần mà không xong thì không tự chạy lại,
-//! để một bản hỏng không làm Pilune mở mãi không lên.
-
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,9 +20,7 @@ use crate::worker::{self, PollHandle, Worker};
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const SETUP: &str = "Pilune-Setup.exe";
 const DAY: Duration = Duration::from_secs(24 * 3600);
-/// Nhịp xem đã tới giờ hỏi chưa, tính theo nhịp 2 giây của [`Worker`].
 const HOUR: u32 = 1800;
-/// Để máy mở xong xuôi rồi mới ra mạng.
 const FIRST: Duration = Duration::from_secs(90);
 
 struct Sha(BCRYPT_HASH_HANDLE);
@@ -35,19 +28,16 @@ struct Sha(BCRYPT_HASH_HANDLE);
 impl Sha {
     fn new() -> io::Result<Self> {
         let mut hash = BCRYPT_HASH_HANDLE::default();
-        // SAFETY: Handle giả của SHA-256 luôn có, `hash` được đóng khi thả.
         unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash, None, None, 0) }.ok()?;
         Ok(Self(hash))
     }
 
     fn add(&mut self, data: &[u8]) -> io::Result<()> {
-        // SAFETY: Handle đang mở, lát cắt sống suốt lời gọi.
         Ok(unsafe { BCryptHashData(self.0, data, 0) }.ok()?)
     }
 
     fn hex(self) -> io::Result<String> {
         let mut out = [0u8; 32];
-        // SAFETY: `out` đúng 32 byte của SHA-256.
         unsafe { BCryptFinishHash(self.0, &mut out, 0) }.ok()?;
         Ok(out.iter().map(|b| format!("{b:02x}")).collect())
     }
@@ -55,17 +45,14 @@ impl Sha {
 
 impl Drop for Sha {
     fn drop(&mut self) {
-        // SAFETY: Handle tạo trong `new`, chỉ đóng một lần.
         let _ = unsafe { BCryptDestroyHash(self.0) };
     }
 }
 
-/// Bộ cài đã tải xong, ghi trong `san-sang.json` cạnh nó.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Kept {
     version: String,
     sha256: String,
-    /// Đã tự cài một lần.
     tried: bool,
 }
 
@@ -80,12 +67,10 @@ impl Kept {
         fs::write(dir.join("ready.json"), v.to_string())
     }
 
-    /// Bộ cài đang chờ, mới hơn bản `current`.
     fn waiting(dir: &Path, current: &str) -> Option<Self> {
         Self::read(dir).filter(|k| update::newer(&k.version, current) && dir.join(SETUP).is_file())
     }
 
-    /// Đọc lại cả file trước khi chạy, phòng khi nó hỏng trên ổ đĩa.
     fn setup(&self, dir: &Path) -> io::Result<PathBuf> {
         let path = dir.join(SETUP);
         let (mut file, mut sha, mut buf) = (File::open(&path)?, Sha::new()?, vec![0; 64 << 10]);
@@ -116,7 +101,6 @@ fn run_setup(path: &Path, arg: &str) -> io::Result<()> {
     Command::new(path).arg(arg).stdin(null()).stdout(null()).stderr(null()).spawn().map(drop)
 }
 
-/// Gọi lúc Pilune vừa mở, trước khi ẩn taskbar. `true` là bộ cài đã chạy và sẽ tự mở bản mới, tiến trình này nên thoát.
 pub(crate) fn install_waiting() -> bool {
     let Ok(target) = Target::real() else { return false };
     if !installed(&target) {
@@ -139,11 +123,9 @@ fn install_from(dir: &Path, current: &str, auto: impl Fn() -> bool, run: impl Fn
         return false;
     };
     kept.tried = true;
-    // Không ghi được dấu thì thôi, nếu không bộ cài hỏng sẽ chạy lại mãi.
     kept.write(dir).is_ok() && run(&setup).is_ok()
 }
 
-/// `None` là chưa có bản phát hành nào.
 fn latest(url: &str) -> io::Result<Option<Release>> {
     let headers = [("Accept", "application/vnd.github+json")];
     let reply = http::send("GET", url, &headers, None, 1 << 20, Duration::from_secs(20), Redirects::SameHost)?;
@@ -200,7 +182,6 @@ struct Inner {
     dir: PathBuf,
     auto: AtomicBool,
     busy: AtomicBool,
-    /// Lần cuối hỏi được GitHub.
     asked: Mutex<Option<SystemTime>>,
     emit: Emit,
     log: Log,
@@ -211,7 +192,6 @@ impl Inner {
         (self.emit)(Event::Update(state));
     }
 
-    /// Người dùng tự bấm thì báo từng bước, còn chạy ngầm thì chỉ lên tiếng khi có bản mới.
     fn check(&self, asked: bool) {
         if self.busy.swap(true, Ordering::AcqRel) {
             return;
@@ -250,7 +230,6 @@ impl Inner {
 }
 
 pub struct Updater {
-    /// Trống khi bản này không nằm ở nơi cài.
     inner: Option<Arc<Inner>>,
     _poll: Option<PollHandle>,
 }
@@ -292,7 +271,6 @@ impl Updater {
                 let inner = inner.clone();
                 worker::aside(move || {
                     std::thread::sleep(wait);
-                    // Bộ cài của bản đang chạy đã xong việc.
                     if Kept::waiting(&inner.dir, CURRENT).is_none() && !inner.busy.load(Ordering::Acquire) {
                         let _ = fs::remove_dir_all(&inner.dir);
                     }
@@ -317,7 +295,6 @@ impl Updater {
         }
     }
 
-    /// Mở bộ cài đã tải. Nó tự dừng Pilune, thay file rồi mở lại.
     pub fn install(&self) {
         if let Some(inner) = self.inner.clone() {
             worker::aside(move || {
@@ -356,7 +333,6 @@ mod tests {
         }
     }
 
-    /// Trả lời đúng một lần rồi đóng.
     fn serve(status: &'static str, body: Vec<u8>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/ban-moi", listener.local_addr().unwrap());

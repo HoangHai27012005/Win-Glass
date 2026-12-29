@@ -1,5 +1,3 @@
-//! Alt+Tab: chỗ của từng phần so với mockup, và các trường hợp không có trong mockup.
-
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
 use pilune_core::data::{AppWindow, MonitorInfo, Rect};
@@ -18,7 +16,6 @@ fn view(ink: &Ink, app: &App, w: f32) -> (Node<Action>, Laid) {
     (node, laid)
 }
 
-/// Mọi nút kèm chỗ của nó, từ ngoài vào trong.
 fn walk<'a>(n: &'a Node<Action>, l: &Laid, out: &mut Vec<(&'a Node<Action>, RectF)>) {
     out.push((n, l.rect));
     if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
@@ -63,7 +60,6 @@ fn parts_sit_where_the_mockup_puts_them() {
     near(at("ytm-rs, thu nhỏ"), 1127.0, 201.5);
     near(at("Tab"), 1099.7, 244.7);
     near(at("Del"), 1271.9, 244.7);
-    // Vẽ được, không hoảng khi không có ảnh cửa sổ.
     let bmp = paint(&ink, &node, &laid, 1.0);
     assert!(bmp.w >= 1358);
 }

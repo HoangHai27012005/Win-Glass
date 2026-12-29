@@ -1,5 +1,3 @@
-//! Sổ giao dịch chống mất điện trong `%LOCALAPPDATA%\Pilune\sort\`, `FlushFileBuffers` ở bước ghi ý định và sau từng file.
-
 use pilune_core::t;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -85,7 +83,6 @@ pub(crate) struct JournalWriter {
 pub(crate) fn flush_file(file: &mut File) -> io::Result<()> {
     file.flush()?;
     let h = HANDLE(file.as_raw_handle());
-    // SAFETY: `h` là handle file đang mở để ghi, `FlushFileBuffers` ép Windows đẩy dữ liệu xuống đĩa.
     unsafe { FlushFileBuffers(h) }.map_err(io::Error::from)
 }
 
@@ -242,7 +239,6 @@ pub(crate) fn parse_journal_reader<R: BufRead>(reader: R, file_path: PathBuf) ->
     }
 
     let meta = intent?;
-    // Nếu có dòng hỏng trước Commit trong một lần xếp có mục dự kiến, giữ Pending để không bỏ sót dòng `done` bị mất.
     let corrupt_matters = had_corrupt_before_commit && !meta.planned.is_empty();
     if corrupt_matters && status == RunStatus::Done {
         status = RunStatus::Pending;
@@ -277,7 +273,6 @@ impl JournalStore {
     }
 
     pub(crate) fn new_run_id(&self, at: i64) -> String {
-        // SAFETY: Tạo GUID duy nhất, không cần tham số.
         let guid = unsafe { windows::Win32::System::Com::CoCreateGuid() }
             .map(|g| g.to_u128())
             .unwrap_or(0);
@@ -297,13 +292,11 @@ impl JournalStore {
                 runs.push(run);
             }
         }
-        // Sắp mới nhất trước.
         runs.sort_by(|a, b| b.entry.at.cmp(&a.entry.at).then_with(|| b.entry.id.cmp(&a.entry.id)));
         mark_undone_moves(&mut runs);
         runs
     }
 
-    /// Trả về `(lịch sử tối đa 50 lần đã xong, các lần dở dang chờ người dùng quyết định)`.
     pub(crate) fn load_all(&self) -> (Vec<HistoryEntry>, Vec<HistoryEntry>) {
         let runs = self.load_parsed();
         let mut history = Vec::new();
@@ -324,13 +317,11 @@ impl JournalStore {
 
     pub(crate) fn append_commit(&self, path: &Path, status: RunStatus) -> io::Result<()> {
         let mut file = OpenOptions::new().append(true).open(to_extended(path))?;
-        // Xuống dòng trước phòng khi dòng cuối trước đó bị cắt dở lúc mất điện.
         file.write_all(b"\n")?;
         write_line(&mut file, &JournalLine::Commit { status })?;
         flush_file(&mut file)
     }
 
-    /// Dọn sổ cũ: giữ tối đa 50 lần đã xong gần nhất và không quá 90 ngày. Không xoá sổ dở dang.
     pub(crate) fn prune(&self) {
         let runs = self.load_parsed();
         let cutoff = now_unix().saturating_sub(MAX_HISTORY_DAYS * 86_400);
@@ -347,7 +338,6 @@ impl JournalStore {
     }
 }
 
-/// Đánh dấu `undone = true` cho các file đã được một lần hoàn tác sau đó trả về chỗ cũ.
 fn mark_undone_moves(runs: &mut [ParsedRun]) {
     let mut undone_by_orig: HashMap<String, HashSet<String>> = HashMap::new();
     for run in runs.iter() {
@@ -359,7 +349,6 @@ fn mark_undone_moves(runs: &mut [ParsedRun]) {
         };
         let set = undone_by_orig.entry(orig_id.clone()).or_default();
         for m in &run.entry.moves {
-            // Trong lần hoàn tác, `m.from` chính là `to` (hoặc `trashed`) của lần gốc.
             set.insert(m.from.to_lowercase());
             set.insert(m.to.to_lowercase());
         }

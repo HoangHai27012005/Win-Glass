@@ -1,6 +1,3 @@
-//! Lật trang trong một khung. Chỉ dựng trang kề khi kéo qua phía đó.
-//! Trong suốt cử chỉ chỉ đổi Offset, Size và vùng cắt của Composition.
-
 use super::*;
 
 pub(super) struct Pan<A> {
@@ -41,7 +38,6 @@ impl WheelGesture {
             self.delta = 0;
             self.consumed = false;
         }
-        // Một nấc cơ học luôn được tính. Đuôi quán tính của touchpad chỉ thuộc một lần vuốt.
         if delta.abs() >= 120 {
             self.delta = delta;
             self.consumed = true;
@@ -82,9 +78,7 @@ pub(super) struct Pages<A> {
     make: fn(usize) -> A,
     press: Option<Press>,
     moving: bool,
-    /// Con lăn dọc đưa trang mới lên từ dưới, còn kéo, phím và nút trang trượt ngang.
     vertical: bool,
-    /// Quãng đã đi, luôn tính theo bề rộng khung kể cả khi trượt dọc.
     dx: f32,
     requested: Vec<usize>,
     neighbours: Vec<Neighbour<A>>,
@@ -101,8 +95,6 @@ fn finish(dx: f32, width: f32, speed: f32) -> bool {
     dx.abs() > 8.0 && (dx.abs() > width * 0.32 || speed * dx.signum() > 0.55)
 }
 
-/// Độ dời dọc của trang đang xem và trang kề khi đã trượt `t` (dương là sang trang sau).
-/// Hai trang luôn nối mép nhau dù cao khác nhau.
 fn rise(t: f32, current: f32, other: f32) -> (f32, f32) {
     if t >= 0. { (-t * current, (1. - t) * current) } else { (-t * other, (-t - 1.) * other) }
 }
@@ -145,7 +137,6 @@ impl<A: PartialEq> Pages<A> {
 }
 
 impl<A: Clone + PartialEq + 'static> Win<A> {
-    /// Trong khi trượt, giữ nguyên cây và ảnh ngay cả khi đồng hồ hay nguồn dữ liệu vừa cập nhật.
     pub fn paging(&self, index: usize, count: usize, make: fn(usize) -> A) -> bool {
         self.paging_motion(index, count, make, true)
     }
@@ -167,7 +158,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         false
     }
 
-    /// Nút trang, phím và con lăn dùng chung đường trượt với thao tác kéo.
     pub fn prepare_page(&self, index: usize, build: impl FnOnce() -> Frame<A>) -> windows::core::Result<()> {
         let mut st = self.inner.state.borrow_mut();
         let Some(p) = &st.pages else { return Ok(()) };
@@ -209,7 +199,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
     }
 }
 
-/// Nội suy cả toạ độ Y để mép dưới luôn nằm yên khi thanh ở dưới.
 fn place<A>(st: &mut WinState<A>) {
     let (Some(p), Some(f)) = (&st.pages, st.frames.first_mut()) else { return };
     let r = f.frame.rect;
@@ -262,7 +251,6 @@ fn place<A>(st: &mut WinState<A>) {
 
 impl<A: Clone + PartialEq + 'static> WinInner<A> {
     fn start_page(&self, st: &mut WinState<A>) {
-        // Vị trí của lớp đang do biểu thức căn giữa điều khiển. Gắn lại khi thả.
         let _ = st.frames[0].view.root.StopAnimation(h!("Offset"));
         self.release_active_press(st);
         self.cancel_tip(st);
@@ -295,7 +283,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let start = !p.moving;
         if start {
             if dx.abs().max(dy.abs()) <= 8.0 { return Some(vec![]); }
-            // Kéo dọc hoặc giữ lâu trên ô trước khi kéo vẫn là sắp xếp.
             let tile = st.active_press.as_ref().is_some_and(|a| a.sort.is_some());
             if dx.abs() <= dy.abs() || (tile && now.duration_since(press.at).as_millis() >= 300) {
                 p.press = None;
@@ -333,7 +320,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         self.glide(st, dest);
     }
 
-    // Esc có thể tới sau khi thả chuột, khi đó không còn Press để page_release xử lý.
     pub(super) fn cancel_page(&self, st: &mut WinState<A>) {
         if let Some(p) = &mut st.pages && p.busy() {
             p.press = None;
@@ -348,7 +334,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let w = st.frames[0].frame.rect.w;
         let to = if dest == p.index { 0. } else if dest > p.index { -w } else { w };
         p.glide = Some(Glide { start: Instant::now(), from: p.dx, to, dest });
-        // SAFETY: Hẹn riêng cửa sổ đang trượt, huỷ ở cuối hoặc khi ẩn.
         unsafe { let _ = SetTimer(Some(self.hwnd), TIMER_PAGE, 15, None); }
     }
 
@@ -412,7 +397,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     fn clear_page_layers(&self, st: &mut WinState<A>) {
         let Some(p) = st.pages.as_mut() else { return };
         if p.busy() {
-            // SAFETY: Hẹn giờ thuộc chính HWND này.
             unsafe { let _ = KillTimer(Some(self.hwnd), TIMER_PAGE); }
             p.dx = 0.;
             place(st);
@@ -465,7 +449,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
 #[cfg(feature = "sample")]
 impl<A: Clone + PartialEq + 'static> Win<A> {
-    /// Bơm toạ độ logic vào đúng đường kéo của cửa sổ ẩn, không phát sự kiện chuột Windows.
     pub fn measure_swipe(&self, steps: usize, mut build: impl FnMut(usize) -> Frame<A>) -> (usize, usize, usize) {
         let mut st = self.inner.state.borrow_mut();
         let w = st.frames[0].frame.rect.w;
@@ -516,11 +499,9 @@ mod tests {
 
     #[test]
     fn a_vertical_turn_keeps_pages_of_different_heights_joined() {
-        // Trang sau (cao 300) lên từ mép dưới trang đang xem (cao 800).
         assert_eq!(rise(0., 800., 300.), (0., 800.));
         assert_eq!(rise(0.5, 800., 300.), (-400., 400.));
         assert_eq!(rise(1., 800., 300.), (-800., 0.));
-        // Trang trước hạ từ trên xuống.
         assert_eq!(rise(-0.5, 800., 300.), (150., -150.));
         assert_eq!(rise(-1., 800., 300.), (300., 0.));
     }

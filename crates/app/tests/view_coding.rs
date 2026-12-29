@@ -1,5 +1,3 @@
-//! Kiểm thử ảnh mẫu và hành vi các trang Đợt 3 trong bảng chính (Việc 6).
-
 use pilune::view::Cx;
 use pilune::view::panel::panel;
 use pilune_core::app::App;
@@ -13,12 +11,10 @@ use pilune_core::sample;
 use pilune_ui::node::{Icon, Key, Kind, Motion, Node};
 use pilune_ui::{Diff, Ink, Laid, RectF, compare_with, layout, paint, sample_pic};
 
-/// Ngưỡng khớp ảnh bảng có chữ ClearType: mép <= 1 px, trung bình <= 6/255.
 const PANEL_TOL: Diff = Diff { mean: 6.0, edge: 1.0 };
 
 fn coding_app(ink: &Ink) -> App {
     let mut app = sample::coding(&|name| sample_pic(ink, name));
-    // Mockup vẽ trước khi có ô Bố cục, ô đó chỉ hiện khi đang mở nhiều cửa sổ.
     app.apps.iter_mut().flat_map(|a| &mut a.windows).for_each(|w| w.minimized = true);
     app
 }
@@ -123,27 +119,21 @@ fn mockup_panel3_pages_match() {
     let ink = Ink::new().unwrap();
     let app = coding_app(&ink);
 
-    // Ảnh mẫu Đợt 3 chưa có thẻ Hôm nay: tắt `today` riêng khi đối chiếu ảnh mẫu cũ.
     let mut app_home = coding_app(&ink);
-    // Ảnh mốc chỉ có trang chính, chưa có dải chấm lật trang.
     app_home.config.pill.pages.clear();
     app_home.config.pill.today = false;
-    // Ảnh đối chiếu cũ dùng nền theo chủ đề.
     app_home.config.music.album_background = pilune_core::config::AlbumBackground::Off;
     check_panel(&ink, &app_home, Page::Home, "panel3-home", PANEL_TOL);
     check_panel(&ink, &app, Page::Ports, "panel3-ports", PANEL_TOL);
     check_panel(&ink, &app, Page::Sites, "panel3-sites", PANEL_TOL);
     check_panel(&ink, &app, Page::Code, "panel3-code", PANEL_TOL);
     check_panel(&ink, &app, Page::Hooks, "panel3-hooks", PANEL_TOL);
-    // `Page::Clips` đã thêm ô tìm, thanh lọc, ghim và xem trước ở Đợt 6 việc 12,
-    // kiểm tra bố cục và ảnh riêng ở `crates/app/tests/view_clipboard.rs`.
 }
 
 #[test]
 fn home_grid_visibility_packing_and_agent_setup() {
     let ink = Ink::new().unwrap();
 
-    // 1. Đầy đủ dữ liệu Đợt 3: 10 ô nửa hàng (mỗi ô rộng 196 px), ô Agent cả hàng (402 px).
     let app = coding_app(&ink);
     let (node, laid, _) = render_panel(&ink, &app, Page::Home);
     let tile_rect = |n: &Node<Action>, l: &Laid, page: Page| -> Option<RectF> {
@@ -174,7 +164,6 @@ fn home_grid_visibility_packing_and_agent_setup() {
         assert!((r.w - 196.0).abs() < 0.1, "ô {page:?} phải rộng 196 px, thực tế {}", r.w);
     }
 
-    // 2. Bỏ Dự án -> còn 9 ô nửa hàng, dồn lên và ô lẻ cuối cùng (Server) chiếm cả hàng (402 px).
     let mut odd = coding_app(&ink);
     odd.coding.project = None;
     let (n_odd, l_odd, _) = render_panel(&ink, &odd, Page::Home);
@@ -184,7 +173,6 @@ fn home_grid_visibility_packing_and_agent_setup() {
         "ô lẻ cuối cùng phải chiếm cả hàng 402 px"
     );
 
-    // 3. Tắt cấu hình Kho tạm và Thời gian code, xoá Server và hạn mức -> các ô đó ẩn.
     let mut cfg = coding_app(&ink);
     cfg.config.clipboard.enabled = false;
     cfg.config.coding_time.enabled = false;
@@ -196,7 +184,6 @@ fn home_grid_visibility_packing_and_agent_setup() {
     assert!(tile_rect(&n_cfg, &l_cfg, Page::Sites).is_none(), "sites trống phải ẩn ô Server");
     assert!(tile_rect(&n_cfg, &l_cfg, Page::Quota).is_none(), "quotas trống phải ẩn ô Hạn mức AI");
 
-    // 4. Hẹn giờ đang chạy chiếm cả hàng (402 px) và có nút Dừng.
     let mut running = coding_app(&ink);
     running.saved.timer = Some(Timer {
         kind: TimerKind::Timer,
@@ -207,7 +194,6 @@ fn home_grid_visibility_packing_and_agent_setup() {
     assert!((tile_rect(&n_run, &l_run, Page::Timer).unwrap().w - 402.0).abs() < 0.1);
     assert!(collect_actions(&n_run).contains(&Action::StopTimer));
 
-    // 5. agents = None mà hooks không trống -> ô Agent ghi "Bật báo trạng thái agent" và mở Page::Hooks.
     let mut setup = coding_app(&ink);
     setup.agents = None;
     let (n_setup, l_setup, _) = render_panel(&ink, &setup, Page::Home);
@@ -216,7 +202,6 @@ fn home_grid_visibility_packing_and_agent_setup() {
         .expect("agents=None + hooks có phần tử phải mở Page::Hooks");
     assert!((hooks_tile.w - 402.0).abs() < 0.1);
 
-    // 6. Không có project và không có nguồn mới -> Hạn mức AI là ô cả hàng giống Đợt 1.
     let dot1 = sample::app(&|name| sample_pic(&ink, name));
     let (n_d1, l_d1, _) = render_panel(&ink, &dot1, Page::Home);
     assert!((tile_rect(&n_d1, &l_d1, Page::Quota).unwrap().w - 402.0).abs() < 0.1);
@@ -231,14 +216,12 @@ fn actions_states_and_keys_on_all_new_pages() {
     let ink = Ink::new().unwrap();
     let app = coding_app(&ink);
 
-    // 1. Mọi trang mới đều có nút quay lại, vùng bấm >= 28 px và khoá chuyển trang PageForward.
     for page in [Page::Project, Page::Ports, Page::Sites, Page::Clips, Page::Code, Page::Hooks] {
         let node = panel(&Cx::new(&app, 0, &ink), page);
         assert!(collect_actions(&node).contains(&Action::Back), "{page:?} thiếu Action::Back");
         assert_all_hit_targets_at_least_28(&ink, &node, &format!("{page:?}"));
     }
 
-    // 2. Cổng dev: Mở chỉ cho cổng web, tắt gửi PortKill, confirm đổi sang "Tắt?" màu BAD, ẩn Docker khi None/rỗng.
     let ports_node = panel(&Cx::new(&app, 0, &ink), Page::Ports);
     let ports_acts = collect_actions(&ports_node);
     assert!(ports_acts.contains(&Action::PortOpen(5173)));
@@ -273,7 +256,6 @@ fn actions_states_and_keys_on_all_new_pages() {
     no_docker.coding.containers = Some(vec![]);
     assert!(!collect_text(&panel(&Cx::new(&no_docker, 0, &ink), Page::Ports)).lines().any(|l| l == "Docker"));
 
-    // 3. Server: bấm mở URL, cột đỏ cao 22 px khi None, cột ms nằm trong 3..=16 px.
     let sites_node = panel(&Cx::new(&app, 0, &ink), Page::Sites);
     let sites_acts = collect_actions(&sites_node);
     assert!(sites_acts.contains(&Action::Url("https://api.du-an.dev".into())));
@@ -292,7 +274,6 @@ fn actions_states_and_keys_on_all_new_pages() {
     });
     assert_eq!(red_bars, 3, "api-server có 3 cột không trả lời màu BAD cao 22 px");
 
-    // 4. Kho tạm: bấm dòng gửi ClipCopy, nút xoá gửi ClipDrop, Xoá hết gửi ClipClear, trống ghi "Chưa chép gì".
     let clips_node = panel(&Cx::new(&app, 0, &ink), Page::Clips);
     let clips_acts = collect_actions(&clips_node);
     assert!(clips_acts.contains(&Action::ClipClear));
@@ -306,17 +287,14 @@ fn actions_states_and_keys_on_all_new_pages() {
     assert!(collect_text(&empty_clips_node).contains("Chưa chép gì"));
     assert!(!collect_actions(&empty_clips_node).contains(&Action::ClipClear));
 
-    // 5. Thời gian code: nhiều hơn / ít hơn / bằng hôm qua / không có hôm qua, và app không có icon để trống.
     let mut code_app = coding_app(&ink);
     assert!(collect_text(&panel(&Cx::new(&code_app, 0, &ink), Page::Code)).contains("nhiều hơn hôm qua 25 phút"));
 
-    // Ít hơn hôm qua.
     code_app.saved.code.retain(|d| d.day != 20_810 && d.day != 20_811);
     code_app.saved.code.push(CodeDay { day: 20_810, apps: vec![("Visual Studio Code".into(), 7_200)] });
     code_app.saved.code.push(CodeDay { day: 20_811, apps: vec![("AppLa".into(), 3_600)] });
     let less_node = panel(&Cx::new(&code_app, 0, &ink), Page::Code);
     assert!(collect_text(&less_node).contains("ít hơn hôm qua 1 giờ"));
-    // AppLa không có trong App::apps nên không được vẽ icon thay thế.
     let mut appla_has_icon = false;
     walk_nodes(&less_node, &mut |n| {
         if n.key == Some(Key::at("code-app", "AppLa")) {
@@ -329,16 +307,13 @@ fn actions_states_and_keys_on_all_new_pages() {
     });
     assert!(!appla_has_icon, "app không có trong App::apps phải để trống ô icon");
 
-    // Bằng hôm qua.
     code_app.saved.code.last_mut().unwrap().apps[0].1 = 7_200;
     assert!(collect_text(&panel(&Cx::new(&code_app, 0, &ink), Page::Code)).contains("bằng hôm qua"));
 
-    // Hôm qua không có số -> bỏ câu so với hôm qua.
     code_app.saved.code.retain(|d| d.day != 20_810);
     let no_yest_text = collect_text(&panel(&Cx::new(&code_app, 0, &ink), Page::Code));
     assert!(!no_yest_text.contains("hôm qua"), "không có số hôm qua phải bỏ câu so sánh: {no_yest_text}");
 
-    // 6. Gắn agent: trang Agent có bánh răng mở Page::Hooks khi hooks không trống; Page::Hooks gửi Action::Hook.
     let agents_with_hooks = panel(&Cx::new(&app, 0, &ink), Page::Agents);
     assert!(has_icon(&agents_with_hooks, "f-settings"));
     assert!(collect_actions(&agents_with_hooks).contains(&Action::Open(Place::Panel(Page::Hooks))));
@@ -350,7 +325,6 @@ fn actions_states_and_keys_on_all_new_pages() {
     assert!(hooks_acts.contains(&Action::Hook(Tool::Codex, true)));
     assert!(hooks_acts.contains(&Action::Hook(Tool::Antigravity, true)));
 
-    // 7. Mỗi dòng danh sách đều có khoá Motion::Slide riêng.
     for (page, count) in [
         (Page::Ports, 7usize),
         (Page::Sites, 3),

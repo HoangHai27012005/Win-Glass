@@ -1,6 +1,3 @@
-//! So sánh hai cây lớp để chỉ di chuyển hoặc vẽ lại đúng lớp đổi, và điều khiển chuyển động lớp
-//! bằng `Windows.UI.Composition` cho đủ 7 chế độ [`Motion`].
-
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,7 +21,6 @@ use crate::paint::{Ink, draw_layer_to_target, draw_text_in};
 use crate::painter::WarpPainter;
 use crate::spring::{Spring, TrackedSpring, TrackedSpring2};
 
-/// Vùng đệm trong suốt 1 px quanh mỗi lớp mặt vẽ để không răng cưa khi trượt ở vị trí lẻ.
 pub(crate) const LAYER_PAD_PX: i32 = 1;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,8 +67,6 @@ pub enum LayerOp {
     },
 }
 
-// ---- Băm nội dung hiển thị của từng lớp (FNV-1a 64-bit) ----
-
 struct Hasher(u64);
 
 impl Hasher {
@@ -99,7 +93,6 @@ impl Hasher {
     }
 
     fn f32_q(&mut self, v: f32) {
-        // Lượng tử 1/100 px để tránh nhiễu dấu phẩy động không làm vẽ lại thừa.
         let q = if v.is_finite() {
             (v * 100.0).round() as i32
         } else {
@@ -159,16 +152,12 @@ impl Hasher {
     }
 }
 
-/// Lớp sẽ phóng to thì vẽ sẵn gấp đôi cỡ, để lúc to vẫn nét.
 fn fineness<A>(n: &Node<A>) -> f32 {
     if n.zoom.is_some() && !matches!(n.motion, Motion::Lyric(_)) { 2.0 } else { 1.0 }
 }
 
-/// Cạnh dài nhất của một mặt vẽ, pixel thật: giới hạn texture của Direct3D 11.
 const MAX_SIDE_PX: f32 = 16384.0;
 
-/// Nút cuộn vẽ hết phần nội dung của mình, kể cả phần đang khuất: lúc cuộn thì mặt vẽ chỉ trượt đi, còn cắt theo
-/// khung nhìn là việc của `holder`. Con nào là lớp riêng thì tự có mặt vẽ, nên không tính vào đây.
 fn unrolled<'a, A>(n: &Node<A>, l: &'a Laid, scale: f32) -> Cow<'a, Laid> {
     let bottom = if n.scroll { painted_bottom(n, l) } else { 0.0 };
     let h = (bottom - l.rect.y).min((MAX_SIDE_PX - 2.0 * LAYER_PAD_PX as f32) / scale);
@@ -178,7 +167,6 @@ fn unrolled<'a, A>(n: &Node<A>, l: &'a Laid, scale: f32) -> Cow<'a, Laid> {
     Cow::Owned(Laid { rect: RectF { h, ..l.rect }, kids: l.kids.clone() })
 }
 
-/// Mép dưới của phần được vẽ vào mặt của nút này.
 fn painted_bottom<A>(n: &Node<A>, l: &Laid) -> f32 {
     let own = if n.fill.is_some() { l.rect.y + l.rect.h } else { l.rect.y };
     match &n.kind {
@@ -193,7 +181,6 @@ fn painted_bottom<A>(n: &Node<A>, l: &Laid) -> f32 {
     }
 }
 
-/// Khối màu đặc bo góc: Windows tự vẽ từ bốn mép, nên đổi chỗ hay đổi cỡ đều không phải vẽ lại.
 fn is_pure_stretch<A>(n: &Node<A>) -> bool {
     matches!(n.motion, Motion::Stretch | Motion::Jump)
         && n.key.is_some()
@@ -201,8 +188,6 @@ fn is_pure_stretch<A>(n: &Node<A>) -> bool {
         && matches!(n.fill, Some(Fill::Color(_)))
 }
 
-/// Lớp luôn nằm trên phần không khoá của nút chứa nó. Nên trong một `Stack`, thứ nằm trên một lớp cũng phải là lớp,
-/// không thì nền chọn hay thanh trượt che mất icon ở trên. Hàm này đặt khoá cho những nút đó, theo vị trí trong cây.
 pub(crate) fn lift<A>(n: &mut Node<A>, path: Key) {
     let path = n.key.unwrap_or(path);
     let at = |i: usize| Key((path.0 ^ (i as u64 + 1)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23));
@@ -218,7 +203,6 @@ pub(crate) fn lift<A>(n: &mut Node<A>, path: Key) {
     }
 }
 
-/// Trong nút có lớp nào che được thứ khác không. Vòng số liệu và viền thì rỗng ở giữa.
 fn covers<A>(n: &Node<A>) -> bool {
     match &n.kind {
         Kind::Shape(Shape::Ring { .. } | Shape::Edge { .. } | Shape::GlassRim { .. }) => false,
@@ -267,7 +251,6 @@ fn hash_node_content<A>(
     if !is_root && is_layer_boundary(n) {
         return;
     }
-    // Bỏ qua các nút bố cục/khoảng trống không vẽ điểm ảnh nào trong lớp này.
     if !node_draws_in_layer(n, is_root) {
         if is_root {
             h.byte(0);
@@ -363,7 +346,6 @@ fn hash_node_content<A>(
                     track,
                 } => {
                     h.byte(2);
-                    // Đồng hồ tự chạy trên Composition, không dừng nó mỗi khi có sự kiện khác.
                     if !matches!(n.motion, Motion::Progress(_)) { h.f32_q(*value); }
                     h.color(*c);
                     h.color(*track);
@@ -437,7 +419,6 @@ fn hash_node_content<A>(
     }
 }
 
-/// Trích danh sách lớp từ cây nút đã bố cục.
 pub fn extract<A>(root_key: Key, node: &Node<A>, laid: &Laid) -> LayerTree {
     #[cfg(feature = "measure")]
     let _span = crate::measure::span("hash");
@@ -466,7 +447,6 @@ fn extract_rec<A>(
     scroll_parent: Option<Key>,
     scroll_origin: (f32, f32),
     inherited_color: Color,
-    // Tích độ mờ của các nút cha: lớp con không nằm trong hình của cha nên phải tự mang theo.
     parent_opacity: f32,
     is_root: bool,
     input_seq: &mut usize,
@@ -540,8 +520,6 @@ fn rect_moved(a: RectF, b: RectF, motion: Motion) -> bool {
     }
 }
 
-/// So hai cây lớp: cùng khoá cùng nội dung khác chỗ -> chỉ `Move`; khác nội dung -> `Repaint` đúng lớp đó;
-/// mất khoá -> `FadeOut`; khoá mới -> `FadeIn`; không đổi -> rỗng.
 pub fn diff(old: &LayerTree, new: &LayerTree) -> Vec<LayerOp> {
     #[cfg(feature = "measure")]
     let _span = crate::measure::span("diff");
@@ -590,8 +568,6 @@ pub fn diff(old: &LayerTree, new: &LayerTree) -> Vec<LayerOp> {
     ops
 }
 
-/// Chỉ số các ký tự đổi giữa hai chuỗi khi dùng [`Motion::Roll`].
-/// Nếu cùng độ dài ký tự, chỉ trả về các vị trí khác nhau (giữ yên chữ số và dấu `:` không đổi).
 pub fn roll_changed_indices(old: &str, new: &str) -> Vec<usize> {
     if old == new {
         return Vec::new();
@@ -608,8 +584,6 @@ pub fn roll_changed_indices(old: &str, new: &str) -> Vec<usize> {
         (0..b.len()).collect()
     }
 }
-
-// ---- Tầng hiển thị Windows.UI.Composition cho cây lớp ----
 
 pub(crate) fn to_ui_color(c: Color) -> UiColor {
     UiColor {
@@ -649,13 +623,6 @@ pub(crate) fn start_scalar_fade(
     let _ = visual.StartAnimation(prop, &anim);
 }
 
-/// Đổi ngay một thuộc tính có thể đang chuyển động. Lò xo của Composition còn chạy ngầm một hai giây sau khi mắt thấy
-/// đã đứng yên, và trong lúc đó `Set…` bị bỏ qua, kể cả sau `StopAnimation`: chữ số kẹt ở chỗ cũ, đè lên nhau.
-/// Chỉ một chuyển động mới mới thay được chuyển động cũ, nên đi tới đích trong 1 ms.
-///
-/// It must also *start* at the target. An animation shows its first keyframe for a whole screen frame, and without one
-/// that is the old value: a mouse that reports faster than the screen refreshes restarted it every time, so a dragged
-/// item stood still for up to 0.8 s and then leapt.
 pub(crate) trait Jump: Copy {
     fn anim(self, comp: &Compositor) -> windows::core::Result<KeyFrameAnimation>;
 }
@@ -693,13 +660,10 @@ struct OwnedSurface {
     phys_w: i32,
     phys_h: i32,
     sweep: Option<Box<LiveSweep>>,
-    // None nếu không có hoạt ảnh Scale, false nếu giữ nguyên khung.
     drifting: Option<bool>,
 }
 
-/// Phần chưa hát tới.
 const SWEEP_DIM: f32 = 0.42;
-/// Viền mềm của phần đang sáng: ba bản sao lệch nhau vài pixel, chồng lên phần mờ thì ra 0,61 rồi 0,8 rồi 1.
 const SWEEP_EDGE: [(f32, f32); 3] = [(10., 0.33), (5., 0.49), (0., 1.)];
 
 struct LiveSweep {
@@ -726,7 +690,6 @@ impl OwnedSurface {
                 self.visual.SetScale(Vector3 { x: 1., y: 1., z: 1. })?;
             }
             Some(true) if self.drifting.is_none() => {
-                // Tâm lệch tạo độ trôi nhỏ với một hoạt ảnh, không dịch mép ảnh vào trong.
                 self.visual.SetCenterPoint(Vector3 {
                     x: self.phys_w as f32 * 0.32, y: self.phys_h as f32 * 0.58, z: 0.,
                 })?;
@@ -767,8 +730,6 @@ impl OwnedSurface {
             self.visual.SetOpacity(1.)?;
         }
         let (Some(clock), Kind::Text(s, style)) = (wanted, &n.kind) else { return Ok(()) };
-        // Mỗi chữ là một nhóm bản sao cùng ảnh chữ, cắt đúng phần của mình. Tạo một lần lúc vào câu, sau đó compositor
-        // tự chạy: chữ sáng dần từ trái sang với viền mềm và nảy nhẹ đúng lúc được hát.
         let mut words = Vec::new();
         let linear = comp.CreateLinearEasingFunction()?;
         let ease = comp.CreateCubicBezierEasingFunction(Vector2 { x: 0.33, y: 0. }, Vector2 { x: 0.3, y: 1. })?;
@@ -802,7 +763,6 @@ impl OwnedSurface {
             } else {
                 let dim = copy(SWEEP_DIM)?;
                 if fresh {
-                    // Câu vừa tới lượt: mờ dần từ mức đang thấy, không sụp tối một nhịp.
                     let fade = comp.CreateScalarKeyFrameAnimation()?;
                     fade.SetDuration(ticks_ms(260))?;
                     fade.InsertKeyFrame(0., 0.8)?;
@@ -816,7 +776,6 @@ impl OwnedSurface {
                     let lit = copy(opacity)?;
                     let clip = comp.CreateInsetClip()?;
                     let at = |t: f32| right(word.x + (word.to + lead - word.x) * t);
-                    // Chưa tới lượt thì giấu hẳn, kể cả nét chờm qua mép chữ.
                     clip.SetRightInset(if pos < word.start { size.x } else { at(sung) })?;
                     lit.SetClip(&clip)?;
                     if clock.playing {
@@ -908,7 +867,6 @@ struct StretchVisual {
 
 impl StretchVisual {
     fn wave_edge(&mut self, comp: &Compositor, prop: &windows::core::HSTRING, to: f32) -> windows::core::Result<()> {
-        // StartAnimation lấy bản sao, dùng chung khuôn cho cả hai mép cột.
         let anim = match &self.wave {
             Some(anim) => anim,
             None => {
@@ -1085,24 +1043,17 @@ struct LiveLayer {
     parent_key: Option<Key>,
     holder: ContainerVisual,
     scroll_inner: Option<ContainerVisual>,
-    /// Chỗ vẽ của chính nút cuộn, luôn nằm dưới mọi lớp con trong `scroll_inner`.
     own: Option<ContainerVisual>,
     scroll_clip: Option<windows::UI::Composition::InsetClip>,
-    /// Vị trí cuộn đang đặt, hoặc đang trượt tới.
     scroll_px: f32,
-    /// Vừa trượt tới bằng lò xo, nên lần cuộn kế không đặt thẳng vị trí được, xem [`jump_to`].
     glided: bool,
     grip: Option<(SpriteVisual, f32, f32)>,
-    /// Chưa vẽ vì còn cách khung nhìn xa, chờ cuộn tới gần.
     unpainted: bool,
     pos_track: TrackedSpring2,
-    /// Cỡ đang hiện của cả lớp: `zoom` nhân `press`.
     press_track: TrackedSpring,
     zoom: f32,
     press: f32,
-    /// Hàng đứng yên khi phóng to, tính bằng pixel thật. `None` thì là giữa lớp.
     zoom_y: Option<f32>,
-    /// Câu hát phóng từ mép trái để chữ luôn thẳng hàng. `None` thì là giữa lớp.
     zoom_x: Option<f32>,
     opacity: f32,
     opacity_until: Option<Instant>,
@@ -1111,7 +1062,6 @@ struct LiveLayer {
 }
 
 impl LiveLayer {
-    /// Bỏ hình đã vẽ, tới gần thì vẽ lại. Trả `false` khi lớp này không có hình nào để bỏ.
     fn forget(&mut self) -> bool {
         let host = self.own.as_ref().unwrap_or(&self.holder);
         let LayerBody::Surface { current, fading, roll_finish_text, .. } = &mut self.body else { return false };
@@ -1125,7 +1075,6 @@ impl LiveLayer {
         had
     }
 
-    /// Đưa cỡ của cả lớp về `zoom` nhân `press`, giữ đà đang có.
     fn scale_to(&mut self, comp: &Compositor, spring: Spring, reduced_motion: bool, now: Instant) {
         let to = self.zoom * self.press;
         let y = self.zoom_y.unwrap_or(self.size_px.1 * 0.5);
@@ -1270,7 +1219,6 @@ struct ExitingLayer {
     expires_at: Instant,
 }
 
-/// Tham chiếu tới một nút trong cây kèm bố cục và màu kế thừa, để vẽ lớp theo khoá.
 struct NodeRef<'a, A> {
     node: &'a Node<A>,
     laid: &'a Laid,
@@ -1309,7 +1257,6 @@ fn index_layer_nodes<'a, A>(
     }
 }
 
-/// Lớp nằm trong một nút cuộn thì chỉ vẽ khi cách khung nhìn không quá một khung.
 fn near(specs: &HashMap<Key, &LayerSpec>, spec: &LayerSpec, scrolls: &HashMap<Key, f32>) -> bool {
     let Some(view) = spec.parent.and_then(|p| specs.get(&p)) else { return true };
     let top = scrolls.get(&view.key).copied().unwrap_or(0.0);
@@ -1317,7 +1264,6 @@ fn near(specs: &HashMap<Key, &LayerSpec>, spec: &LayerSpec, scrolls: &HashMap<Ke
     spec.rect.y < top + 2.0 * h && spec.rect.y + spec.rect.h > top - h
 }
 
-/// Tập lớp `Windows.UI.Composition` đang sống cho một nội dung khung.
 pub(crate) struct LayerSet {
     pub(crate) root: ContainerVisual,
     pub(crate) root_key: Key,
@@ -1330,8 +1276,6 @@ pub(crate) struct LayerSet {
 }
 
 impl LayerSet {
-    /// Các cột trang trí không nhận chuột, đổi chiều cao quanh tâm mà không
-    /// thay đổi kích thước hàng. Cập nhật luôn mốc cho lần diff cây kế tiếp.
     pub(crate) fn centered_heights(
         &mut self,
         comp: &Compositor,
@@ -1354,8 +1298,6 @@ impl LayerSet {
         Ok(true)
     }
 
-    /// Đặt nền trang nguồn theo khung nhìn, bù độ trượt ngang hoặc dọc của gốc.
-    /// Nền trang kề chỉ hiện sau khi thay gốc, tránh hai mép video gặp nhau.
     pub(crate) fn page_backdrop(&self, (x, y): (f32, f32), height: f32, visible: bool) {
         let Some(last) = self.tree.layers.iter().position(|l| l.motion == Motion::PageBackdrop) else { return };
         for spec in &self.tree.layers[..=last] {
@@ -1366,7 +1308,6 @@ impl LayerSet {
                     x: (spec.rect.x * self.scale).round() - x,
                     y: (spec.rect.y * self.scale).round() - y, z: 0.,
                 });
-                // Chỉ kéo nền đặc. Bìa và lớp phủ có thể tình cờ cao đúng bằng bảng.
                 if (spec.rect.h * self.scale - self.height_px).abs() < 2.
                     && (matches!(live.body, LayerBody::Stretch(_)) || spec.key == self.root_key)
                 {
@@ -1381,7 +1322,6 @@ impl LayerSet {
         self.tree.layers.iter().any(|l| l.motion == Motion::PageBackdrop)
     }
 
-    /// Windows giữ mặt vẽ một lúc sau khi ẩn. Không để vòng lặp chạy trong thời gian đó.
     pub(crate) fn cover_visible(&mut self, comp: &Compositor, visible: bool) {
         for spec in &self.tree.layers {
             if let Motion::Cover { playing } = spec.motion
@@ -1458,7 +1398,6 @@ impl LayerSet {
 
         let new_tree = extract(self.root_key, node, laid);
 
-        // Khung cuộn vừa xuất hiện hoặc biến mất thì nó và các lớp trong nó đổi cha. Dựng lại ngay tại chỗ, không mờ.
         let mut moved = HashSet::new();
         for spec in &new_tree.layers {
             let stays = |l: &LiveLayer| l.parent_key == spec.parent && l.scroll_inner.is_some() == spec.scroll;
@@ -1472,7 +1411,6 @@ impl LayerSet {
         }
 
         let mut ops = if scale_changed {
-            // Đổi tỉ lệ DPI: vẽ lại mọi lớp hiện có ở DPI mới.
             let mut all = diff(&self.tree, &new_tree);
             for spec in &new_tree.layers {
                 if self.layers.contains_key(&spec.key)
@@ -1500,13 +1438,11 @@ impl LayerSet {
         let spec_map: HashMap<Key, &LayerSpec> = new_tree.layers.iter().map(|s| (s.key, s)).collect();
         let mut discarded_any = !moved.is_empty();
 
-        // 1. Xử lý các lớp biến mất (`FadeOut`).
         for op in &ops {
             if let LayerOp::FadeOut { key, motion } = *op
                 && let Some(mut live) = self.layers.remove(&key)
             {
                 let parent_vis = self.parent_container(live.parent_key);
-                // Mặt vẽ từ ngoài (MediaPlayer) tách ngay để không giữ brush sau khi bộ phát đóng.
                 if reduced_motion
                     || matches!(motion, Motion::Jump | Motion::Lyric(_))
                     || initial
@@ -1540,8 +1476,6 @@ impl LayerSet {
             }
         }
 
-        // 2. Tạo mới các lớp (`FadeIn`) theo đúng thứ tự duyệt cây (để cha cuộn có trước con).
-        // Lớp mới nằm ngay trên lớp đứng trước nó trong cây, không phải trên cùng: nền chọn hiện ra muộn không được che icon.
         let mut before: HashMap<Option<Key>, Visual> = HashMap::new();
         for spec in &new_tree.layers {
             if let Some(live) = self.layers.get(&spec.key) {
@@ -1573,8 +1507,6 @@ impl LayerSet {
             self.layers.insert(spec.key, live);
         }
 
-        // 3. Di chuyển (`Move`) và vẽ lại (`Repaint`) cho các lớp còn sống.
-        // Lưu ý: `Repaint` không bao giờ chạm vào `pos_track` hay `Offset` của `holder`, nên không mất đà.
         for op in &ops {
             match *op {
                 LayerOp::Move {
@@ -1614,7 +1546,6 @@ impl LayerSet {
                 LayerOp::Zoom { key, to } => {
                     if let (Some(live), Some(nref)) = (self.layers.get_mut(&key), node_refs.get(&key)) {
                         live.zoom = to;
-                        // Hết phóng to thì vẫn co về quanh đúng hàng cũ.
                         live.zoom_y = nref.node.zoom.map(|z| z.y * scale).or(live.zoom_y);
                         live.scale_to(comp, Spring::Slide, reduced_motion, now);
                     }
@@ -1623,7 +1554,6 @@ impl LayerSet {
             }
         }
 
-        // 4. Cập nhật opacity và vị trí cuộn cho các lớp hiện tại.
         for spec in &new_tree.layers {
             if let Some(live) = self.layers.get_mut(&spec.key) {
                 if let Motion::Interlude { delay, duration } = spec.motion {
@@ -1689,7 +1619,6 @@ impl LayerSet {
                 && let Some(n) = node_refs.get(&spec.key)
                 && let Kind::Shape(Shape::Bar { value, .. }) = &n.node.kind
             {
-                // Thanh tua vẫn chạy ở đoạn không lời, không cần đánh thức luồng UI.
                 let end = now + Duration::from_millis(u64::from(left));
                 if left > 0 && ends_at.is_some_and(|t| t.max(end).duration_since(t.min(end)) < Duration::from_millis(45)) {
                     continue;
@@ -1710,7 +1639,6 @@ impl LayerSet {
                     fill_geom.StartAnimation(h!("Size.X"), &anim)?;
                 }
             }
-            // Khi tắt hiệu ứng, câu cũ chuyển sang Jump nhưng vẫn cần gỡ lớp tô chữ.
             if let Some(live) = self.layers.get_mut(&spec.key)
                 && let LayerBody::Surface { current: Some(surface), .. } = &mut live.body
                 && let Some(n) = node_refs.get(&spec.key)
@@ -1719,7 +1647,6 @@ impl LayerSet {
                     surface.sync_sweep(comp, &live.holder, n.node, spec.rect.w - n.node.pad[0] - n.node.pad[2], scale, now)?;
                 }
                 if let Motion::Cover { playing } = spec.motion {
-                    // Nếu Windows từ chối hoạt ảnh, vẫn hiện bìa đứng yên.
                     let _ = surface.drift(comp, Some(playing));
                 } else if surface.drifting.is_some() {
                     let _ = surface.drift(comp, None);
@@ -1729,7 +1656,6 @@ impl LayerSet {
         Ok(discarded_any)
     }
 
-    /// Vừa cuộn: vẽ những lớp sắp thấy, bỏ hình của những lớp đã ở xa.
     pub(crate) fn scrolled<A>(
         &mut self,
         comp: &Compositor,
@@ -1766,7 +1692,6 @@ impl LayerSet {
                 if let LayerBody::Surface { current, roll_meta, .. } = &mut live.body
                     && node_draws_in_layer(nref.node, true)
                 {
-                    // Có thể đã đổi cỡ trong lúc còn ở xa.
                     let size = |v: f32| (v * self.scale).ceil().max(1.0);
                     live.size_px = (size(spec.rect.w), size(spec.rect.h));
                     live.holder.SetSize(Vector2 { x: live.size_px.0, y: live.size_px.1 })?;
@@ -1797,12 +1722,10 @@ impl LayerSet {
         }
     }
 
-    /// Chiều cao khung nhìn của một nút cuộn.
     pub(crate) fn view_height(&self, key: Key) -> Option<f32> {
         self.tree.layers.iter().find(|s| s.key == key).map(|s| s.rect.h)
     }
 
-    /// Như [`Self::set_scroll`] nhưng trượt tới nơi.
     pub(crate) fn glide_scroll(&mut self, comp: &Compositor, key: Key, scroll_y: f32) {
         let y = -(scroll_y * self.scale).round();
         if let Some(live) = self.layers.get_mut(&key)
@@ -1830,8 +1753,6 @@ impl LayerSet {
         }
     }
 
-    /// Khoá của các lớp nằm thẳng trong nút cuộn `parent` (hoặc ngoài cùng), từ dưới lên trên. `None` là hình của
-    /// chính nút cuộn.
     #[cfg(test)]
     pub(crate) fn order(&self, parent: Option<Key>) -> Vec<Option<Key>> {
         let key = |v: Visual| {
@@ -1841,7 +1762,6 @@ impl LayerSet {
         self.parent_container(parent).Children().unwrap().into_iter().map(key).collect()
     }
 
-    /// Chiều cao mặt vẽ riêng của một lớp, pixel thật.
     #[cfg(test)]
     pub(crate) fn surface_height(&self, key: Key) -> Option<i32> {
         match &self.layers.get(&key)?.body {
@@ -1864,7 +1784,6 @@ impl LayerSet {
         self.layers.get(&key).map(|l| l.pos_track.current(now).1)
     }
 
-    /// Cỡ đích của lớp và mặt vẽ nó đang dùng.
     #[cfg(test)]
     pub(crate) fn layer_zoom(&self, key: Key) -> Option<(f32, isize)> {
         let l = self.layers.get(&key)?;
@@ -1887,7 +1806,6 @@ impl LayerSet {
         }
     }
 
-    /// Hích lớp này một cái, không vẽ lại gì. Trả `false` khi không có lớp đó.
     pub(crate) fn kick(&mut self, comp: &Compositor, key: Key, how: Kick, now: Instant) -> bool {
         let scale = self.scale;
         let Some(live) = self.layers.get_mut(&key) else { return false };
@@ -1912,7 +1830,6 @@ impl LayerSet {
         true
     }
 
-    /// Dọn các lớp/mặt vẽ đã mờ xong; trả `true` nếu có mặt vẽ bị bỏ.
     pub(crate) fn cleanup(&mut self, painter: &WarpPainter, now: Instant) -> bool {
         let mut discarded = false;
 
@@ -1952,7 +1869,6 @@ impl LayerSet {
                 }
                 *fading = keep;
 
-                // Khi mọi chữ số đã trượt xong, vẽ lại toàn chuỗi vào đúng `current` tại chỗ (không cấp phát thêm surface).
                 if fading.is_empty()
                     && let Some((txt, st, col, align, rect)) = roll_finish_text.take()
                     && let Some(cur) = current.as_ref()
@@ -2016,7 +1932,6 @@ impl LayerSet {
         let _ = self.root.Close();
     }
 
-    /// Khung chứa lớp `key` và chỗ của lớp trong khung đó. Thứ đặt vào đây trượt và bị cắt cùng với lớp.
     pub(crate) fn place_of(&self, key: Key) -> Option<(ContainerVisual, RectF)> {
         let spec = self.tree.layers.iter().find(|s| s.key == key)?;
         Some((self.parent_container(spec.parent), spec.rect))
@@ -2125,7 +2040,6 @@ impl LayerSet {
             };
             let body = Self::create_stretch_visual(comp, host, spec.rect, *color, nref.node.radius, scale)?;
             if spec.motion == Motion::Jump {
-                // Không trượt đi đâu nên khung chỉ cần vừa hình: `dwm` chỉ phải ghép lại đúng vùng nhỏ này.
                 body.shape_visual.SetSize(Vector2 { x: body.r.target + 1.0, y: body.b.target + 1.0 })?;
             }
             LayerBody::Stretch(body)
@@ -2326,7 +2240,6 @@ impl LayerSet {
                 vs.SetStrokeThickness(thick)?;
                 vs.SetStrokeStartCap(CompositionStrokeCap::Round)?;
                 vs.SetStrokeEndCap(CompositionStrokeCap::Round)?;
-                // Ellipse mặc định bắt đầu ở góc 3 giờ; xoay -90 độ để bắt đầu từ đỉnh theo chiều kim đồng hồ.
                 vs.SetCenterPoint(Vector2 { x: cx, y: cy })?;
                 vs.SetRotationAngleInDegrees(-90.0)?;
                 sv.Shapes()?.Append(&vs)?;
@@ -2501,7 +2414,6 @@ impl LayerSet {
             x: phys_w as f32,
             y: phys_h as f32,
         })?;
-        // Dịch ngược đúng 1 px vùng đệm trong suốt để phần nội dung nằm đúng điểm ảnh nguyên.
         visual.SetOffset(Vector3 {
             x: -(LAYER_PAD_PX as f32),
             y: -(LAYER_PAD_PX as f32),
@@ -2554,7 +2466,6 @@ impl LayerSet {
                 sv.b.snap(b1);
 
                 if vertical_wave {
-                    // Cột sóng nhạc: chuyển chiều cao mượt bằng hoạt ảnh Composition 100 ms, không vẽ lại mặt vẽ.
                     if b1 > prev_b {
                         sv.shape_visual.SetSize(Vector2 { x: r1 + 1.0, y: b1 + 1.0 })?;
                     }
@@ -2571,8 +2482,6 @@ impl LayerSet {
                 return Ok(());
             }
 
-            // Khớp `motion.js`: mép đi trước dùng Slide (0,34 / 0,74), mép đi sau dùng Follow (0,50 / 0,84).
-            // Nếu hai mép trái-phải đi ngược chiều (nở ra hoặc co lại quanh tâm), dùng lò xo Mở/Đóng đều hai bên.
             let dx = to.x - from.x;
             let dr = (to.x + to.w) - (from.x + from.w);
             let dy = to.y - from.y;
@@ -2656,7 +2565,6 @@ impl LayerSet {
         live.holder.SetSize(Vector2 { x: pw, y: ph })?;
         let host = live.own.clone().unwrap_or_else(|| live.holder.clone());
 
-        // 1. Stretch màu/bo góc đổi -> cập nhật trực tiếp ShapeVisual.
         if let LayerBody::Stretch(sv) = &mut live.body {
             if let Some(Fill::Color(c)) = &nref.node.fill {
                 if *c != sv.color {
@@ -2666,7 +2574,6 @@ impl LayerSet {
                         && let Ok(ss) = first.cast::<windows::UI::Composition::CompositionSpriteShape>()
                         && let Ok(brush) = ss.FillBrush()
                     {
-                        // Không đặt khung đầu, nên bấm liên tiếp thì màu đi tiếp từ chỗ đang dở.
                         let fade = comp.CreateColorKeyFrameAnimation()?;
                         fade.SetDuration(ticks_ms(if reduced_motion { 1 } else { 150 }))?;
                         fade.InsertKeyFrame(1.0, to_ui_color(*c))?;
@@ -2685,14 +2592,12 @@ impl LayerSet {
             return Ok(false);
         }
 
-        // 2. Motion::Value -> giữ đà bằng lò xo Đuổi trực tiếp trên TrimEnd / Size.X.
         if let LayerBody::Value(vv) = &mut live.body {
             if let Kind::Shape(sh) = &nref.node.kind
                 && Self::try_update_value_visual(comp, vv, sh, (pw, ph), scale, reduced_motion, now)?
             {
                 return Ok(false);
             }
-            // Hình hoặc màu thay đổi cấu trúc -> dựng lại ValueVisual.
             if let Kind::Shape(sh) = &nref.node.kind
                 && let Some(next) = Self::create_value_visual(comp, &host, sh, (pw, ph), scale)?
             {
@@ -2702,7 +2607,6 @@ impl LayerSet {
             }
         }
 
-        // 2b. Mặt vẽ từ ngoài (`Kind::Surface`) -> dựng lại ExternalVisual khi cỡ/id/hiệu ứng đổi.
         if let LayerBody::External(ev) = &mut live.body {
             if let Kind::Surface(surf) = &nref.node.kind {
                 let next = crate::surface::ExternalVisual::create(
@@ -2720,7 +2624,6 @@ impl LayerSet {
             return Ok(false);
         }
 
-        // 3. Lớp mặt vẽ Direct2D (`Surface`): KHÔNG đụng vào `live.holder` Offset/pos_track.
         let LayerBody::Surface {
             current,
             fading,
@@ -2731,7 +2634,6 @@ impl LayerSet {
             return Ok(false);
         };
 
-        // Lớp không còn vẽ điểm ảnh nào (chỉ chứa con có khoá) thì bỏ mặt vẽ cũ.
         if !node_draws_in_layer(nref.node, true) {
             let mut dropped = false;
             *roll_finish_text = None;
@@ -2746,7 +2648,6 @@ impl LayerSet {
             return Ok(dropped);
         }
 
-        // 3a. Motion::Roll: chỉ trượt chữ số nào đổi.
         if motion == Motion::Roll
             && !reduced_motion
             && let Kind::Text(new_s, new_style) = &nref.node.kind
@@ -2755,7 +2656,6 @@ impl LayerSet {
             if let Some((old_s, old_style, old_color)) = prev
                 && old_s != *new_s
             {
-                // Huỷ lớp mờ dở trước đó để không dồn mặt vẽ.
                 let mut dropped = false;
                 *roll_finish_text = None;
                 for f in fading.drain(..) {
@@ -2802,7 +2702,6 @@ impl LayerSet {
                         }
                     };
 
-                    // Vẽ lại phần ký tự không đổi trực tiếp vào `current` (tái dùng surface, không cấp phát mới).
                     let want_w =
                         (nref.laid.rect.w * scale).ceil().max(1.0) as i32 + LAYER_PAD_PX * 2;
                     let want_h =
@@ -2835,7 +2734,6 @@ impl LayerSet {
                         nref.laid.rect,
                     ));
 
-                    // Mỗi chữ số đổi có một ô cắt riêng trượt lên (không làm nhoè).
                     let roll_box = comp.CreateContainerVisual()?;
                     roll_box.SetSize(Vector2 { x: pw, y: ph })?;
                     let clip = comp.CreateInsetClip()?;
@@ -2937,7 +2835,6 @@ impl LayerSet {
                     return Ok(dropped);
                 }
 
-                // Khác số ký tự -> trượt cả dòng.
                 let next = Self::paint_node_surface(comp, painter, ink, nref, scale)?;
                 let base_y = -(LAYER_PAD_PX as f32);
                 let shift = ph * 0.75;
@@ -2968,8 +2865,6 @@ impl LayerSet {
             }
         }
 
-        // 3b. Còn lại: vẽ lại ngay tại chỗ. Số liệu tới vài giây một lần, mà mờ chéo thì chữ không đổi cũng tối đi
-        // rồi sáng lại, còn trượt trang thì cả thẻ giật theo. Trang chỉ trượt khi đổi khoá.
         let mut dropped = false;
         *roll_finish_text = None;
         for f in fading.drain(..) {
@@ -3115,7 +3010,6 @@ mod tests {
     #[test]
     fn a_jump_shows_the_new_value_from_its_first_frame() {
         let ui = crate::win::Ui::new().unwrap();
-        // One keyframe would mean it starts from the old value.
         assert_eq!(Vector3::zero().anim(ui.compositor()).unwrap().KeyFrameCount().unwrap(), 2);
     }
 

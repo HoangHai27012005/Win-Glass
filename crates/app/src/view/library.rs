@@ -1,5 +1,3 @@
-//! Ba thẻ của Đợt 3 và cụm trên thanh của chúng: Git, GitHub, hình nền.
-
 use pilune_core::{t, tf};
 use std::path::Path;
 
@@ -20,7 +18,6 @@ const HEAT_WEEKS: usize = 26;
 const HEAT_GAP: f32 = 3.0;
 const HEAT_CELL: f32 = (350.0 - HEAT_GAP * (HEAT_WEEKS as f32 - 1.0)) / HEAT_WEEKS as f32;
 const THUMB_W: f32 = 170.0;
-/// Tên và tác giả bên dưới ảnh.
 const TITLE_H: f32 = 37.25;
 
 fn short_ago(from: Unix, now: Unix) -> String {
@@ -63,7 +60,6 @@ fn action_button(cx: &Cx, label: &str, primary: bool, action: Option<Action>) ->
     }
 }
 
-/// Pha `accent` với nền trắng 9% theo `color-mix(in srgb, ...)` của mockup.
 fn mix_heat(accent: Color, ratio: f32) -> Color {
     let p = ratio.clamp(0.0, 1.0);
     if p <= 0.0 {
@@ -75,7 +71,6 @@ fn mix_heat(accent: Color, ratio: f32) -> Color {
     Color { r: ch(accent.r), g: ch(accent.g), b: ch(accent.b), a }
 }
 
-/// Số được vẽ đậm hết cỡ. Một ngày đột biến không được làm mờ mọi ngày còn lại, nên chặn ở bốn lần mức thường.
 fn heat_top(vals: &[u32]) -> f32 {
     let mut busy: Vec<u32> = vals.iter().copied().filter(|v| *v > 0).collect();
     busy.sort_unstable();
@@ -98,9 +93,6 @@ fn heatmap_values(days: &[u32], weekday: u8) -> [u32; HEAT_WEEKS * 7] {
     })
 }
 
-// ---- Thẻ Git ----
-
-/// Phần trong của thẻ Git, dùng chung cho thẻ và trang Dự án.
 pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
     if cx.app.trees.root.is_some() {
         return super::coding::worktrees(cx);
@@ -175,12 +167,9 @@ pub(super) fn project(cx: &Cx) -> Vec<Node<Action>> {
     out
 }
 
-// ---- Thẻ GitHub ----
-
 pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
     let days = cx.app.coding.days(&cx.app.clock);
     let Some(g) = cx.app.coding.github.as_ref().filter(|g| g.state != GitHubState::LoggedOut) else {
-        // Chưa đăng nhập thì vẫn có số commit trên máy này.
         let (why, name, action) = match &cx.app.coding.github {
             Some(_) => (t!("Đăng nhập để xem PR và CI.", "Sign in to see PRs and CI."), t!("Đăng nhập GitHub", "Sign in to GitHub"), Action::GitHubLogin),
             None => (t!("Cài GitHub CLI rồi đăng nhập để xem PR và CI.", "Install GitHub CLI and sign in to see PRs and CI."), t!("Tải GitHub CLI", "Get GitHub CLI"), Action::Url("https://cli.github.com".into())),
@@ -258,7 +247,6 @@ pub(super) fn github(cx: &Cx) -> Vec<Node<Action>> {
     out
 }
 
-/// Ô đậm nhạt của 26 tuần gần nhất, số cuối là hôm nay.
 pub(super) fn heat(cx: &Cx, days: &[u32]) -> Node<Action> {
     heat_grid(cx, days, false)
 }
@@ -270,7 +258,6 @@ fn github_heat(cx: &Cx, days: &[u32]) -> Node<Action> {
     let mut last = 0;
     for week in 0..HEAT_WEEKS {
         let (_, month, day) = date_of(start + week as i64 * 7);
-        // Cột thứ Hai đầu tiên của tháng. Bỏ nhãn sát mép hoặc quá gần nhãn trước.
         if week != 0 && (day > 7 || week - last < 3 || week + 2 >= HEAT_WEEKS) { continue; }
         let short = fmt::month(month);
         let label = text(tf!("T{month}", "{short}"), 12., 500).color(MUTED);
@@ -366,8 +353,6 @@ fn pull_row(pr: &Pull, show_ci: bool, now: Unix) -> Node<Action> {
         .hover(HOVER)
         .button(&pr.title, Action::Url(pr.url.clone()))
 }
-
-// ---- Thẻ hình nền ----
 
 pub(super) fn walls(cx: &Cx, tab: WallTab) -> Vec<Node<Action>> {
     let tabs = [
@@ -476,7 +461,6 @@ pub(super) fn wall_cell(cx: &Cx, w: &Wall, current: bool, busy: bool, width: f32
     let preview = if current || busy {
         let mut layers = Vec::with_capacity(4);
         if current {
-            // Vòng chọn nở ra ngoài ảnh 2 px đen + 2 px màu nhấn, khớp box-shadow của mockup.
             layers.push(blank(Len::Px(width + 8.0), height + 8.0).bg(cx.theme().accent).radius(16.0));
             layers.push(blank(Len::Px(width + 4.0), height + 4.0).bg(BLACK).radius(14.0));
         }
@@ -523,9 +507,6 @@ pub(super) fn wall_source(cx: &Cx, tab: WallTab) -> String {
     }
 }
 
-// ---- Ba cụm trên thanh ----
-
-/// Nội dung cụm, chưa có nền. Chỉ gọi khi [`super::bar`] thấy có dữ liệu.
 pub(super) fn project_cluster(cx: &Cx) -> Node<Action> {
     let notch = cx.notch();
     let sub_color = if notch { WHITE.alpha(0.82) } else { MUTED };
@@ -550,7 +531,6 @@ pub(super) fn github_cluster(cx: &Cx) -> Node<Action> {
         kids.push(text(tf!("{} hôm nay", "{} today", days[days.len() - 1]), 14.5, 600));
         let week = &days[days.len().saturating_sub(7)..];
         let (top, light) = (heat_top(week), cx.theme().accent_light);
-        // Ngày có đóng góp phải đậm hơn hẳn ngày trống, dù chỉ một commit.
         let squares = week.iter().map(|&v| {
             let op = if v == 0 { 0.25 } else { 0.45 + (v as f32 / top).min(1.0) * 0.55 };
             blank(Len::Px(6.0), 6.0).bg(light.alpha(op)).radius(1.5)

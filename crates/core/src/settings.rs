@@ -1,8 +1,3 @@
-//! Cửa sổ Cài đặt: đang mở trang nào, và đổi từng khoá trong file cấu hình.
-//!
-//! Mọi thay đổi đi qua [`Edit::Put`]: ghi vào file rồi cấu hình mới quay lại bằng [`crate::msg::Event::Config`],
-//! nên sửa bằng tay hay bằng cửa sổ này đều cho cùng kết quả.
-
 use crate::app::{App, Open};
 use crate::color::Color;
 use crate::config::{Edit, Value};
@@ -71,7 +66,6 @@ impl Tab {
         Tab::About,
     ];
 
-    /// Một dòng nói trang này chỉnh gì, hiện dưới tên trang và ở các lối dẫn tới trang.
     pub fn about(self) -> &'static str {
         match self {
             Tab::Hello => crate::t!("Bấm vào phần bạn muốn chỉnh", "Click the part you want to change"),
@@ -123,65 +117,45 @@ pub struct Settings {
     pub display: usize,
     pub monitor: MonitorId,
     pub tab: Tab,
-    /// Lần chạy đầu: trang Tổng quan có thêm nút Xong.
     pub hello: bool,
-    /// Lần chuyển gần nhất là quay lại, nên trang mới vào từ bên trái.
     pub back: bool,
-    /// Nhóm đang lọc và chữ đang tìm trong kho tiện ích.
     pub group: Option<Group>,
     pub query: String,
-    /// Cụm đang chọn trong mô hình của thanh.
     pub picked: Option<WidgetId>,
-    /// Plugin đang xem chi tiết.
     pub plugin: Option<WidgetId>,
     pub show_key: bool,
     pub plugin_form: PluginForm,
-    /// Chỉ lưu số thứ tự clipboard, không giữ khoá người dùng chưa đồng ý.
     pub key_watch: Option<u32>,
     pub key_offer: Option<u32>,
-    /// Ô đang gõ, chữ trong ô, và số lần mở ô để ô biết lúc nào phải lấy chữ mới.
     pub editing: Option<Slot>,
     pub text: String,
     pub turn: u32,
     pub mail: mail::Wizard,
-    /// Thời điểm viên thuốc xem thử chuyển động co lại về cỡ nghỉ.
     pub motion_pulse_until: Option<Ms>,
     pub wheel_preview: Option<u8>,
     pub bar_size: Option<(bool, u8)>,
     pub bar_style: Option<(bool, u8)>,
-    /// Chữ đang gõ trong ô "Tìm cài đặt" ở đầu cột trái.
     pub find: String,
-    /// Dòng cài đặt vừa nhảy tới từ kết quả tìm, đang sáng lên một nhịp.
     pub highlight: Option<String>,
     pub highlight_until: Option<Ms>,
-    /// Kết quả xuất hoặc nhập file cấu hình `.pilune` (`true` khi lỗi).
     pub io_note: Option<(String, bool)>,
     pub diagnostics_note: Option<&'static str>,
-    /// Trang Thanh và trang Pill: đang xem phần sắp xếp (`false` là "Kiểu dáng").
     pub arrange: bool,
     pub delete_page: bool,
-    /// Ô vừa được thêm hoặc chọn từ pill thật, để pill giả lập cuộn tới đúng ô đó.
     pub pill_reveal: Option<(WidgetId, u32)>,
-    /// Kho chủ đề (chỉ nạp vào RAM khi mở, đóng là thả ngay).
     pub catalog_open: bool,
     pub catalog: Option<Vec<CatalogEntry>>,
     pub catalog_hits: Vec<usize>,
     pub catalog_query: String,
     pub catalog_scroll: usize,
-    /// Danh sách chọn Chất liệu nền đang mở.
     pub material_menu: bool,
-    /// Danh sách chọn việc khi bấm chỗ trống đang mở (`Some(false)` bấm đôi, `Some(true)` bấm giữa).
     pub blank_menu: Option<bool>,
-    /// Thông báo kết quả chép / dán mã chia sẻ chủ đề (`true` là lỗi).
     pub share_note: Option<(String, bool)>,
-    /// Chủ đề riêng đang chờ bấm lần hai trong 4 giây để xoá.
     pub delete_theme_confirm: Option<(String, Ms)>,
-    /// Kho ảnh ở trang Hình nền, và màn hình sẽ nhận ảnh (`None` là tất cả).
     pub wall: WallTab,
     pub wall_on: Option<MonitorId>,
 }
 
-/// Chỉ giữ bản nháp trong trang hiện tại. Khoá chưa kiểm tra không vào cấu hình.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct PluginForm {
     pub draft: std::collections::BTreeMap<String, String>,
@@ -198,7 +172,6 @@ pub struct PluginCheck {
     pub secrets: std::collections::BTreeMap<String, String>,
 }
 
-// Bản nháp có cả ô công khai lẫn khoá. Không in giá trị khi ghi chẩn đoán.
 impl std::fmt::Debug for PluginForm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PluginForm").field("checking", &self.checking).finish_non_exhaustive()
@@ -212,7 +185,6 @@ impl std::fmt::Debug for PluginCheck {
 }
 
 impl Settings {
-    /// Ảnh mà trang Hình nền đang cần.
     pub fn wall_ask(&self) -> WallAsk {
         WallAsk { tab: self.wall, big: true }
     }
@@ -227,7 +199,6 @@ impl Settings {
     }
 }
 
-/// Ô màu đang chọn bằng kính lúp lấy màu trên màn hình.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeColorSlot {
     Accent,
@@ -235,7 +206,6 @@ pub enum ThemeColorSlot {
     Deep,
 }
 
-/// Bản chụp chủ đề trước khi đổi để "Hoàn tác" trong 10 giây.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeSnapshot {
     pub theme: String,
@@ -251,16 +221,13 @@ pub struct ThemeSnapshot {
     pub accent: String,
 }
 
-/// Trạng thái nút Hoàn tác chủ đề (tự biến mất sau 10 giây).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeUndo {
     pub prev: ThemeSnapshot,
     pub until: Ms,
 }
 
-/// Hạn nút Hoàn tác chủ đề: 10 giây.
 pub const THEME_UNDO_MS: Ms = 10_000;
-/// Hạn bấm lần hai để xoá chủ đề riêng: 4 giây.
 const THEME_DELETE_MS: Ms = 4_000;
 
 pub fn key_matches(hint: &str, text: &str) -> bool {
@@ -271,48 +238,32 @@ pub fn key_matches(hint: &str, text: &str) -> bool {
 
 pub mod mail;
 
-/// Một ô gõ được.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
     FocusSite,
     FocusApp,
     PageName,
     Engine(Option<usize>),
-    /// Mục và khoá trong file cấu hình.
     Text(String, String),
-    /// Thêm một dòng vào danh sách.
     Append(String, String),
-    /// Thêm server cần theo dõi: tên rồi tới địa chỉ, cách nhau bằng dấu cách.
     Site,
-    /// Thêm lịch: tên rồi tới địa chỉ ICS. Địa chỉ là bí mật.
     Calendar,
-    /// Tìm thành phố cho nơi xem thời tiết.
     City,
-    /// Chọn thành phố cho Giờ thế giới.
     Zone,
-    /// Khoá bí mật của plugin.
     Secret(WidgetId, String),
-    /// Lưu chủ đề hiện tại thành chủ đề riêng mới.
     ThemeSaveName,
-    /// Đổi tên một chủ đề riêng theo `id`.
     ThemeRename(String),
-    /// Gõ hoặc dán tay mã chia sẻ `pilune-1:…`.
     ThemePasteCode,
 }
 
-/// Cụm đang được kéo đi, ngay trên thanh hoặc trong Cài đặt. Thứ tự trong `config` đổi theo từng bước kéo, thả ra mới ghi.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sorting {
     pub id: WidgetId,
-    /// Màn hình có thanh đang bị kéo. `None` là kéo trong Cài đặt.
     pub bar: Option<MonitorId>,
-    /// Đã ra khỏi hàng: thả tay là bỏ cụm.
     pub away: bool,
-    /// Thứ tự lúc chưa kéo.
     before: (Vec<String>, Vec<String>),
 }
 
-/// Một phần của cụm mà người dùng chọn hiện hay không trên thanh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Machine(crate::msg::Tab),
@@ -330,7 +281,6 @@ impl Part {
     }
 }
 
-/// Bên nào của pill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -345,48 +295,32 @@ pub enum Do {
     Advanced,
     ConfirmReset,
     Display(usize),
-    /// Mở cửa sổ ở trang này, hoặc chuyển trang khi đã mở.
     Open(Tab),
     Close,
     Group(Option<Group>),
     Plugin(Option<WidgetId>),
     Put(String, String, Value),
-    /// Bỏ một dòng khỏi danh sách.
     Remove(String, String, String),
     RemoveSite(String),
     RemoveCalendar(String),
     Mail(mail::Do),
-    /// Đặt lên thanh, hoặc bỏ xuống khi `None`.
     Place(WidgetId, Option<Side>),
-    /// Hiện hoặc ẩn một phần của cụm trên thanh. Phần cuối cùng còn lại thì không ẩn được.
     Part(WidgetId, Part),
-    /// Một bước kéo cụm có mã `id`. Mốc có thể là một cụm khác, hoặc [`LEFT_END`], [`RIGHT_END`].
     Sort { id: u64, step: Sorted, bar: bool },
-    /// Thêm một ô vào cuối bảng chính của pill, hoặc bỏ ô đó.
     Tile(WidgetId, bool),
     PillPage(usize),
     AddPage(bool),
     DeletePage(bool),
-    /// Một bước kéo ô có mã `id` trong bảng chính, ở pill thật hay trong Cài đặt.
     TileSort { id: u64, step: Sorted },
-    /// Mở trang Pill và chọn sẵn ô này.
     Tiles(Option<WidgetId>),
-    /// Chuyển giữa phần "Kiểu dáng" (`false`) và phần sắp xếp (`true`) trong trang Thanh hoặc Pill.
     Arrange(bool),
-    /// Mở kho tiện ích của thanh.
     Widgets,
-    /// Chữ trong ô tìm tiện ích.
     Query(String),
-    /// Chọn một cụm trong mô hình của thanh, hoặc một ô ở trang Pill.
     Pick(Option<WidgetId>),
     Edit(Option<Slot>),
-    /// Chữ trong ô vừa đổi.
     Typing(String),
-    /// Enter trong ô đang gõ.
     Typed(String),
-    /// Ghi chữ đang có trong ô.
     Save,
-    /// `Esc`: thôi gõ, thôi xem chi tiết, rồi mới đóng cửa sổ.
     Escape,
     Minimize,
     Tool(Tool, bool),
@@ -399,73 +333,43 @@ pub enum Do {
     KeyPage,
     UseKey,
     SkipKey,
-    /// Xoá khoá đã lưu của plugin.
     Forget(WidgetId, String),
-    /// Chạy lại viên thuốc xem thử chuyển động trong trang Giao diện.
     PreviewMotion,
     PreviewWheel(i32),
     StatusIcon(&'static str),
     BarSize(bool, u8),
     BarStyle(bool, u8),
     FinishSize,
-    /// Chữ đang gõ trong ô "Tìm cài đặt" ở cột trái.
     Find(String),
-    /// Bấm một dòng trong kết quả tìm: nhảy tới đúng trang và làm sáng dòng đó một nhịp.
     Jump { tab: Tab, row: String },
     CopyDiagnostics,
-    /// Xuất cấu hình sang file `.pilune`.
     ExportConfig,
-    /// Nhập cấu hình từ file `.pilune`.
     ImportConfig,
-    /// Xoá toàn bộ bộ nhớ đệm bìa album động.
     ClearArtworkCache,
-    /// Chọn một chủ đề có sẵn, trong kho (`store:<id>`) hoặc riêng (`custom:<id>`).
     PickTheme(String),
-    /// Hoàn tác về chủ đề trước đó trong vòng 10 giây.
     UndoTheme,
-    /// Mở/đóng danh sách chọn Chất liệu nền.
     ToggleMaterialMenu,
-    /// Mở/đóng danh sách chọn việc khi bấm chỗ trống (`false` bấm đôi, `true` bấm giữa).
     ToggleBlankMenu(bool),
-    /// Đổi việc khi bấm chỗ trống (`false` bấm đôi, `true` bấm giữa) và đóng danh sách.
     SetBlank(bool, crate::config::BlankAction),
-    /// Đổi chất liệu nền (độc lập với chủ đề).
     SetMaterial(Material),
-    /// Chỉnh ba thanh kéo Kính mờ (`0..=100`).
     SetGlass { blur: Option<u8>, opacity: Option<u8>, tint: Option<u8> },
-    /// Đặt ba thanh kéo Kính mờ về mặc định.
     ResetGlass,
-    /// Đổi mức bo góc khung.
     SetCorners(Corners),
-    /// Bật/tắt viền mảnh 1 px quanh khung nổi.
     SetThinBorder(bool),
-    /// Mở công cụ lấy màu trên màn hình cho màu nhấn / nền trên / nền dưới.
     PickThemeColor(ThemeColorSlot),
-    /// Nhận màu vừa chấm trên màn hình (`None` khi nhấn Esc).
     ApplyPickedColor(ThemeColorSlot, Option<Color>),
-    /// Xoá chỉnh thêm màu nền trên/dưới để trở về màu gốc của chủ đề.
     ResetThemeColors,
-    /// Mở hoặc đóng Kho chủ đề (đóng là thả RAM ngay).
     CatalogOpen(bool),
     WallTab(WallTab),
     WallOn(Option<MonitorId>),
-    /// Một việc `Action::Wall*` cho màn hình đang chọn.
     Wall(Box<Action>),
-    /// Tìm theo tên hoặc tác giả trong Kho chủ đề.
     CatalogQuery(String),
-    /// Cuộn danh sách ảo Kho chủ đề theo số nấc chuột (dương là lên).
     CatalogScroll(i32),
-    /// Cuộn tới hàng chỉ định trong Kho chủ đề.
     CatalogScrollTo(usize),
-    /// Nhân bản một chủ đề riêng.
     DuplicateTheme(String),
-    /// Xoá một chủ đề riêng (bấm hai lần).
     DeleteTheme(String),
-    /// Chép mã chia sẻ `pilune-1:…` vào clipboard.
     CopyThemeCode,
-    /// Đọc mã chia sẻ từ clipboard rồi áp dụng.
     PasteThemeCode,
-    /// Áp dụng chuỗi mã chia sẻ (từ clipboard hoặc ô nhập).
     ApplyShareCode(String),
 }
 
@@ -476,13 +380,11 @@ pub enum Account {
     Logout,
 }
 
-/// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     Reset(bool),
     Mail(u64, mail::Job),
     CancelMail(u64),
-    /// Cất vào Credential Manager. Trống là xoá.
     Secret(String, String, String),
     CheckPlugin(Box<PluginCheck>),
     Account(WidgetId, Account),
@@ -495,18 +397,13 @@ pub enum Ask {
     ExportConfig,
     ImportConfig,
     ClearArtworkCache,
-    /// Ghi `%APPDATA%\Pilune\themes.toml` ở luồng nền.
     SaveThemes(String),
-    /// Mở công cụ lấy màu màn hình sẵn có cho ô màu của chủ đề.
     PickColor(ThemeColorSlot),
-    /// Đọc văn bản trên clipboard để dán mã chia sẻ chủ đề.
     PasteThemeCode,
 }
 
-/// Mốc ở cuối bên trái (sát pill) và cuối bên phải, cho lúc bên đó không còn cụm nào.
 pub const LEFT_END: u64 = 0;
 pub const RIGHT_END: u64 = 1;
-/// Tên của cụm trạng thái trong `[bar]`. Không nằm trong `left` hay `right` thì nằm góc phải mặc định.
 pub const STATUS_ID: WidgetId = "status";
 
 pub const STATUS_ICONS: crate::lang::Table<(&'static str, &'static str)> = crate::lang::table!(label, [
@@ -514,18 +411,14 @@ pub const STATUS_ICONS: crate::lang::Table<(&'static str, &'static str)> = crate
     ("battery_percent", label("Phần trăm pin", "Battery percent")), ("date", label("Ngày", "Date")), ("time", label("Giờ", "Time")), ("tray", label("Mũi tên khay", "Tray arrow")),
 ]);
 
-/// Mã số của một cụm, dùng khi kéo đổi chỗ.
 pub fn code(id: &str) -> u64 {
     id.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)) | 2
 }
 
-/// Tên mục chứa khoá bí mật của các lịch, dùng làm tên plugin khi cất.
 pub const CALENDARS: &str = "calendar";
-/// Tên chủ trong Credential Manager cho mật khẩu ứng dụng của các hòm thư.
 pub const MAIL: &str = "mail";
 
 impl App {
-    /// Cụm này đang nằm bên nào của pill.
     pub fn side_of(&self, id: &str) -> Option<Side> {
         let c = &self.config.bar;
         if c.left.iter().any(|x| x == id) {
@@ -564,7 +457,6 @@ impl App {
         }
         match what {
             Do::Open(tab) => {
-                // Bấm sang trang khác ngay trong cửa sổ thì nó đang ở trước rồi.
                 self.settings_up = self.settings.is_none() || self.open.is_some();
                 self.set_open(None, fx);
                 let old = self.settings.take();
@@ -594,7 +486,6 @@ impl App {
                 }
             }
             Do::Plugin(id) => {
-                // Mở từ kho tiện ích hay từ menu trên thanh thì phải sang trang Plugin trước.
                 if id.is_some() && (self.open.is_some() || self.settings.as_ref().is_none_or(|s| s.tab != Tab::Plugins)) {
                     self.settings_do(mon, Do::Open(Tab::Plugins), fx);
                 }
@@ -610,7 +501,6 @@ impl App {
                 }
             }
             Do::Put(section, key, value) => {
-                // Cập nhật trực tiếp cấu hình màu/giao diện để người dùng và test thấy ngay không chờ đĩa.
                 if section == "color"
                     && key == "accent"
                     && let Value::Text(ref t) = value
@@ -673,7 +563,6 @@ impl App {
                 c.left.retain(|x| x != id);
                 c.right.retain(|x| x != id);
                 match side {
-                    // Cụm mới nằm ngoài cùng, ngay sau hình nền ở góc: không chen vào chỗ các cụm đang quen mắt.
                     Some(Side::Left) => {
                         let at = usize::from(c.left.first().is_some_and(|x| x == "wallpaper") && id != "wallpaper");
                         c.left.insert(at, id.into());
@@ -779,7 +668,6 @@ impl App {
                 if form.checking.is_some() {
                     return;
                 }
-                // Có thể đóng rồi mở lại cùng plugin trước khi đồng hồ cập nhật.
                 use std::sync::atomic::{AtomicU64, Ordering};
                 static NEXT_CHECK: AtomicU64 = AtomicU64::new(1);
                 let turn = NEXT_CHECK.fetch_add(1, Ordering::Relaxed);
@@ -1125,7 +1013,6 @@ impl App {
                         s.catalog_query.clear();
                         s.turn = s.turn.wrapping_add(1);
                     } else {
-                        // Đóng kho là thả Vec để trả RAM ngay.
                         s.catalog = None;
                         s.catalog_hits.clear();
                         s.catalog_query.clear();
@@ -1331,7 +1218,6 @@ impl App {
         }
     }
 
-    /// Chữ đang có của một ô. Khoá bí mật không bao giờ được đọc lại để hiện.
     fn text_of(&self, slot: &Slot) -> String {
         match slot {
             Slot::PageName => self.page_name().to_owned(),
@@ -1411,7 +1297,6 @@ impl App {
                 }
                 c.left.retain(|x| x != id);
                 c.right.retain(|x| x != id);
-                // Thả cụm trạng thái ở góc phải (`RIGHT_END`) thì gỡ khỏi danh sách để về góc phải mặc định.
                 if id == STATUS_ID && slot == RIGHT_END {
                     return;
                 }
@@ -1424,7 +1309,6 @@ impl App {
                 }
             }
             Sorted::Away => {
-                // Cụm trạng thái không kéo ra khỏi thanh được: trả tạm về chỗ cũ để thả ngoài thì về chỗ cũ.
                 if id == STATUS_ID {
                     (c.left, c.right) = sorting.before.clone();
                     sorting.away = false;
@@ -1456,7 +1340,6 @@ impl App {
         }
     }
 
-    /// Danh sách đang có của một khoá mà cửa sổ Cài đặt cho thêm bớt từng dòng.
     fn list(&self, section: &str, key: &str) -> Vec<String> {
         let c = &self.config;
         match (section, key) {
@@ -1475,7 +1358,6 @@ impl App {
     }
 
     fn typed(&mut self, slot: Slot, text: &str, fx: &mut Vec<Effect>) {
-        // "Tên địa chỉ": địa chỉ là từ cuối cùng.
         let pair = || text.rsplit_once(char::is_whitespace).map(|(a, b)| (a.trim().to_string(), b.to_string()));
         match slot {
             Slot::PageName => self.rename_page(text, fx),
@@ -1530,7 +1412,6 @@ impl App {
             }
             Slot::Calendar => {
                 let mut list = self.config.calendar.sources.clone();
-                // Không đặt tên thì tự chọn tên chưa dùng, để không ghi đè lịch đã thêm.
                 let free = || {
                     let named = (2..).map(|i| crate::tf!("Lịch {i}", "Calendar {i}"));
                     std::iter::once(crate::t!("Lịch", "Calendar").to_string()).chain(named).find(|n| !list.contains(n)).unwrap_or_default()
@@ -1543,7 +1424,6 @@ impl App {
                 if !list.contains(&name) {
                     list.push(name.clone());
                 }
-                // Cất địa chỉ trước, để lúc cấu hình mới tới thì đã đọc được.
                 fx.push(Effect::Settings(Ask::Secret(CALENDARS.into(), name, url)));
                 put(fx, "calendar", "sources", Value::List(list));
             }
@@ -1558,7 +1438,6 @@ impl App {
             }
             Slot::Zone => {
                 let mut list = self.config.world_clock.places.clone();
-                // Không khớp nơi nào thì giữ ô để gõ lại, không thêm một dòng không ra giờ.
                 match zones::search(text, &list).first().filter(|_| !text.is_empty()) {
                     Some(city) => {
                         list.push(city.name.into());
@@ -1632,7 +1511,6 @@ impl App {
         }
     }
 
-    /// Tên để hiện của một cụm, có sẵn hay của plugin.
     pub fn cluster_name<'a>(&'a self, id: &'a str) -> &'a str {
         if id == STATUS_ID {
             return crate::t!("Trạng thái", "Status");
@@ -1641,7 +1519,6 @@ impl App {
         find_tile(id).map(|i| i.name).or_else(plugin).unwrap_or(id)
     }
 
-    /// Các phần chọn được của cụm `id`, và phần nào đang hiện trên thanh. Luôn có ít nhất một phần hiện.
     pub fn bar_parts(&self, id: &str) -> Vec<(Part, bool)> {
         use crate::data::QuotaState;
         use crate::msg::Tab;
@@ -1662,14 +1539,12 @@ impl App {
         all.iter().enumerate().map(|(i, p)| (*p, if any { on(p) } else { i < usual })).collect()
     }
 
-    /// Mọi cụm trên thanh theo thứ tự đang hiện.
     pub fn bar_order(&self) -> (Vec<WidgetId>, Vec<WidgetId>) {
         let ids = |v: &[String]| v.iter().map(|x| intern(x)).collect();
         (ids(&self.config.bar.left), ids(&self.config.bar.right))
     }
 }
 
-/// Tiện ích khớp với chữ đang tìm: theo tên trước, rồi theo lời giới thiệu và nhóm.
 pub fn search(query: &str) -> Vec<&'static Info> {
     let mut hits: Vec<(f32, &Info)> = widget::ALL
         .iter()
@@ -1689,7 +1564,6 @@ pub fn search(query: &str) -> Vec<&'static Info> {
     hits.into_iter().map(|h| h.1).collect()
 }
 
-/// Một món tên `name` có lời giới thiệu `about` khớp tới đâu với chữ đang tìm.
 pub fn fits(query: &str, name: &str, about: &str) -> Option<f32> {
     use crate::search::{bare, matches, ways};
     let (name, about) = (bare(name), bare(about));
@@ -1802,12 +1676,10 @@ mod tests {
         step(&mut app, "github", Sorted::Near(code("machine"), true));
         assert_eq!(app.config.bar.left, ["wallpaper", "project", "machine", "github", "quota"]);
         assert_eq!(app.config.bar.right, ["apps"]);
-        // Esc trả về đúng như cũ, không ghi gì.
         assert_eq!(step(&mut app, "github", Sorted::Cancel), []);
         assert_eq!((&app.config.bar.left, &app.config.bar.right), (&left, &right));
         assert_eq!(app.sorting, None);
 
-        // Kéo qua bên kia, tới mốc cuối mỗi bên.
         step(&mut app, "project", Sorted::Start);
         step(&mut app, "project", Sorted::Near(RIGHT_END, false));
         assert_eq!(app.config.bar.right, ["apps", "github", "project"]);
@@ -1815,7 +1687,6 @@ mod tests {
         assert_eq!(app.config.bar.left, ["wallpaper", "machine", "quota", "project"]);
         assert_eq!(step(&mut app, "project", Sorted::Drop).len(), 2, "ghi cả hai bên");
 
-        // Nhấc lên rồi đặt lại chỗ cũ thì không ghi, mã lạ thì bỏ qua.
         step(&mut app, "project", Sorted::Start);
         assert_eq!(step(&mut app, "project", Sorted::Drop), []);
         step(&mut app, "missing", Sorted::Start);
@@ -1830,7 +1701,6 @@ mod tests {
         step(&mut app, Sorted::Away);
         assert!(app.sorting.as_ref().unwrap().away);
         assert_eq!(app.pill, crate::app::Pill::Said("Thả tay để bỏ GitHub".into()));
-        // Đưa về lại thì vẫn còn.
         step(&mut app, Sorted::Near(code("apps"), true));
         assert_eq!(app.config.bar.right, ["apps", "github"]);
         step(&mut app, Sorted::Away);
@@ -1854,7 +1724,6 @@ mod tests {
         assert_eq!(app.bar_parts("machine"), [(cpu, false), (gpu, false), (ram, true)]);
         assert_eq!(run(&mut app, Do::Part(id, ram)), [], "phần cuối cùng thì giữ lại");
 
-        // Máy không có GPU rời mà cấu hình chỉ chọn GPU: vẫn có gì đó để hiện.
         app.config.machine.show = vec!["gpu".into()];
         app.sample.gpu = None;
         assert_eq!(app.bar_parts("machine"), [(cpu, true), (ram, false)]);
@@ -2002,13 +1871,11 @@ mod tests {
         run(&mut app, Do::Open(Tab::Clock));
         let fx = run(&mut app, Do::Edit(Some(Slot::Zone)));
         assert_eq!(fx, [Effect::Widget(crate::widget::Ask::Time(crate::widget::time::Ask::Zones))]);
-        // Gõ tên nước cũng ra, và ghi tên thật của thành phố.
         let fx = run(&mut app, Do::Typed("đức".into()));
         let list = |items: &[&str]| Value::List(items.iter().map(|s| s.to_string()).collect());
         assert_eq!(fx, [Effect::EditConfig(Edit::Put("world_clock".into(), "places".into(), list(&["Tokyo", "Berlin"])))]);
         assert_eq!(app.settings.as_ref().unwrap().editing, None);
 
-        // Gõ thứ không có, hay chưa gõ gì, thì ô vẫn mở và không thêm gì.
         for text in ["qqqq", ""] {
             run(&mut app, Do::Edit(Some(Slot::Zone)));
             assert_eq!(run(&mut app, Do::Typed(text.into())), []);
@@ -2082,7 +1949,6 @@ mod tests {
     #[test]
     fn status_cluster_drags_between_corner_left_right_and_never_leaves_bar() {
         let mut app = app();
-        // Đang mở Control Center -> kéo cụm trạng thái phải đóng Control Center trước.
         app.open = Some(Open {
             monitor: 0,
             place: Place::Card(crate::msg::Card::Control(crate::msg::ControlPage::Main)),
@@ -2100,7 +1966,6 @@ mod tests {
         assert!(app.config.bar.left.contains(&STATUS_ID.to_string()));
         assert_eq!(step(&mut app, Sorted::Drop).len(), 2);
 
-        // Kéo ra khỏi thanh rồi thả -> phải về đúng chỗ cũ, không mất khỏi thanh.
         let before_trai = app.config.bar.left.clone();
         step(&mut app, Sorted::Start);
         step(&mut app, Sorted::Near(code("apps"), true));
@@ -2109,7 +1974,6 @@ mod tests {
         assert!(step(&mut app, Sorted::Drop).is_empty());
         assert_eq!(app.config.bar.left, before_trai);
 
-        // Thả ở góc phải (`RIGHT_END`) -> gỡ khỏi cả hai danh sách để về góc phải mặc định.
         step(&mut app, Sorted::Start);
         step(&mut app, Sorted::Near(RIGHT_END, false));
         assert_eq!(app.side_of(STATUS_ID), None);
@@ -2139,12 +2003,10 @@ mod tests {
         run(&mut app, Do::Find("kính".into()));
         assert_eq!(app.settings.as_ref().unwrap().find, "kính");
 
-        // Esc lần đầu xoá ô tìm trước khi đóng cửa sổ Cài đặt.
         run(&mut app, Do::Escape);
         assert_eq!(app.settings.as_ref().unwrap().find, "");
         assert!(app.settings.is_some());
 
-        // Bấm kết quả tìm -> nhảy tới đúng trang, xoá chữ tìm, bật sáng một nhịp rồi tự tắt.
         run(&mut app, Do::Find("am luong".into()));
         let fx = app.on(500, Msg::Do(0, Action::Settings(Do::Jump {
             tab: Tab::Start,
@@ -2177,7 +2039,6 @@ mod tests {
         assert!(!app.settings.as_ref().unwrap().arrange);
         assert!(app.settings.as_ref().unwrap().back);
 
-        // Nhảy từ ô tìm tới một dòng của trang Pill -> mở phần "Kiểu dáng" và làm sáng dòng đó.
         run(&mut app, Do::Open(Tab::Bar));
         run(&mut app, Do::Jump { tab: Tab::Pill, row: "Lời bài hát".into() });
         let s = app.settings.as_ref().unwrap();
@@ -2185,7 +2046,6 @@ mod tests {
         assert!(!s.arrange);
         assert_eq!(s.highlight.as_deref(), Some("Lời bài hát"));
 
-        // Do::Tiles mở "Sắp xếp ô", chọn ô và đánh dấu cuộn tới nó.
         run(&mut app, Do::Tiles(Some("todos")));
         let s = app.settings.as_ref().unwrap();
         assert_eq!(s.tab, Tab::Pill);
@@ -2203,7 +2063,6 @@ mod tests {
         ];
         run(&mut app, Do::Open(Tab::Look));
 
-        // 1. Chọn từng bộ có sẵn đều áp ngay cho mọi màn hình, rồi hoàn tác trong 10 giây.
         let orig_t0 = app.themes[0].clone();
         let fx = app.on(1_000, Msg::Do(0, Action::Settings(Do::PickTheme("deep-tide".into()))));
         assert_eq!(app.config.appearance.theme, "deep-tide");
@@ -2216,12 +2075,10 @@ mod tests {
         assert_eq!(app.themes[0], orig_t0);
         assert!(app.theme_undo.is_none());
 
-        // Quá 10 giây nút hoàn tác tự tắt.
         app.on(10_000, Msg::Do(0, Action::Settings(Do::PickTheme("vampire".into()))));
         app.on(20_000, Msg::Event(crate::msg::Event::Wake));
         assert!(app.theme_undo.is_none());
 
-        // 2. Lưu thành chủ đề riêng, đổi tên, nhân bản, xoá hai lần.
         app.on(21_000, Msg::Do(0, Action::Settings(Do::Edit(Some(Slot::ThemeSaveName)))));
         let fx = app.on(21_100, Msg::Do(0, Action::Settings(Do::Typed("Đêm riêng".into()))));
         assert_eq!(app.custom_themes.len(), 1);
@@ -2236,14 +2093,12 @@ mod tests {
         app.on(21_400, Msg::Do(0, Action::Settings(Do::DuplicateTheme(cid.clone()))));
         assert_eq!(app.custom_themes.len(), 2);
 
-        // Xoá lần 1 chỉ hiện xác nhận, lần 2 mới xoá thật và trả về Theo hình nền.
         app.on(21_500, Msg::Do(0, Action::Settings(Do::DeleteTheme(cid.clone()))));
         assert_eq!(app.custom_themes.len(), 2);
         app.on(22_000, Msg::Do(0, Action::Settings(Do::DeleteTheme(cid))));
         assert_eq!(app.custom_themes.len(), 1);
         assert_eq!(app.config.appearance.theme, WALLPAPER_ID);
 
-        // 3. Mở Kho chủ đề mới nạp RAM, lọc theo tên/tác giả, đóng kho trả RAM ngay.
         assert!(app.settings.as_ref().unwrap().catalog.is_none());
         app.on(23_000, Msg::Do(0, Action::Settings(Do::CatalogOpen(true))));
         let loaded = app.settings.as_ref().unwrap().catalog.as_ref().unwrap().len();
@@ -2257,7 +2112,6 @@ mod tests {
         app.on(23_300, Msg::Do(0, Action::Settings(Do::CatalogOpen(false))));
         assert!(app.settings.as_ref().unwrap().catalog.is_none());
 
-        // 4. Chia sẻ: chép mã, dán mã sai không đổi gì, dán mã đúng khôi phục đủ.
         app.on(24_000, Msg::Do(0, Action::Settings(Do::SetMaterial(Material::FrostedGlass))));
         app.on(24_100, Msg::Do(0, Action::Settings(Do::SetGlass { blur: Some(75), opacity: Some(55), tint: Some(80) })));
         let fx = app.on(24_200, Msg::Do(0, Action::Settings(Do::CopyThemeCode)));
@@ -2282,7 +2136,6 @@ mod tests {
         app.on(0, Msg::Do(0, Action::Settings(Do::Open(Tab::Look))));
         assert_eq!(app.settings.as_ref().unwrap().blank_menu, None);
 
-        // Mở danh sách bấm đôi, chuyển sang bấm giữa thì tự đóng bấm đôi, Esc thì đóng hẳn.
         app.on(10, Msg::Do(0, Action::Settings(Do::ToggleBlankMenu(false))));
         assert_eq!(app.settings.as_ref().unwrap().blank_menu, Some(false));
         app.on(20, Msg::Do(0, Action::Settings(Do::ToggleBlankMenu(true))));
@@ -2291,7 +2144,6 @@ mod tests {
         assert_eq!(app.settings.as_ref().unwrap().blank_menu, None);
         assert!(app.settings.is_some());
 
-        // Chọn một việc thì cập nhật ngay cấu hình, ghi file và đóng danh sách.
         app.on(40, Msg::Do(0, Action::Settings(Do::ToggleBlankMenu(false))));
         let fx = app.on(50, Msg::Do(0, Action::Settings(Do::SetBlank(false, BlankAction::Desktop))));
         assert_eq!(app.settings.as_ref().unwrap().blank_menu, None);

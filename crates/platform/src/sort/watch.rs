@@ -1,5 +1,3 @@
-//! Theo dõi nhiều thư mục trên một luồng duy nhất bằng `ReadDirectoryChangesW` bất đồng bộ, không hỏi vòng.
-
 use pilune_core::{t, tf};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -37,9 +35,7 @@ use super::scan::{
     strip_extended, to_extended,
 };
 
-/// Ngưỡng số file tới cùng lúc để gộp thành một lần xếp.
 const BATCH_THRESHOLD: usize = 20;
-/// Giới hạn `WaitForMultipleObjects` trừ 1 event dừng.
 pub(super) const MAX_WATCHED_FOLDERS: usize = 63;
 
 #[derive(Clone, Copy, Debug)]
@@ -76,7 +72,6 @@ pub(crate) struct WatchHandle {
 impl Drop for WatchHandle {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
-        // SAFETY: `stop_event` là handle event hợp lệ còn sống đến khi `thread.join()` kết thúc.
         unsafe {
             let _ = SetEvent(HANDLE(self.stop_event.as_raw_handle()));
         }
@@ -87,7 +82,6 @@ impl Drop for WatchHandle {
 }
 
 fn create_event() -> io::Result<OwnedHandle> {
-    // SAFETY: Tạo event manual-reset không tên, giao quyền sở hữu duy nhất cho `OwnedHandle`.
     unsafe {
         Ok(OwnedHandle::from_raw_handle(
             CreateEventW(None, true, false, None)?.0,
@@ -106,7 +100,6 @@ fn parse_notify(mut words: &[u32]) -> Vec<NotifyRec> {
         let byte_len = *len_bytes as usize;
         if byte_len >= 2 && byte_len.is_multiple_of(2) && size_of_val(tail) >= byte_len {
             let u16_len = byte_len / 2;
-            // SAFETY: `tail` căn theo DWORD (đủ cho `u16`) và đã kiểm tra `byte_len <= size_of_val(tail)`.
             let slice = unsafe { std::slice::from_raw_parts(tail.as_ptr().cast::<u16>(), u16_len) };
             out.push(NotifyRec {
                 action: FILE_ACTION(*action),
@@ -147,7 +140,6 @@ impl Arrival {
     }
 }
 
-/// Bộ đệm I/O cố định trên heap để địa chỉ `buf` và `overlapped` không bao giờ dịch chuyển khi `ReadDirectoryChangesW` đang chờ.
 struct IoSlot {
     dir_handle: File,
     event: OwnedHandle,
@@ -183,7 +175,6 @@ impl IoSlot {
         }
         let h_dir = HANDLE(self.dir_handle.as_raw_handle());
         let h_ev = HANDLE(self.event.as_raw_handle());
-        // SAFETY: `self` nằm cố định trong `Box`; `buf` căn theo DWORD và `overlapped` sống tới khi `cancel()` hoặc `finish()`.
         unsafe {
             let _ = ResetEvent(h_ev);
             self.overlapped = OVERLAPPED { hEvent: h_ev, ..Default::default() };
@@ -212,7 +203,6 @@ impl IoSlot {
         self.pending = false;
         let mut count = 0u32;
         let h_dir = HANDLE(self.dir_handle.as_raw_handle());
-        // SAFETY: Event I/O vừa báo hiệu xong, đọc số byte hợp lệ đã ghi vào `self.buf`.
         unsafe { GetOverlappedResult(h_dir, &self.overlapped, &mut count, true) }
             .map_err(io::Error::from)?;
         if count == 0 {
@@ -225,7 +215,6 @@ impl IoSlot {
         if self.pending {
             let h_dir = HANDLE(self.dir_handle.as_raw_handle());
             let mut count = 0u32;
-            // SAFETY: Huỷ I/O đang chờ và đợi hoàn tất trước khi giải phóng `Box<IoSlot>`.
             unsafe {
                 let _ = CancelIoEx(h_dir, Some(&self.overlapped));
                 let _ = GetOverlappedResult(h_dir, &self.overlapped, &mut count, true);
@@ -245,9 +234,7 @@ struct WatchedFolder {
     folder: Folder,
     real_root: PathBuf,
     io: Box<IoSlot>,
-    /// Tên (chữ thường) các file có sẵn khi bật theo dõi hoặc do người dùng tự đặt lại -> luôn để yên.
     known: HashSet<String>,
-    /// Các file Pilune đã từng xếp ra khỏi thư mục này (tên chữ thường -> danh sách FileId và dấu size/mtime).
     sorted_out_ids: HashMap<String, HashSet<FileId>>,
     sorted_out_stamps: HashMap<String, HashSet<(u64, i64)>>,
     pending_rename_old: Option<String>,
@@ -289,7 +276,6 @@ impl WatchedFolder {
             }
             for m in run.moves {
                 if run.undo_of.is_some() {
-                    // File vừa được hoàn tác về lại thư mục -> đưa thẳng vào `known` để không xếp lại.
                     if let Some(leaf) = m.to.rsplit_once(['\\', '/']).map(|(_, n)| n) {
                         self.known.insert(leaf.to_lowercase());
                     }
@@ -361,7 +347,6 @@ impl WatchedFolder {
             let old_key = old_name.to_lowercase();
             self.waiting.remove(&old_key);
             if self.known.remove(&old_key) && !is_unfinished_ext(&old_key) {
-                // Người dùng tự đổi tên một file có sẵn -> giữ nó yên.
                 self.known.insert(new_key);
                 return;
             }
@@ -388,7 +373,6 @@ impl WatchedFolder {
         if st.is_dir() {
             return;
         }
-        // Nếu người dùng tự đặt lại file Pilune từng xếp ra ngoài -> ghi vào `known`, không xếp lại nữa.
         if self.was_put_back(&key, st.file_id, st.size, st.modified) {
             self.waiting.remove(&key);
             self.known.insert(key);
@@ -455,7 +439,6 @@ impl WatchedFolder {
         if self.waiting.is_empty() || stop.load(Ordering::Acquire) {
             return;
         }
-        // Dọn các file không còn tồn tại hoặc bị đổi kích thước ngay trước khi xếp.
         let mut removed = Vec::new();
         for (key, arr) in &mut self.waiting {
             let path = self.real_root.join(&arr.name);
@@ -480,7 +463,6 @@ impl WatchedFolder {
             return;
         }
 
-        // Gộp lô: từ 20 file mới trở lên thì chờ các file còn lại ổn định, tối đa `batch_max` (30 giây).
         let fresh: Vec<&Arrival> = self.waiting.values().filter(|a| a.failures == 0).collect();
         if fresh.len() >= BATCH_THRESHOLD {
             let any_settling = fresh.iter().any(|a| now < a.due(pace));
@@ -490,24 +472,20 @@ impl WatchedFolder {
             }
         }
 
-        // Quét toàn thư mục một lần để nhận diện đầy đủ nhóm đi chung và file tải dở nằm cạnh.
         let Ok(all_entries) = scan_entries(&self.real_root, &self.folder, ignore, None) else {
             return;
         };
         let together = group_together(&all_entries);
 
-        // Kiểm tra nhóm: chỉ xếp khi mọi file đang chờ trong cùng nhóm đều đã quá hạn đứng yên và không ai mở để ghi.
         let mut ready_names: HashSet<String> = HashSet::new();
         let mut busy_keys: Vec<String> = Vec::new();
 
-        // Map leader_lower -> các thành viên có mặt trong `all_entries`.
         let mut group_members: HashMap<String, Vec<String>> = HashMap::new();
         for e in &all_entries {
             let lead = together.get(&e.name).unwrap_or(&e.name).to_lowercase();
             group_members.entry(lead).or_default().push(e.name.to_lowercase());
         }
 
-        // Lọc các nhóm có ít nhất một file trong `waiting`.
         let mut checked_groups = HashSet::new();
         let wait_keys: Vec<String> = self.waiting.keys().cloned().collect();
         for key in wait_keys {
@@ -571,7 +549,6 @@ impl WatchedFolder {
                 Err(std::sync::TryLockError::Poisoned(_)) => return,
             }
         };
-        // Cập nhật thêm danh sách file người dùng vừa hoàn tác trong lúc chờ.
         self.seed_sorted_out(store);
         let filtered_entries: Vec<_> = selected_entries
             .into_iter()
@@ -591,7 +568,6 @@ impl WatchedFolder {
         }
 
         let p = build_plan_for_entries(&self.real_root, &self.folder, &filtered_entries, home_dir);
-        // File không khớp luật nào thì thôi chờ nữa (đưa vào `known`).
         for u in &p.unmatched {
             let k = u.to_lowercase();
             self.waiting.remove(&k);
@@ -647,8 +623,6 @@ fn schedule_retry(waiting: &mut HashMap<String, Arrival>, key: &str, now: Instan
 }
 
 impl WatchHandle {
-    /// Khởi chạy MỘT luồng theo dõi duy nhất cho mọi thư mục bật `watch = true`.
-    /// Không có thư mục nào cần theo dõi thì trả về `None` và không tạo luồng nào.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         folders: Vec<Folder>,
@@ -763,7 +737,6 @@ fn run_loop(
         if stop_flag.load(Ordering::Acquire) {
             break;
         }
-        // Đặt lại `ReadDirectoryChangesW` cho mọi thư mục chưa có yêu cầu I/O chờ.
         let mut i = 0;
         while i < folders.len() {
             if let Err(e) = folders[i].io.arm() {
@@ -802,7 +775,6 @@ fn run_loop(
                 .min(u32::MAX as u128) as u32,
         };
 
-        // SAFETY: Mọi handle trong `handles` còn mở và sống suốt lời gọi `WaitForMultipleObjects`.
         let wait = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
         if wait == WAIT_OBJECT_0 || stop_flag.load(Ordering::Acquire) {
             break;
@@ -832,7 +804,6 @@ fn run_loop(
         }
     }
 
-    // Huỷ sạch toàn bộ I/O đang chờ trước khi thả `folders` và các `Box<IoSlot>`.
     for wf in &mut folders {
         wf.io.cancel();
     }

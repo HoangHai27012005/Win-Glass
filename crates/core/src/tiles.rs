@@ -1,12 +1,9 @@
-//! Các ô trong bảng chính của pill: có ô nào, xếp theo thứ tự nào.
-
 use crate::app::{App, Open};
 use crate::config::{Edit, Value, MAX_PAGES, PillPage, PillConfig};
 use crate::msg::{Effect, Menu, Place, Sorted};
 use crate::settings::code;
 use crate::widget::{self, WidgetId};
 
-/// Mã ô luôn có bit 1, nên các mốc thả trên thanh chọn trang không thể trùng ô.
 pub fn page_slot(page: usize) -> u64 {
     4 * (page as u64 + 1)
 }
@@ -24,12 +21,9 @@ impl PillConfig {
     }
 }
 
-/// Ô đang được kéo đổi chỗ.
 pub struct TileSorting {
     pub id: WidgetId,
-    /// Đã ra khỏi bảng: thả tay là bỏ ô.
     pub away: bool,
-    /// Kéo từ kho mục chưa có trong pill.
     from_spare: bool,
     before: PillConfig,
     page: usize,
@@ -59,7 +53,6 @@ impl App {
         pill.pages.iter().position(|p| p.id.is_empty() && p.tiles.iter().any(|x| x == id)).map(|i| i + 1)
     }
 
-    /// Chỉ đọc nguồn cho trang hiện tại. Không giữ chuỗi lạ trong kho tên plugin.
     pub fn tiles(&self) -> Vec<WidgetId> {
         let ids = match self.extra_page() {
             Some(p) if !p.id.is_empty() => return vec![],
@@ -129,7 +122,6 @@ impl App {
         self.save_pages(Some(page - 1), fx);
     }
 
-    /// Mọi thứ thêm được vào bảng chính mà chưa có trong đó. Hình nền và hàng app chỉ hợp với thanh.
     pub fn spare_tiles(&self) -> Vec<WidgetId> {
         let own = widget::PILL_ONLY.iter().chain(widget::ALL.iter()).map(|i| i.id);
         own.chain(self.widgets.plugins.iter().map(|p| p.id))
@@ -146,7 +138,6 @@ impl App {
         pill.remove_tile(id);
         if on {
             pill.list(page).push(id.into());
-            // Người dùng từng tắt thẻ Hôm nay bằng khoá riêng của nó.
             if id == "calendar" && !pill.today {
                 pill.today = true;
                 fx.push(Effect::EditConfig(Edit::Put("pill".into(), "today".into(), Value::Bool(true))));
@@ -451,7 +442,6 @@ mod tests {
         assert_eq!(config::parse("[pill]\nopen_by = \"click\"\n").unwrap().pill.tiles, usual);
         assert!(usual.iter().all(|id| widget::find_tile(id).is_some()), "{usual:?}");
 
-        // Người đã tắt thẻ Hôm nay bằng khoá cũ thì vẫn tắt.
         let mut app = App::new(config::parse("[pill]\ntoday = false\n").unwrap(), Saved::default());
         assert!(!app.tiles().contains(&"calendar"));
         assert!(app.spare_tiles().contains(&"calendar"));
@@ -536,7 +526,6 @@ mod tests {
         let edits = |fx: Vec<Effect>| fx.into_iter().filter(|e| matches!(e, Effect::EditConfig(_))).collect::<Vec<_>>();
         assert!(app.spare_tiles().contains(&"network"));
 
-        // Kéo từ kho vào giữa pill rồi thả: nằm đúng chỗ và ghi file.
         assert_eq!(edits(step(&mut app, "network", Sorted::Start)), []);
         assert!(app.tile_sorting.as_ref().expect("phải nhận mục đang ở kho").away);
         assert_eq!(app.tiles(), ["agent", "todos", "shelf", "calendar"]);
@@ -549,7 +538,6 @@ mod tests {
         );
         assert!(app.tile_sorting.is_none());
 
-        // Kéo từ kho vào pill rồi ra ngoài và thả: không đổi gì, không ghi file.
         step(&mut app, "disks", Sorted::Start);
         step(&mut app, "disks", Sorted::Near(code("shelf"), true));
         assert_eq!(app.tiles(), ["agent", "network", "todos", "shelf", "disks", "calendar"]);
@@ -558,12 +546,10 @@ mod tests {
         assert_eq!(edits(step(&mut app, "disks", Sorted::Drop)), []);
         assert!(app.spare_tiles().contains(&"disks"));
 
-        // Kéo từ kho rồi thả ngay ngoài pill: không đổi gì.
         step(&mut app, "disks", Sorted::Start);
         assert_eq!(edits(step(&mut app, "disks", Sorted::Drop)), []);
         assert_eq!(app.tiles(), ["agent", "network", "todos", "shelf", "calendar"]);
 
-        // Kéo từ kho vào pill rồi bấm Esc: trả lại như trước, không ghi file.
         step(&mut app, "disks", Sorted::Start);
         step(&mut app, "disks", Sorted::Near(code("agent"), false));
         assert_eq!(app.tiles()[0], "disks");
@@ -580,7 +566,6 @@ mod tests {
         assert!(!app.tiles().contains(&"calendar"));
         assert!(app.spare_tiles().contains(&"calendar"));
 
-        // Kéo vào rồi Esc -> vẫn tắt today, không đổi gì.
         step(&mut app, "calendar", Sorted::Start);
         step(&mut app, "calendar", Sorted::Near(code("agent"), false));
         assert!(app.tiles().contains(&"calendar"), "đang kéo trong pill phải thấy ô Lịch");
@@ -588,7 +573,6 @@ mod tests {
         assert!(!app.config.pill.today);
         assert!(!app.tiles().contains(&"calendar"));
 
-        // Kéo vào rồi kéo ra ngoài thả -> không đổi gì, không ghi gì.
         step(&mut app, "calendar", Sorted::Start);
         step(&mut app, "calendar", Sorted::Near(code("agent"), false));
         step(&mut app, "calendar", Sorted::Away);
@@ -596,7 +580,6 @@ mod tests {
         assert_eq!(edits(step(&mut app, "calendar", Sorted::Drop)), []);
         assert!(!app.config.pill.today);
 
-        // Kéo vào giữa rồi thả -> bật lại today và ghi đúng vị trí mới.
         step(&mut app, "calendar", Sorted::Start);
         step(&mut app, "calendar", Sorted::Near(code("agent"), true));
         let fx = edits(step(&mut app, "calendar", Sorted::Drop));
@@ -654,12 +637,10 @@ mod tests {
                 _ => None,
             })
         };
-        // Mở Cài đặt -> Pill ("Sắp xếp ô"): bật nguồn tiện ích trong pill và đặt hẹn giờ giây kế cho nhạc.
         let fx = app.on(100, Msg::Do(0, Action::Settings(Do::Tiles(None))));
         assert_eq!(wanted(&fx), Some(true));
         assert_eq!(wakes(&fx), Some(Some(800)), "phải đánh thức đúng mốc giây kế của bài hát");
 
-        // Chuyển sang "Kiểu dáng": dừng đọc nguồn chỉ dùng cho pill giả lập.
         let fx = app.on(200, Msg::Do(0, Action::Settings(Do::Arrange(false))));
         assert_eq!(wanted(&fx), Some(false));
     }

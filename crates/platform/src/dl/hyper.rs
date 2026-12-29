@@ -1,6 +1,3 @@
-//! Cầu nối JSON-RPC tới hyperdownload cục bộ (`127.0.0.1`, đọc cổng và khoá từ `%LOCALAPPDATA%\HyperDownload\rpc.json`).
-//! Không bao giờ nối ra ngoài `127.0.0.1` và không bao giờ ghi khoá ra nhật ký hay chuỗi lỗi.
-
 use pilune_core::t;
 use std::ffi::OsString;
 use std::fmt;
@@ -48,7 +45,6 @@ pub struct HyperDownload {
     pub is_torrent: bool,
 }
 
-/// Khoá bí mật không bao giờ in ra qua `Debug`.
 #[derive(Clone, PartialEq, Eq)]
 struct Secret(String);
 
@@ -74,7 +70,6 @@ pub struct Client {
 }
 
 impl Client {
-    /// Chỉ đọc file cấu hình RPC do hyperdownload tạo lúc chạy; không gọi từ test trên file thật của máy.
     pub fn discover() -> Option<Self> {
         let path = default_rpc_path()?;
         Self::from_rpc_file(&path).ok()
@@ -170,7 +165,6 @@ impl Client {
         }))
         .map_err(io::Error::other)?;
 
-        // Chỉ nối tới 127.0.0.1, bỏ qua proxy hệ thống và không gửi Origin.
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
         let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
@@ -383,7 +377,6 @@ fn encode_base64(input: &[u8]) -> String {
 }
 
 pub fn default_rpc_path() -> Option<PathBuf> {
-    // SAFETY: `SHGetKnownFolderPath` cấp chuỗi UTF-16 qua CoTaskMem, sao chép xong giải phóng ngay.
     unsafe {
         let ptr = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None).ok()?;
         let base = OsString::from_wide(ptr.as_wide());
@@ -547,7 +540,6 @@ mod tests {
             .cloned()
             .unwrap_or_default();
 
-        // Kiểm tra quy tắc Host và không có Origin sai như hyperdownload thật.
         let host_ok = raw_head
             .lines()
             .any(|l| l.eq_ignore_ascii_case(&format!("Host: 127.0.0.1:{port}")));

@@ -1,5 +1,3 @@
-//! Thử điểm bấm chuột (nới vùng < 28 px, cắt theo vùng cuộn) và điều hướng bàn phím.
-
 use std::collections::HashMap;
 
 use pilune_core::color::Color;
@@ -7,14 +5,12 @@ use pilune_core::color::Color;
 use crate::layout::{Laid, RectF};
 use crate::node::{Drag, Drop, Gesture, Key, Kind, Live, Node, Sort, TextStyle};
 
-/// Vùng bấm tối thiểu theo tiêu chuẩn hình ảnh mục 4.6.
 pub const MIN_HIT_PX: f32 = 28.0;
 
 pub(crate) fn grip_height(h: f32, max: f32) -> f32 {
     (h * h / (h + max).max(1.)).max(22.).min(h)
 }
 
-/// Quãng cuộn được của khung. Khung tự lo con lăn là danh sách ảo: chỉ cắt mép, không tự cuộn hay vẽ thanh cuộn.
 pub(crate) fn scroll_limit<A>(n: &Node<A>, l: &Laid) -> f32 {
     if n.wheel.is_some() {
         return 0.;
@@ -129,7 +125,6 @@ pub fn rect_intersect(a: RectF, b: RectF) -> Option<RectF> {
     }
 }
 
-/// Nới vùng bấm về tối thiểu 28×28 px quanh tâm của nút.
 pub fn expanded_rect(r: RectF) -> RectF {
     let w = r.w.max(MIN_HIT_PX);
     let h = r.h.max(MIN_HIT_PX);
@@ -276,7 +271,6 @@ fn collect<A: Clone>(
         clip
     };
 
-    // Nếu vùng cuộn hoàn toàn ngoài vùng cắt cha thì con bên trong cũng không nhìn thấy.
     if n.scroll && child_clip.is_none() {
         return;
     }
@@ -309,9 +303,7 @@ fn visible_in_clip(rect: RectF, clip: Option<RectF>) -> bool {
     }
 }
 
-/// Trả nút sâu nhất có cử chỉ tại `(x, y)`. Vùng nhỏ hơn 28 px được nới ra 28; con ngoài vùng cuộn bị bỏ qua.
 pub fn at<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> {
-    // Duyệt ngược thứ tự vẽ: nút vẽ sau (nằm trên trong Stack) và sâu hơn được ưu tiên.
     let mut best_exact: Option<&'a Target<A>> = None;
     let mut best_expanded: Option<(&'a Target<A>, f32)> = None;
 
@@ -355,7 +347,6 @@ pub fn at<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> 
     best_exact.or_else(|| best_expanded.map(|(t, _)| t))
 }
 
-/// Nút sâu nhất chứa `(x, y)` mà `want` nhận, kể cả khi trên nó còn nút con khác.
 pub fn holding<A>(tree: &HitTree<A>, x: f32, y: f32, want: impl Fn(&Target<A>) -> bool) -> Option<&Target<A>> {
     let seen = |t: &&Target<A>| rect_contains(t.rect, x, y) && t.clip.is_none_or(|c| rect_contains(c, x, y));
     tree.targets.iter().filter(|t| want(t)).filter(seen).max_by_key(|t| t.depth)
@@ -374,7 +365,6 @@ pub(crate) fn grip_at<A>(tree: &HitTree<A>, scrolls: &HashMap<Key, f32>, x: f32,
     Some((key, if inside { offset } else { h / 2. }))
 }
 
-/// Tìm nút sâu nhất nhận cuộn chuột (`wheel` hoặc `scroll`) tại `(x, y)`.
 pub fn at_wheel<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> {
     let mut best: Option<&'a Target<A>> = None;
     for t in tree.targets.iter().rev() {
@@ -399,7 +389,6 @@ pub fn at_wheel<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Targe
     best
 }
 
-/// Tìm nút sâu nhất nhận thả (`accept`) tại `(x, y)`.
 pub fn at_accept<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Target<A>> {
     let mut best: Option<&'a Target<A>> = None;
     for t in tree.targets.iter().rev() {
@@ -424,7 +413,6 @@ pub fn at_accept<'a, A>(tree: &'a HitTree<A>, x: f32, y: f32) -> Option<&'a Targ
     best
 }
 
-/// Danh sách chỉ số các nút nhận tiêu điểm bàn phím theo thứ tự duyệt cây.
 pub fn focusables<A>(tree: &HitTree<A>) -> Vec<usize> {
     tree.targets
         .iter()
@@ -434,7 +422,6 @@ pub fn focusables<A>(tree: &HitTree<A>) -> Vec<usize> {
         .collect()
 }
 
-/// `Tab` / `Shift+Tab` đi lần lượt qua các nút.
 pub fn next_tab<A>(tree: &HitTree<A>, current: Option<usize>, reverse: bool) -> Option<usize> {
     let list = focusables(tree);
     if list.is_empty() {
@@ -458,7 +445,6 @@ pub fn next_tab<A>(tree: &HitTree<A>, current: Option<usize>, reverse: bool) -> 
     Some(list[next_pos])
 }
 
-/// Phím mũi tên đi tới nút gần nhất theo hướng `dir`.
 pub fn next_arrow<A>(tree: &HitTree<A>, current: Option<usize>, dir: Dir) -> Option<usize> {
     let list = focusables(tree);
     if list.is_empty() {
@@ -499,7 +485,6 @@ pub fn next_arrow<A>(tree: &HitTree<A>, current: Option<usize>, dir: Dir) -> Opt
     best.map(|(id, _)| id).or(Some(cur_id))
 }
 
-/// Nhấn `Enter` vào nút đang chọn thì trả hành động bấm của nút đó.
 pub fn activate<A: Clone>(tree: &HitTree<A>, current: usize) -> Option<A> {
     tree.targets
         .get(current)
@@ -507,7 +492,6 @@ pub fn activate<A: Clone>(tree: &HitTree<A>, current: usize) -> Option<A> {
         .cloned()
 }
 
-/// Ô trên Dock không có lớp riêng, thứ lún xuống khi nhấn là icon phóng to nằm trong nó.
 fn zoomed<A>(n: &Node<A>) -> Option<Key> {
     match &n.kind {
         Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) => {
@@ -573,7 +557,6 @@ mod tests {
         let laid = layout(&ink, &tree, 200.0, 200.0);
         let h = build(&tree, &laid, (0.0, 0.0), &HashMap::new());
 
-        // Nút ở [20..32, 20..32], tâm (26, 26), nới 28x28 thành [12..40, 12..40].
         assert_eq!(at(&h, 14.0, 26.0).map(|t| t.on[0].1), Some("small"));
         assert_eq!(at(&h, 38.0, 26.0).map(|t| t.on[0].1), Some("small"));
         assert!(at(&h, 8.0, 26.0).is_none());
@@ -593,10 +576,8 @@ mod tests {
         let h = build(&tree, &laid, (0.0, 0.0), &HashMap::new());
 
         assert_eq!(at(&h, 50.0, 20.0).map(|t| t.on[0].1), Some("one"));
-        // Mục thứ 3 nằm ở y=[80..120], ngoài vùng cuộn max_h=50.
         assert!(at(&h, 50.0, 95.0).is_none());
 
-        // Cuộn xuống 70 px thì mục thứ 3 đi vào vùng nhìn thấy [10..50].
         let mut scrolls = HashMap::new();
         scrolls.insert(k, 70.0);
         let h2 = build(&tree, &laid, (0.0, 0.0), &scrolls);
@@ -632,7 +613,6 @@ mod tests {
         let back = next_tab(&h, Some(f0), true).unwrap();
         assert_eq!(activate(&h, back), Some("d"));
 
-        // Mũi tên từ A sang phải -> B, từ A xuống dưới -> C, từ B xuống dưới -> D, từ D lên -> B.
         let right = next_arrow(&h, Some(f0), Dir::Right).unwrap();
         assert_eq!(activate(&h, right), Some("b"));
         let down = next_arrow(&h, Some(f0), Dir::Down).unwrap();
@@ -659,13 +639,11 @@ mod tests {
         let h = build(&island, &laid, (0.0, 0.0), &HashMap::new());
         let movable = |t: &Target<A>| t.sort.as_ref().is_some_and(|s| s.make.is_some());
 
-        // Phần lề trống và logo Windows trả về nhóm cụm (0, id 99).
         let at_pad = holding(&h, 3.0, 17.0, movable).unwrap().sort.as_ref().unwrap();
         assert_eq!((at_pad.group, at_pad.id), (0, 99));
         let at_logo = holding(&h, 20.0, 17.0, movable).unwrap().sort.as_ref().unwrap();
         assert_eq!((at_logo.group, at_logo.id), (0, 99));
 
-        // Icon app trả về nhóm app (1, id 11).
         let at_app = holding(&h, 50.0, 17.0, movable).unwrap().sort.as_ref().unwrap();
         assert_eq!((at_app.group, at_app.id), (1, 11));
     }

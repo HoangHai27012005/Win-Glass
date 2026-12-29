@@ -1,5 +1,3 @@
-//! Nguồn tốc độ mạng, tổng đã nhận/gửi, IP trong mạng, router, DNS và tra địa chỉ ngoài khi bấm.
-
 use pilune_core::{t, tf};
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
@@ -26,7 +24,6 @@ const PUBLIC_IP_URL: &str = "https://ipwho.is/";
 const PUBLIC_IP_LIMIT: usize = 32_768;
 const PUBLIC_IP_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Liệt kê lại các bộ nối mạng 30 giây một lần, hoặc ngay khi bộ nối đang dùng mất mạng. Giữa hai lần đó chỉ đọc bộ đếm.
 const ADAPTER_TICKS: u32 = 15;
 
 struct TrafficSource {
@@ -39,7 +36,6 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
     let emit = ctx.emit.clone();
     let mut prev: Option<(u64, Instant, u64, u64)> = None;
     let mut last: Option<NetSample> = None;
-    // Cho phép biểu đồ 60 giây trôi về 0 sau khi tải xong, rồi ngừng gửi hẳn lúc rảnh.
     let mut trail: usize = 0;
     let mut known: Option<(u64, NetSample)> = None;
     let mut age = 0;
@@ -134,7 +130,6 @@ fn ipv4_of(sa: &SOCKET_ADDRESS) -> Option<Ipv4Addr> {
     if sa.lpSockaddr.is_null() || (sa.iSockaddrLength as usize) < size_of::<SOCKADDR_IN>() {
         return None;
     }
-    // SAFETY: Đã kiểm tra khác null và đủ kích thước `SOCKADDR_IN`.
     unsafe {
         if (*sa.lpSockaddr).sa_family != AF_INET {
             return None;
@@ -150,7 +145,6 @@ fn read_adapter() -> Option<(u64, NetSample)> {
     let mut size = 16_384u32;
     let mut buf = vec![0u8; size as usize];
     for _ in 0..3 {
-        // SAFETY: Truyền bộ đệm đúng kích thước `size` cho `GetAdaptersAddresses`.
         let rc = unsafe {
             GetAdaptersAddresses(
                 AF_INET.0 as u32,
@@ -173,14 +167,12 @@ fn read_adapter() -> Option<(u64, NetSample)> {
     let mut best: Option<(u8, u64, u64, NetSample)> = None;
     let mut ptr = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     while !ptr.is_null() {
-        // SAFETY: Con trỏ nằm trong vùng đệm hợp lệ do `GetAdaptersAddresses` ghi.
         let a = unsafe { &*ptr };
         ptr = a.Next;
         if a.OperStatus != IfOperStatusUp || a.FirstGatewayAddress.is_null() {
             continue;
         }
         let mut row = MIB_IF_ROW2 { InterfaceLuid: a.Luid, ..Default::default() };
-        // SAFETY: `InterfaceLuid` hợp lệ từ adapter hiện tại.
         if unsafe { GetIfEntry2(&mut row) } != ERROR_SUCCESS {
             continue;
         }
@@ -202,7 +194,6 @@ fn read_adapter() -> Option<(u64, NetSample)> {
         let mut ip = None;
         let mut u = a.FirstUnicastAddress;
         while !u.is_null() {
-            // SAFETY: Con trỏ nút danh sách nằm trong vùng đệm `GetAdaptersAddresses`.
             let node = unsafe { &*u };
             if let Some(addr) = ipv4_of(&node.Address) {
                 ip = Some(addr.to_string());
@@ -217,7 +208,6 @@ fn read_adapter() -> Option<(u64, NetSample)> {
         let mut gateway = None;
         let mut g = a.FirstGatewayAddress;
         while !g.is_null() {
-            // SAFETY: Con trỏ nút danh sách nằm trong vùng đệm `GetAdaptersAddresses`.
             let node = unsafe { &*g };
             if let Some(addr) = ipv4_of(&node.Address) {
                 gateway = Some(addr.to_string());
@@ -229,7 +219,6 @@ fn read_adapter() -> Option<(u64, NetSample)> {
         let mut dns = Vec::new();
         let mut d = a.FirstDnsServerAddress;
         while !d.is_null() && dns.len() < 2 {
-            // SAFETY: Con trỏ nút danh sách nằm trong vùng đệm `GetAdaptersAddresses`.
             let node = unsafe { &*d };
             if let Some(addr) = ipv4_of(&node.Address) {
                 let s = addr.to_string();
@@ -240,7 +229,6 @@ fn read_adapter() -> Option<(u64, NetSample)> {
             d = node.Next;
         }
 
-        // SAFETY: Chuỗi UTF-16 kết thúc NUL nằm trong vùng đệm `GetAdaptersAddresses`.
         let adapter = unsafe {
             a.FriendlyName
                 .to_string()
@@ -268,16 +256,13 @@ fn read_adapter() -> Option<(u64, NetSample)> {
     best.map(|(_, _, luid, sample)| (luid, sample))
 }
 
-/// Tổng byte đã nhận và đã gửi của một bộ nối còn đang nối mạng.
 fn read_counters(luid: u64) -> Option<(u64, u64)> {
     let mut row = MIB_IF_ROW2 { InterfaceLuid: NET_LUID_LH { Value: luid }, ..Default::default() };
-    // SAFETY: `row` đúng kích thước và chỉ được ghi trong lời gọi.
     let ok = unsafe { GetIfEntry2(&mut row) } == ERROR_SUCCESS && row.OperStatus == IfOperStatusUp;
     ok.then_some((row.InOctets, row.OutOctets))
 }
 
 fn luid_value(luid: NET_LUID_LH) -> u64 {
-    // SAFETY: `Value` là toàn bộ 64 bit của union `NET_LUID_LH`.
     unsafe { luid.Value }
 }
 

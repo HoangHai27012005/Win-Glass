@@ -1,8 +1,3 @@
-//! Đọc bảng kết nối TCP và UDP (IPv4 + IPv6) cho mọi tiến trình và tra tên miền ngược theo yêu cầu.
-//!
-//! Tuyệt đối không tra DNS tự động khi đọc bảng (tra DNS sẽ gửi địa chỉ ra mạng);
-//! chỉ gọi `GetNameInfoW` khi người dùng bấm "Tra tên".
-
 use pilune_core::t;
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of};
@@ -195,12 +190,10 @@ fn ensure_winsock() -> bool {
     static INIT: OnceLock<bool> = OnceLock::new();
     *INIT.get_or_init(|| {
         let mut data = WSADATA::default();
-        // SAFETY: Khởi tạo WinSock 2.2 một lần duy nhất cho tiến trình.
         unsafe { WSAStartup(0x0202, &mut data) == 0 }
     })
 }
 
-/// Tra tên miền ngược bằng `GetNameInfoW` — chỉ gọi khi người dùng bấm "Tra tên".
 pub fn resolve_host(ip: &str) -> Option<String> {
     let addr: IpAddr = ip.trim().parse().ok()?;
     if addr.is_unspecified() || !ensure_winsock() {
@@ -216,7 +209,6 @@ pub fn resolve_host(ip: &str) -> Option<String> {
                 sin_zero: [0; 8],
             };
             sin.sin_addr.S_un.S_addr = u32::from_ne_bytes(v4.octets());
-            // SAFETY: `sin` là `SOCKADDR_IN` hợp lệ, độ dài khớp `size_of::<SOCKADDR_IN>()`.
             unsafe {
                 GetNameInfoW(
                     (&raw const sin).cast::<SOCKADDR>(),
@@ -236,7 +228,6 @@ pub fn resolve_host(ip: &str) -> Option<String> {
                 Anonymous: Default::default(),
             };
             sin6.sin6_addr.u.Byte = v6.octets();
-            // SAFETY: `sin6` là `SOCKADDR_IN6` hợp lệ, độ dài khớp `size_of::<SOCKADDR_IN6>()`.
             unsafe {
                 GetNameInfoW(
                     (&raw const sin6).cast::<SOCKADDR>(),
@@ -319,7 +310,6 @@ mod tests {
         assert_eq!(resolve_host("not-an-ip"), None);
         assert_eq!(resolve_host(""), None);
         assert_eq!(resolve_host("0.0.0.0"), None);
-        // Loopback 127.0.0.1 phân giải cục bộ, không gửi yêu cầu ra mạng ngoài.
         let _ = resolve_host("127.0.0.1");
     }
 }

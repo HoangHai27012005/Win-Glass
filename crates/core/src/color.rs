@@ -1,5 +1,3 @@
-//! Màu và bộ màu lấy từ hình nền.
-
 use std::sync::Arc;
 
 use crate::data::{Bitmap, Pic};
@@ -10,7 +8,6 @@ pub struct Color {
     pub r: u8,
     pub g: u8,
     pub b: u8,
-    /// 0 là trong suốt, 1 là đặc.
     pub a: f32,
 }
 
@@ -24,52 +21,33 @@ impl Color {
 }
 
 pub const WHITE: Color = Color::rgb(0xffffff);
-/// Chữ phụ.
 pub const MUTED: Color = WHITE.alpha(0.7);
 pub const BLACK: Color = Color::rgb(0x000000);
-/// Nền ô trong bảng chính, và nền ô nhỏ trong thẻ.
 pub const TILE: Color = WHITE.alpha(0.085);
 pub const TILE2: Color = WHITE.alpha(0.07);
-/// Bốn màu này chỉ dùng để báo trạng thái.
 pub const OK: Color = Color::rgb(0x3fd07c);
 pub const WARN: Color = Color::rgb(0xffa22e);
 pub const BAD: Color = Color::rgb(0xff6259);
 pub const INFO: Color = Color::rgb(0x4aa8ff);
 
-/// Các màu bề mặt dẫn xuất theo chủ đề và chất liệu.
-/// Với chủ đề mặc định `Theo hình nền`, mọi màu giữ đúng điểm ảnh trước khi thêm hệ thống chủ đề.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Surface {
-    /// Màu đáy chuyển sắc cho pill, bảng chính, thẻ, Control Center, Start và Alt+Tab.
     pub bottom: Color,
-    /// Màu đáy chuyển sắc cho cửa sổ Cài đặt và Trình quản lý tác vụ.
     pub window_bottom: Color,
-    /// Màu nền menu chuột phải, kính lúp lấy màu và thanh công cụ nổi.
     pub menu: Color,
-    /// Màu nền ô xem trước cửa sổ thu nhỏ.
     pub shot: Color,
-    /// Màu nền thân pill/bảng ở dáng Notch.
     pub notch: Color,
-    /// Màu nền dải thanh ở dáng Notch khi không dùng ảnh hình nền.
     pub notch_strip: Color,
-    /// Hiện ảnh `backdrop` làm mờ của hình nền trên bảng chính.
     pub panel_backdrop: bool,
-    /// Lớp phủ trên `backdrop` pha sắc chủ đề đậm hơn (`Theo hình nền, đậm màu`).
     pub rich_scrim: bool,
-    /// Chất liệu nền đang hiệu lực.
     pub material: Material,
-    /// Ba thông số của chất liệu Kính mờ.
     pub glass: GlassTune,
-    /// Mức bo góc khung.
     pub corners: Corners,
-    /// Viền mảnh 1 px quanh thanh, pill, bảng, thẻ và menu.
     pub thin_border: bool,
-    /// `true` khi màu nền người dùng chọn sáng quá và đã tự làm tối bớt để giữ tương phản chữ trắng.
     pub darkened: bool,
 }
 
 impl Surface {
-    /// Giá trị đúng như bản gốc khi dùng chủ đề `Theo hình nền` mặc định.
     pub const WALLPAPER_DEFAULT: Self = Self {
         bottom: BLACK,
         window_bottom: Color::rgb(0x0a0a0a),
@@ -87,23 +65,15 @@ impl Surface {
     };
 }
 
-/// Bộ màu của một màn hình, tính từ hình nền của chính màn hình đó rồi đè chủ đề đang chọn lên.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
-    /// Màu nhấn (`--ac`).
     pub accent: Color,
-    /// Màu nhấn nhạt dùng trên thanh (`--acl`): 58% màu nhấn trộn với trắng.
     pub accent_light: Color,
-    /// Màu thẻ ở mép trên (`--t1`) và màu nền tối nhất (`--t2`).
     pub top: Color,
     pub deep: Color,
-    /// Hình nền thu nhỏ rồi làm mờ, dùng cho nền bảng chính.
     pub backdrop: Option<Pic>,
-    /// Nền của dải Notch ở mép trên và mép dưới, xem [`strip`]. `None` khi hình nền là một màu hoặc chưa đọc xong.
     pub strip: Option<[Pic; 2]>,
-    /// Hình nền thu rất nhỏ, cho cụm ở góc trái. `None` khi chưa đọc xong.
     pub thumb: Option<Pic>,
-    /// Các màu bề mặt và tuỳ chỉnh của chủ đề hiện tại.
     pub surface: Surface,
 }
 
@@ -111,7 +81,6 @@ const FALLBACK_ACCENT: Color = Color::rgb(0x8ab4ff);
 const FALLBACK_TOP: Color = Color::rgb(0x202020);
 const FALLBACK_DEEP: Color = Color::rgb(0x101010);
 
-/// Tính bộ màu từ ảnh nền BGRA (nhân sẵn alpha). Ảnh xám hoặc rỗng dùng `#8ab4ff` trên nền xám đen.
 pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
     let fallback = || Theme {
         accent: FALLBACK_ACCENT,
@@ -131,11 +100,10 @@ pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
         return fallback();
     }
 
-    // Lấy mẫu lưới tối đa 32×18 và gom theo 18 khoảng tông màu (mỗi khoảng 20°).
     const BINS: usize = 18;
     let sw = bgra.w.min(32);
     let sh = bgra.h.min(18);
-    let mut bins = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); BINS]; // (đếm, cos, sin, tổng bão hoà)
+    let mut bins = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); BINS];
     let mut opaque = 0u32;
     let mut chromatic = 0u32;
 
@@ -171,7 +139,6 @@ pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
         }
     }
 
-    // Ít hơn 5% điểm có màu rõ rệt thì coi là ảnh xám.
     if opaque == 0 || chromatic * 20 < opaque {
         return fallback();
     }
@@ -211,23 +178,18 @@ pub fn theme(bgra: &Bitmap, backdrop: Option<Pic>) -> Theme {
     }
 }
 
-/// Dải nền của thanh ở dáng Notch: mép trên hoặc mép dưới của hình nền đã làm mờ, tươi hơn một chút, và tối vừa đủ để chữ trắng luôn
-/// đọc rõ, như thanh menu của macOS. Ảnh chỉ cao một pixel vì dải đã mờ theo chiều dọc.
 pub fn strip(b: &Bitmap) -> Option<[Pic; 2]> {
     let (w, h) = (b.w as usize, b.h as usize);
     if w == 0 || h == 0 || b.px.len() < w * h * 4 {
         return None;
     }
-    // Ảnh cao hơn màn hình 16:9 thì Windows cắt đều trên dưới.
     let seen = h.min(w * 9 / 16).max(1);
     let (top, rows) = ((h - seen) / 2, (seen / 12).max(1));
     Some([top, top + seen - rows].map(|from| edge(b, from, rows)))
 }
 
-/// Một mép của [`strip`]: gộp `rows` hàng từ hàng `top`.
 fn edge(b: &Bitmap, top: usize, rows: usize) -> Pic {
     const N: usize = 60;
-    // Độ sáng cao nhất của nền: chữ trắng tương phản ít nhất 7:1.
     const BRIGHTEST: f32 = 0.10;
     let w = b.w as usize;
     let mut row: Vec<[f32; 3]> = (0..N)
@@ -240,7 +202,6 @@ fn edge(b: &Bitmap, top: usize, rows: usize) -> Pic {
             sum.map(|v| v / (rows * (to - from)) as f32 / 255.0)
         })
         .collect();
-    // Ba lượt trung bình cộng cho ra gần như một vệt mờ Gauss, không để lại sọc dọc.
     const BLUR: isize = 5;
     for _ in 0..3 {
         let near = |i: isize, c| (i - BLUR..=i + BLUR).map(|j| row[j.clamp(0, N as isize - 1) as usize][c]).sum::<f32>();
@@ -260,7 +221,6 @@ fn edge(b: &Bitmap, top: usize, rows: usize) -> Pic {
     Pic(Arc::new(Bitmap { w: N as u32, h: 1, px: px.collect() }))
 }
 
-/// Đọc `#8ab4ff` hoặc `8ab4ff`.
 pub fn hex(s: &str) -> Option<Color> {
     let s = s.trim().trim_start_matches('#');
     (s.len() == 6).then(|| u32::from_str_radix(s, 16).ok()).flatten().map(Color::rgb)
@@ -278,7 +238,6 @@ impl Theme {
         self.surface.notch = mix_color(self.surface.notch, top, 0.70);
         self.surface.notch_strip = mix_color(self.surface.notch_strip, top, 0.78);
         self.surface.rich_scrim = true;
-        // Dải hình nền chỉ có một hàng điểm ảnh. Giữ lại chi tiết và chuyển màu bằng FadingBg.
         if let Some(edges) = &mut self.strip {
             for edge in edges {
                 let mut px = edge.0.px.clone();
@@ -292,8 +251,6 @@ impl Theme {
         }
     }
 
-    /// Đè chủ đề và chất liệu nền lên bộ màu gốc của màn hình này.
-    /// Chủ đề `Theo hình nền` mặc định trả về đúng bản gốc (sai lệch 0 điểm ảnh).
     pub fn with(&self, look: &Look) -> Theme {
         if look.is_plain_wallpaper() {
             return Theme { surface: Surface::WALLPAPER_DEFAULT, ..self.clone() };
@@ -301,7 +258,6 @@ impl Theme {
         let mut out = self.clone();
         let mat = look.material;
 
-        // 1. Tính cặp màu nền trên/dưới theo chủ đề và chất liệu.
         let (raw_top, raw_deep) = if look.wallpaper_base {
             let (base_top, base_deep) = (look.top.unwrap_or(self.top), look.deep.unwrap_or(self.deep));
             match mat {
@@ -318,7 +274,6 @@ impl Theme {
             let base_top = look.top.unwrap_or(self.top);
             let base_deep = look.deep.unwrap_or(self.deep);
             match mat {
-                // Pha nhẹ tông hình nền của từng màn hình nhưng vẫn giữ đúng sắc chủ đề.
                 Material::Wallpaper => (mix_color(base_top, self.top, 0.06), mix_color(base_deep, self.deep, 0.06)),
                 Material::WallpaperVivid => (
                     mix_color(base_top, boost_chroma(self.top, 1.4, 0.02), 0.24),
@@ -328,12 +283,10 @@ impl Theme {
             }
         };
 
-        // 2. Giữ nền đủ tối để chữ trắng >= 4,5:1 và chữ phụ >= 3:1.
         let (top, d_top) = clamp_bg(raw_top);
         let (deep, d_deep) = clamp_bg(raw_deep);
         let darkened = d_top || d_deep;
 
-        // 3. Màu nhấn: `[color] accent` thắng màu nhấn của chủ đề; đảm bảo tương phản >= 3:1 trên nền tối.
         let chosen_accent = look.accent_override.or(look.accent);
         let accent = match chosen_accent {
             Some(c) => clamp_accent(c, top, deep),
@@ -341,7 +294,6 @@ impl Theme {
         };
         let accent_light = mix_white(accent, 0.58);
 
-        // 4. Màu bề mặt dẫn xuất.
         let use_wallpaper_photo = look.wallpaper_base && matches!(mat, Material::Wallpaper | Material::WallpaperVivid);
         let surface = if look.wallpaper_base && mat == Material::Wallpaper {
             Surface {
@@ -409,14 +361,12 @@ impl Theme {
     }
 }
 
-/// Trộn tuyến tính hai màu đặc: `w = 0` giữ `a`, `w = 1` thành `b`.
 pub fn mix_color(a: Color, b: Color, w: f32) -> Color {
     let w = w.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| (f32::from(x) * (1.0 - w) + f32::from(y) * w).round().clamp(0.0, 255.0) as u8;
     Color { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1.0 }
 }
 
-/// Điều chỉnh độ bão hoà cho kính mờ hoặc chất liệu đậm màu.
 pub fn adjust_chroma(c: Color, factor: f32) -> Color {
     let (h, s, l) = rgb_to_hsl(c.r, c.g, c.b);
     hsl_to_color(h, (s * factor).clamp(0.0, 0.92), l).alpha(c.a)
@@ -496,7 +446,6 @@ mod tests {
 
     #[test]
     fn each_edge_takes_its_own_side_of_the_wallpaper() {
-        // Nửa trên xanh dương, nửa dưới đỏ.
         let px = [[200u8, 0, 0, 255].repeat(64 * 18), [0, 0, 200, 255].repeat(64 * 18)].concat();
         let [top, bottom] = strip(&Bitmap { w: 64, h: 36, px }).unwrap();
         assert!(top.0.px[0] > top.0.px[2] && bottom.0.px[2] > bottom.0.px[0]);
@@ -511,26 +460,22 @@ mod tests {
         assert_ne!(t0.top, t1.top);
         assert_ne!(t0.accent, t1.accent);
 
-        // Chủ đề Theo hình nền mặc định giữ nguyên 100% màu gốc trên từng màn hình.
         let def = Look::default();
         assert_eq!(t0.with(&def), t0);
         assert_eq!(t1.with(&def), t1);
 
-        // Đen tuyền: nền #000000 cho màn OLED.
         let mut cfg = crate::config::Config::default();
         cfg.appearance.theme = crate::look::OLED_ID.into();
         let oled = t0.with(&Look::resolve(&cfg, &[]));
         assert_eq!((oled.top, oled.deep, oled.surface.bottom), (BLACK, BLACK, BLACK));
         assert!(!oled.surface.panel_backdrop);
 
-        // `[color] accent` thắng màu nhấn của chủ đề.
         cfg.appearance.theme = "deep-tide".into();
         cfg.color.accent = "#ffaa33".into();
         let override_ac = t0.with(&Look::resolve(&cfg, &[]));
         assert_eq!(override_ac.accent, Color::rgb(0xffaa33));
         assert!(!override_ac.surface.darkened);
 
-        // Màu sáng chói tự hạ độ sáng, bật cờ `darkened` và vẫn đảm bảo màu nhấn tương phản >= 3:1.
         cfg.appearance.background_top = "#ffffff".into();
         let custom = t0.with(&Look::resolve(&cfg, &[]));
         assert!(custom.surface.darkened);

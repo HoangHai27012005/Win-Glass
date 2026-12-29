@@ -29,7 +29,6 @@ impl Size {
 }
 impl Console {
     pub fn resize(&self, size: Size) -> Result<()> {
-        // SAFETY: Phiên giữ console sống suốt lời gọi.
         unsafe {
             if let Some(c) = self.console.lock().unwrap().as_ref() {
                 ResizePseudoConsole(**c, size.coord())?;
@@ -63,8 +62,6 @@ impl Pty {
         } else {
             PCWSTR(cwd.as_ptr())
         };
-        // SAFETY: Hai ống và chuỗi kết thúc NUL còn sống khi tạo tiến trình. Danh sách
-        // thuộc tính được cấp theo số byte Windows trả về và huỷ trước vùng nhớ đệm.
         unsafe {
             let console = Owned::new(CreatePseudoConsole(
                 size.coord(),
@@ -111,7 +108,6 @@ impl Pty {
             start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             start.lpAttributeList = *list;
             let mut pi = PROCESS_INFORMATION::default();
-            // Trợ thủ đã cô lập môi trường. Chỉ cấp bảng biến của token hiện tại cho vỏ.
             let mut env = std::ptr::null_mut();
             if user_env {
                 let mut token = HANDLE::default();

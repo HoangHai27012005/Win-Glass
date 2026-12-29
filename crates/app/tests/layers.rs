@@ -1,5 +1,3 @@
-//! Khi chạy thật mỗi nút có khoá là một lớp riêng nằm trên phần còn lại. Test ảnh vẽ phẳng nên không thấy lỗi này.
-
 use pilune::frames;
 use pilune::view::Cx;
 use pilune_core::app::{App, Open};

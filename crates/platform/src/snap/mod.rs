@@ -1,5 +1,3 @@
-//! Chụp màn hình, nhận chữ (OCR) và lưu lịch sử 20 ảnh gần nhất.
-
 pub mod capture;
 pub mod image;
 pub mod naming;

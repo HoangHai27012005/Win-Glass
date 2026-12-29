@@ -135,7 +135,6 @@ fn render(cx: &Cx, b: &Block, w: f32) -> N {
         }
     }
 }
-// Chỉ khối cuối đổi trong khi nhận chữ. Khoá yếu phân biệt hai cuộc dùng cùng chỉ số.
 struct Cached {
     source: Weak<Block>,
     width: f32,

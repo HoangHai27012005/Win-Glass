@@ -1,5 +1,3 @@
-//! Desktop Home Screen hero header and widget card contents.
-
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, WARN, WHITE};
 use pilune_core::data::{MediaKey, Net, TimerKind, Tool};
 use pilune_core::fmt;
@@ -18,16 +16,14 @@ const NOTE_ACCENT: Color = Color::rgb(0xf5c451);
 const NIGHT_ACTIVE: Color = Color::rgb(0xffa22e);
 const DARK_INK: Color = Color::rgb(0x0b0e14);
 
-/// Picks white or near-black ink to satisfy WCAG AA contrast against `bg`.
 pub(crate) fn ink_on(bg: Color) -> Color {
-    if pilune_core::look::contrast_ratio(WHITE, bg) >= 4.5 {
+    if pilune_core::look::contrast_ratio(WHITE, bg) >= pilune_core::look::contrast_ratio(DARK_INK, bg) {
         WHITE
     } else {
         DARK_INK
     }
 }
 
-/// Maps a usage percentage (0..=100) to the theme/status bar color.
 pub(crate) fn bar_color(cx: &Cx, pct: f32) -> Color {
     if pct >= 90.0 {
         BAD
@@ -181,7 +177,6 @@ fn metric_bar(value: f32, color: Color, h: f32) -> Node<Action> {
     )
 }
 
-/// Borderless floating Hero Header for Page 0 (clock + date + lunar + weather/AQI or greeting).
 pub fn hero_header(cx: &Cx, w: f32, h: f32, hide_weather: bool) -> Node<Action> {
     let c = &cx.app.clock;
     let clock_size = (h * 0.36).clamp(68.0, 76.0);
@@ -193,7 +188,7 @@ pub fn hero_header(cx: &Cx, w: f32, h: f32, hide_weather: bool) -> Node<Action> 
     let date_text = date_lunar_label(cx);
     let date_pill = row([ellipsis(date_text, 14.0, 500).color(WHITE.alpha(0.95))])
         .pad(10.0, 4.0, 10.0, 4.0)
-        .bg(BLACK.alpha(0.50))
+        .bg(BLACK.alpha(0.56))
         .radius(12.0);
 
     let bottom_pill = if hide_weather {
@@ -206,7 +201,7 @@ pub fn hero_header(cx: &Cx, w: f32, h: f32, hide_weather: bool) -> Node<Action> 
         row([ellipsis(greeting, 13.0, 500).color(WHITE.alpha(0.92))])
             .h(Len::Px(28.0))
             .pad(12.0, 0.0, 12.0, 0.0)
-            .bg(BLACK.alpha(0.50))
+            .bg(BLACK.alpha(0.56))
             .radius(14.0)
             .align(Align::Center)
     } else if let Some(hw) = online::home_weather(cx.app) {
@@ -252,7 +247,6 @@ pub fn hero_header(cx: &Cx, w: f32, h: f32, hide_weather: bool) -> Node<Action> 
         .button(t!("Mở thời tiết", "Open weather"), Action::Open(Place::Card(Card::Widget("weather"))))
     };
 
-    // Subtle dark fade keeps floating white text readable across bright wallpapers.
     let scrim = Node::new(Kind::Space)
         .size(w, h)
         .fill(Fill::Fade(vec![
@@ -276,12 +270,10 @@ pub fn hero_header(cx: &Cx, w: f32, h: f32, hide_weather: bool) -> Node<Action> 
     stack([scrim, body]).size(w, h)
 }
 
-/// Builds the inner content of a desktop widget for any [`HomeWidgetKind`].
 pub fn widget_content(cx: &Cx, kind: HomeWidgetKind, w: f32, h: f32) -> Node<Action> {
     widget_content_inner(cx, kind, w, h, None)
 }
 
-/// Same as [`widget_content`], reusing precomputed recommended app IDs for `SuggestedApps`.
 pub fn widget_content_with_rec(
     cx: &Cx,
     kind: HomeWidgetKind,
@@ -336,7 +328,6 @@ fn clock_large(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         .justify(Align::Center)
         .align(Align::Start);
 
-    // Optional second city from world clock config.
     let world_city = cx
         .app
         .config
@@ -367,6 +358,9 @@ fn clock_large(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         .pad(20.0, 16.0, 20.0, 16.0)
         .gap(14.0)
         .align(Align::Center)
+        .hover(WHITE.alpha(0.06))
+        .radius(26.0)
+        .button(t!("Mở đồng hồ & hẹn giờ", "Open clock & timer"), Action::Open(Place::Panel(Page::Timer)))
 }
 
 fn weather_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
@@ -514,7 +508,6 @@ fn music_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         m.position
     };
     let pos_clamped = if m.length > 0 { pos_ms.min(m.length) } else { pos_ms };
-    // Quantize to whole seconds so the 4x2 album cover frame doesn't repaint on every ms/event.
     let pos_sec = (pos_clamped / 1000) * 1000;
     let progress = if m.length > 0 {
         ((pos_sec as f32 / m.length as f32) * 200.0).round() / 200.0
@@ -563,7 +556,7 @@ fn music_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         row([icon(toggle_icon, 18.0).color(ink_on(accent))])
             .size(36.0, 36.0)
             .bg(accent)
-            .hover(cx.theme().accent_light)
+            .hover(accent.alpha(0.86))
             .radius(18.0)
             .center()
             .button(toggle_label, Action::Media(MediaKey::Toggle)),
@@ -748,9 +741,19 @@ fn focus_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
     .gap(1.0)
     .align(Align::Start);
 
+    let body_btn = row([ring, info])
+        .grow()
+        .h(Len::Fill(1.0))
+        .gap(10.0)
+        .align(Align::Center)
+        .hover(WHITE.alpha(0.06))
+        .radius(14.0)
+        .pad(4.0, 0.0, 6.0, 0.0)
+        .button(t!("Mở hẹn giờ tập trung", "Open focus timer"), Action::Open(Place::Panel(Page::Focus)));
+
     let accent = cx.theme().accent;
     let btn = if running {
-        row([icon("f-pause", 15.0).color(WHITE)])
+        row([icon("f-pause", 15.0).color(ink_on(BAD))])
             .size(34.0, 34.0)
             .bg(BAD.alpha(0.85))
             .hover(BAD)
@@ -761,13 +764,13 @@ fn focus_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         row([icon("f-play", 15.0).color(ink_on(accent))])
             .size(34.0, 34.0)
             .bg(accent)
-            .hover(cx.theme().accent_light)
+            .hover(accent.alpha(0.86))
             .radius(17.0)
             .center()
             .button(t!("Bắt đầu tập trung 25 phút", "Start 25m focus"), Action::StartTimer(TimerKind::Focus, 25))
     };
 
-    row([ring, info, btn])
+    row([body_btn, btn])
         .size(w, h)
         .pad(14.0, 8.0, 14.0, 8.0)
         .gap(10.0)
@@ -782,18 +785,25 @@ fn calendar_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         String::new()
     };
 
-    let month_text = if pilune_core::lang::english() {
+    let month_text = if c.month == 0 || c.year == 0 {
+        String::new()
+    } else if pilune_core::lang::english() {
         format!("{} {}", month_short(c.month), c.year)
     } else {
         format!("Tháng {}", c.month)
     };
 
-    let left = col([
+    let mut left_kids = vec![
         ellipsis(weekday_full(c.weekday), 12.5, 600).color(cx.theme().accent_light),
         styled_text(format!("{}", c.day.max(1)), 44.0, 300, 1.0, -1.0, 1).color(WHITE),
-        ellipsis(month_text, 12.0, 500).color(MUTED),
-        ellipsis(lunar_text, 11.5, 500).color(WHITE.alpha(0.75)),
-    ])
+    ];
+    if !month_text.is_empty() {
+        left_kids.push(ellipsis(month_text, 12.0, 500).color(MUTED));
+    }
+    if !lunar_text.is_empty() {
+        left_kids.push(ellipsis(lunar_text, 11.5, 500).color(WHITE.alpha(0.75)));
+    }
+    let left = col(left_kids)
     .w(Len::Px((w * 0.34).clamp(112.0, 152.0)))
     .h(Len::Fill(1.0))
     .pad(10.0, 10.0, 10.0, 10.0)
@@ -951,6 +961,7 @@ fn quota_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
                     (None, None) => match q.state {
                         QuotaState::NotSignedIn => t!("Chưa đăng nhập", "Signed out").into(),
                         QuotaState::Stale => t!("Chờ đồng bộ", "Pending").into(),
+                        QuotaState::Unreadable => t!("Lỗi đọc dữ liệu", "Read error").into(),
                         _ => t!("Chưa có số", "No data").into(),
                     },
                 };
@@ -981,23 +992,7 @@ fn quota_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
                 .opacity(if q.state == QuotaState::Stale { 0.80 } else { 1.0 })
             })
             .collect();
-        let mut kids = rows;
-        if pages > 1 {
-            let extra = count.saturating_sub(2);
-            kids.push(
-                row([
-                    ellipsis(
-                        tf!("Trang {}/{pages} · +{extra} TK", "Page {}/{pages} · +{extra}", page + 1),
-                        10.5,
-                        500,
-                    )
-                    .color(MUTED),
-                ])
-                .w(Len::Fill(1.0))
-                .justify(Align::Center),
-            );
-        }
-        col(kids).w(Len::Fill(1.0)).grow().gap(6.0).justify(Align::Center)
+        col(rows).w(Len::Fill(1.0)).grow().gap(6.0).justify(Align::Center)
     };
 
     let body_btn = body
@@ -1005,11 +1000,33 @@ fn quota_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         .grow()
         .button(t!("Mở chi tiết hạn mức AI", "Open AI quota details"), Action::Open(Place::HomeQuota));
 
-    col([header, body_btn])
+    let mut kids = vec![header, body_btn];
+    if pages > 1 {
+        let extra = count.saturating_sub(2);
+        let pager = row([
+            ellipsis(
+                tf!("Trang {}/{pages} · +{extra} TK", "Page {}/{pages} · +{extra}", page + 1),
+                10.5,
+                500,
+            )
+            .color(MUTED),
+        ])
+        .h(Len::Px(28.0))
+        .pad(10.0, 0.0, 10.0, 0.0)
+        .bg(WHITE.alpha(0.08))
+        .hover(WHITE.alpha(0.16))
+        .radius(14.0)
+        .center()
+        .button(t!("Trang tài khoản kế tiếp", "Next account page"), Action::Home(Do::QuotaPageStep(1)));
+        kids.push(row([pager]).w(Len::Fill(1.0)).justify(Align::Center));
+    }
+
+    col(kids)
         .size(w, h)
         .pad(10.0, 9.0, 10.0, 9.0)
         .gap(5.0)
         .align(Align::Stretch)
+        .wheel(|d| Action::Home(Do::QuotaPageStep(if d < 0 { 1 } else { -1 })))
 }
 
 fn suggested_apps_card(cx: &Cx, w: f32, h: f32, precomputed: Option<&[String]>) -> Node<Action> {
@@ -1226,13 +1243,19 @@ fn network_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         .justify(Align::Between)
         .align(Align::Stretch)
     } else {
+        let offline = matches!(cx.app.net, Net::Airplane | Net::Offline);
+        let hint_msg = if offline {
+            t!("Không có kết nối mạng", "No network connection")
+        } else {
+            t!("Đang đọc mạng...", "Reading network...")
+        };
         let state_label = match cx.app.net {
             Net::Wifi(_) => "Wi-Fi",
             Net::Ethernet => "Ethernet",
             Net::Airplane | Net::Offline => t!("Ngoại tuyến", "Offline"),
         };
         col([
-            empty_hint(t!("Đang đọc mạng...", "Reading network...")),
+            empty_hint(hint_msg),
             ellipsis(state_label, 11.5, 500).color(MUTED),
         ])
         .w(Len::Fill(1.0))
@@ -1288,8 +1311,17 @@ fn volume_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         metric_bar(f32::from(vol.level) / 100.0, bar_col, 5.0),
     ])
     .grow()
+    .h(Len::Px(36.0))
+    .pad(6.0, 4.0, 6.0, 4.0)
+    .radius(10.0)
+    .hover(WHITE.alpha(0.07))
+    .justify(Align::Center)
     .gap(5.0)
-    .align(Align::Stretch);
+    .align(Align::Stretch)
+    .button(
+        t!("Mở cài đặt âm thanh", "Open sound settings"),
+        Action::Open(Place::Card(Card::Control(pilune_core::msg::ControlPage::Sound))),
+    );
 
     let down_btn = row([icon("f-subtract", 14.0).color(WHITE)])
         .size(30.0, 30.0)
@@ -1399,13 +1431,17 @@ fn clipboard_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
 
 fn quick_clean(cx: &Cx, w: f32, h: f32) -> Node<Action> {
     let ram_pct = cx.app.sample.ram.percent();
+    let tight = h < 68.0;
+    let icon_sz = if tight { 17.0 } else { 22.0 };
+    let gap = if tight { 1.0 } else { 3.0 };
+    let pct_sz = if tight { 13.0 } else { 15.0 };
     col([
-        icon("f-broom", 22.0).color(cx.theme().accent_light),
-        text(format!("{ram_pct}%"), 15.0, 700).color(WHITE),
+        icon("f-broom", icon_sz).color(cx.theme().accent_light),
+        text(format!("{ram_pct}%"), pct_sz, 700).color(WHITE),
         ellipsis(t!("Dọn RAM", "Clean"), 11.0, 500).color(MUTED),
     ])
     .size(w, h)
-    .gap(3.0)
+    .gap(gap)
     .center()
     .hover(WHITE.alpha(0.10))
     .radius(20.0)
@@ -1487,7 +1523,7 @@ fn quick_wifi(cx: &Cx, w: f32, h: f32) -> Node<Action> {
     .size(w, h)
     .gap(2.0)
     .bg(bg)
-    .hover(if active { cx.theme().accent_light } else { WHITE.alpha(0.10) })
+    .hover(if active { accent.alpha(0.86) } else { WHITE.alpha(0.10) })
     .radius(20.0)
     .center()
     .button(label, Action::Home(Do::QuickWifi))
@@ -1496,7 +1532,7 @@ fn quick_wifi(cx: &Cx, w: f32, h: f32) -> Node<Action> {
 fn quick_night(cx: &Cx, w: f32, h: f32) -> Node<Action> {
     let active = cx.app.control.power.night.unwrap_or(false);
     let bg = if active { NIGHT_ACTIVE } else { BLACK.alpha(0.0) };
-    let fg = if active { DARK_INK } else { WHITE };
+    let fg = if active { ink_on(NIGHT_ACTIVE) } else { WHITE };
     let sub = if active { t!("Đang bật", "On") } else { t!("Tắt", "Off") };
     col([
         icon("f-weather-moon", 22.0).color(fg),
@@ -1554,7 +1590,7 @@ fn quick_bluetooth(cx: &Cx, w: f32, h: f32) -> Node<Action> {
     .size(w, h)
     .gap(2.0)
     .bg(bg)
-    .hover(if on { cx.theme().accent_light } else { WHITE.alpha(0.10) })
+    .hover(if on { accent.alpha(0.86) } else { WHITE.alpha(0.10) })
     .radius(20.0)
     .center()
     .button(t!("Bật hoặc tắt Bluetooth", "Toggle Bluetooth"), Action::Home(Do::QuickBluetooth))

@@ -1,5 +1,3 @@
-//! Lịch tháng có âm lịch, sự kiện từ các lịch đã nối, và mặt trăng.
-
 use super::lunar;
 use super::time::{self, date_of, day_number, weekday_of};
 use super::{Bit, Block, Button, Cell, Day, Do, End, Face, Glyph, Hero, Line, Mark, Month, Tone};
@@ -8,7 +6,6 @@ use crate::data::Unix;
 use crate::msg::Action;
 use crate::settings;
 
-/// Một sự kiện đã gộp từ lịch ICS và sự kiện tự thêm trong Pilune.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DayEvent {
     pub title: String,
@@ -17,17 +14,14 @@ pub struct DayEvent {
     pub location: String,
     pub all_day: bool,
     pub start_day: i64,
-    /// Không tính ngày cuối nếu kết thúc đúng nửa đêm.
     pub end_day: i64,
     pub start_unix: Unix,
     pub end_unix: Unix,
     pub start_hm: (u8, u8),
     pub end_hm: (u8, u8),
-    /// `Some(id)` nếu là sự kiện của Pilune (xoá được).
     pub own_id: Option<u32>,
 }
 
-/// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
         "calendar" => Some(calendar(app)),
@@ -40,7 +34,6 @@ pub fn event_on_day(ev: &DayEvent, dn: i64) -> bool {
     ev.start_day <= dn && (dn < ev.end_day || (!ev.all_day && dn == ev.end_day && ev.end_hm != (0, 0)))
 }
 
-/// Gộp sự kiện từ các lịch ICS đã nối với sự kiện của chính Pilune.
 pub fn merged_events(app: &App) -> Vec<DayEvent> {
     let mut out = Vec::with_capacity(app.widgets.time.events.len() + app.saved.widgets.time.events.len());
     for e in &app.widgets.time.events {
@@ -109,14 +102,12 @@ pub fn merged_events(app: &App) -> Vec<DayEvent> {
     out
 }
 
-/// Sự kiện của một ngày cụ thể (đã gộp lịch ICS và sự kiện Pilune), cả ngày đứng trước rồi theo giờ.
 pub fn events_on_day(events: &[DayEvent], dn: i64) -> Vec<&DayEvent> {
     let mut list: Vec<_> = events.iter().filter(|e| event_on_day(e, dn)).collect();
     list.sort_by_key(|e| (!e.all_day, e.start_unix));
     list
 }
 
-/// Ngày đầu tuần hiện tại (`day_number`, theo `[calendar] week_start`) và ngày đang chọn trong thẻ Hôm nay.
 pub fn home_week_picked(app: &App) -> (i64, (i32, u8, u8)) {
     let c = &app.clock;
     if c.year == 0 || c.month == 0 || c.day == 0 {
@@ -136,7 +127,6 @@ pub fn home_week_picked(app: &App) -> (i64, (i32, u8, u8)) {
     (week_start_dn, picked)
 }
 
-/// Tra lại liên kết từ sự kiện hiện tại khi dựng pill.
 pub fn join_url<'a>(app:&'a App,ev:&crate::pill::CalendarPill)->Option<&'a str>{
     app.widgets.time.events.iter().find(|e| e.start_unix==ev.starts_at && e.title==ev.title)?.meeting.as_deref()
 }
@@ -169,7 +159,6 @@ pub(crate) fn pill_event(app: &App) -> Option<crate::pill::CalendarPill> {
         .map(|e| crate::pill::CalendarPill { title: e.title, starts_at: e.start_unix })
 }
 
-/// Sự kiện có giờ sắp tới trong hôm nay hoặc 12 giờ tới (đang diễn ra hoặc chưa bắt đầu).
 fn upcoming_for_chip(app: &App, events: &[DayEvent]) -> Option<DayEvent> {
     let c = &app.clock;
     let now_u = app.unix();
@@ -216,7 +205,6 @@ fn calendar(app: &App) -> Face {
     let (view_y, view_m) = app.widgets.time.cal_view.unwrap_or((c.year, c.month));
     let picked = app.widgets.time.cal_picked.unwrap_or((c.year, c.month, c.day));
 
-    // Lưới 6 hàng × 7 ngày bắt đầu từ ngày đầu tuần (`[calendar] week_start`).
     let first_dn = day_number(view_y, view_m, 1);
     let start_dn = first_dn - i64::from(app.config.calendar.week_start.offset(weekday_of(first_dn)));
     let mut days = Vec::with_capacity(42);
@@ -245,7 +233,6 @@ fn calendar(app: &App) -> Face {
 
     let mut card = vec![Block::Month(month)];
 
-    // Phần chi tiết ngày đang chọn.
     let (py, pm, pd) = picked;
     let picked_dn = day_number(py, pm, pd);
     let pw = weekday_of(picked_dn);
@@ -445,18 +432,14 @@ mod tests {
             .expect("phải có khối lịch tháng");
         assert_eq!(month.title, "Tháng 12, 2026");
         assert_eq!(month.days.len(), 42);
-        // 1/12/2026 là thứ 3 (ô index 1).
         assert_eq!(month.days[1].day, 1);
         assert!(!month.days[1].dim);
-        // 9/12/2026 là mùng 1 tháng 11 âm nên sub phải ghi cả tháng "1/11".
         let d9 = month.days.iter().find(|d| !d.dim && d.day == 9).unwrap();
         assert_eq!(d9.sub, "1/11");
-        // 25/12/2026 là ngày 17 âm, chỉ ghi số ngày.
         let d25 = month.days.iter().find(|d| !d.dim && d.day == 25).unwrap();
         assert!(d25.today);
         assert_eq!(d25.sub, "17");
 
-        // Có tên ngày âm đầy đủ (năm can chi, ngày can chi) và nút mở Cài đặt trang Lịch.
         let all_notes: String = f
             .card
             .iter()
@@ -499,7 +482,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(m2.title, "Tháng 1, 2027");
-        // Bấm ngày 1/1/2027 (Tết Dương lịch).
         let d1 = m2.days.iter().find(|d| !d.dim && d.day == 1).unwrap();
         assert!(d1.dot);
         app.on(20, Msg::Do(0, d1.action.clone()));
@@ -551,8 +533,8 @@ mod tests {
             all_day: false,
             start_day: day_number(2026, 12, 25),
             end_day: day_number(2026, 12, 25),
-            start_unix: 1_798_182_300 + 25 * 60, // 14:30
-            end_unix: 1_798_182_300 + 85 * 60,   // 15:30
+            start_unix: 1_798_182_300 + 25 * 60,
+            end_unix: 1_798_182_300 + 85 * 60,
             start_hm: (14, 30),
             end_hm: (15, 30),
         };
@@ -576,7 +558,6 @@ mod tests {
             _ => false,
         });
         assert!(has_ev, "phải hiện sự kiện của ngày đang chọn");
-        // Đã nối lịch thì không hiện nút mở Cài đặt nữa.
         let has_btn = f.card.iter().any(|b| matches!(b, Block::Buttons(_)));
         assert!(!has_btn, "đã nối lịch rồi không nên hiện nút nối lịch");
     }
@@ -632,7 +613,7 @@ mod tests {
             all_day: false,
             start_day: day_number(2026, 12, 25),
             end_day: day_number(2026, 12, 25),
-            start_unix: now_u + 12 * 60, // 12 phút nữa
+            start_unix: now_u + 12 * 60,
             end_unix: now_u + 72 * 60,
             start_hm: (14, 17),
             end_hm: (15, 17),
@@ -642,21 +623,17 @@ mod tests {
             failed: false,
         }))));
 
-        // Chưa đặt `calendar` trên thanh và chưa nối lịch -> sự kiện sắp tới trong 30 phút vẫn hiện trên pill, đứng trước nhạc.
         assert_eq!(app.pill, Pill::Calendar(CalendarPill { title: "Họp nhóm".into(), starts_at: now_u + 12 * 60 }));
         assert!(!app.pill.is_news(), "nhắc lịch là nội dung nền ngang mục 6");
 
-        // Bấm vào pill mở thẻ Lịch.
         app.on(30, Msg::Do(0, Action::PillClick));
         assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Card(Card::Widget("calendar"))));
 
-        // Hẹn giờ (mục 6) đang chạy -> không bị nhạc đè, ưu tiên giữ Timer.
         app.on(40, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 5)));
         assert!(matches!(app.pill, Pill::Timer(_)));
         app.on(50, Msg::Do(0, Action::StopTimer));
         assert!(matches!(app.pill, Pill::Calendar(_)));
 
-        // Sự kiện còn 35 phút nữa (ngoài cửa sổ 30 phút) -> không hiện trên pill, trả về nhạc.
         let far = crate::widget::ics::CalendarEvent { start_unix: now_u + 35 * 60, ..ev };
         app.on(60, Msg::Event(Event::Widget(crate::widget::Data::Time(time::Data::Calendar {
             events: vec![far],
@@ -671,11 +648,9 @@ mod tests {
 
         let mut app = test_app();
         let now_u = 1_798_182_300;
-        // Không nối lịch ICS nào, không đặt cụm Lịch lên thanh.
         assert!(app.config.calendar.sources.is_empty());
         assert!(app.side_of("calendar").is_none());
 
-        // Thêm một sự kiện Pilune sắp tới trong 20 phút, và một sự kiện ICS sau đó 1 tiếng.
         app.saved.widgets.time.events.push(time::SavedEvent {
             id: 1,
             title: "Khám răng".into(),
@@ -702,10 +677,8 @@ mod tests {
             failed: false,
         }))));
 
-        // 1. Nhắc trên pill chạy ngay dù chưa nối lịch và cụm Lịch không ở trên thanh.
         assert_eq!(app.pill, Pill::Calendar(CalendarPill { title: "Khám răng".into(), starts_at: now_u + 20 * 60 }));
 
-        // 2. Chip hiện sự kiện sớm nhất (Khám răng 14:25).
         let f = face(&app, "calendar").unwrap();
         let chip: String = f
             .chip
@@ -718,7 +691,6 @@ mod tests {
             .join(" ");
         assert!(chip.contains("Khám răng") && chip.contains("14:25"), "chip: {chip}");
 
-        // 3. Thẻ Lịch gộp cả hai sự kiện; chỉ sự kiện của Pilune có nút xoá.
         let lines = f
             .card
             .iter()
@@ -732,7 +704,6 @@ mod tests {
         assert!(matches!(own.end, End::Remove(_)), "sự kiện Pilune phải có nút xoá");
         assert!(matches!(ics.end, End::None), "sự kiện ICS không có nút xoá");
 
-        // 4. Bấm nút xoá -> bỏ sự kiện Pilune, giữ sự kiện ICS.
         let End::Remove(act) = own.end.clone() else { unreachable!() };
         app.on(20, Msg::Do(0, act));
         assert!(app.saved.widgets.time.events.is_empty());
@@ -758,22 +729,21 @@ mod tests {
     #[test]
     fn week_start_sunday_shifts_month_grid_and_home_week() {
         let mut app = test_app();
-        // 25/12/2026 là Thứ 6 (weekday == 4). 1/12/2026 là Thứ 3 (weekday == 1).
         app.config.calendar.week_start = crate::config::WeekStart::Monday;
         let (mon_start, _) = home_week_picked(&app);
         assert_eq!(date_of(mon_start), (2026, 12, 21));
         let face_mon = calendar(&app);
         let Block::Month(m_mon) = &face_mon.card[0] else { panic!("phải có lưới tháng") };
-        assert_eq!(m_mon.days[0].day, 30); // T2 30/11/2026
-        assert_eq!(m_mon.days[1].day, 1); // T3 1/12/2026
+        assert_eq!(m_mon.days[0].day, 30);
+        assert_eq!(m_mon.days[1].day, 1);
 
         app.config.calendar.week_start = crate::config::WeekStart::Sunday;
         let (sun_start, _) = home_week_picked(&app);
-        assert_eq!(date_of(sun_start), (2026, 12, 20)); // CN 20/12/2026
+        assert_eq!(date_of(sun_start), (2026, 12, 20));
         let face_sun = calendar(&app);
         let Block::Month(m_sun) = &face_sun.card[0] else { panic!("phải có lưới tháng") };
-        assert_eq!(m_sun.days[0].day, 29); // CN 29/11/2026
-        assert_eq!(m_sun.days[1].day, 30); // T2 30/11/2026
-        assert_eq!(m_sun.days[2].day, 1); // T3 1/12/2026
+        assert_eq!(m_sun.days[0].day, 29);
+        assert_eq!(m_sun.days[1].day, 30);
+        assert_eq!(m_sun.days[2].day, 1);
     }
 }

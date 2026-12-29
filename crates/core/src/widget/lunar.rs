@@ -1,18 +1,13 @@
-//! Âm lịch Việt Nam (múi giờ UTC+7) theo thuật toán thiên văn Hồ Ngọc Đức và ngày lễ cố định.
-
 use std::f64::consts::PI;
 
 use super::time::{date_of, day_number};
 
-/// Hiệu giữa ngày Julius (JDN) và `day_number` (1/1/1970 = 0 = JDN 2440588).
 const JDN_EPOCH: i64 = 2_440_588;
-/// Múi giờ chuẩn của âm lịch Việt Nam (UTC+7).
 const TZ_HOURS: f64 = 7.0;
 
 const CAN: [&str; 10] = ["Giáp", "Ất", "Bính", "Đinh", "Mậu", "Kỷ", "Canh", "Tân", "Nhâm", "Quý"];
 const CHI: [&str; 12] = ["Tý", "Sửu", "Dần", "Mão", "Thìn", "Tỵ", "Ngọ", "Mùi", "Thân", "Dậu", "Tuất", "Hợi"];
 
-/// Một ngày âm lịch Việt Nam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LunarDate {
     pub year: i32,
@@ -22,7 +17,6 @@ pub struct LunarDate {
 }
 
 impl LunarDate {
-    /// Nhãn ngắn trong ô lịch tháng: riêng mùng 1 ghi cả tháng, còn lại chỉ ghi ngày.
     pub fn cell_label(self) -> String {
         if self.day == 1 {
             if self.leap {
@@ -35,7 +29,6 @@ impl LunarDate {
         }
     }
 
-    /// Nhãn gọn dạng `"17/11 âm"` (thêm `" nhuận"` khi rơi vào tháng nhuận).
     pub fn short_label(self) -> String {
         if self.leap {
             crate::tf!("{}/{} nhuận âm", "lunar {1}/{0} (leap)", self.day, self.month)
@@ -49,7 +42,6 @@ pub(crate) fn jdn(year: i32, month: u8, day: u8) -> i64 {
     day_number(year, month, day) + JDN_EPOCH
 }
 
-/// Thời điểm điểm Sóc thứ `k` kể từ đầu năm 1900 (tính bằng ngày Julius UTC), theo Meeus / Hồ Ngọc Đức.
 pub(crate) fn new_moon_jd(k: i64) -> f64 {
     let kf = k as f64;
     let t = kf / 1236.85;
@@ -85,12 +77,10 @@ pub(crate) fn new_moon_jd(k: i64) -> f64 {
     jd1 + c1 - delta_t
 }
 
-/// Ngày Julius (địa phương UTC+7) chứa điểm Sóc thứ `k`.
 fn new_moon_day(k: i64) -> i64 {
     (new_moon_jd(k) + 0.5 + TZ_HOURS / 24.0).floor() as i64
 }
 
-/// Cung hoàng đạo 30° (0..11) của Mặt Trời lúc 00:00 UTC+7 ngày `day_jdn`.
 fn sun_longitude_sector(day_jdn: i64) -> i32 {
     let jd = day_jdn as f64 - 0.5 - TZ_HOURS / 24.0;
     let t = (jd - 2_451_545.0) / 36_525.0;
@@ -106,7 +96,6 @@ fn sun_longitude_sector(day_jdn: i64) -> i32 {
     (l / PI * 6.0).floor() as i32
 }
 
-/// Ngày Sóc đầu tháng 11 âm lịch (tháng chứa Đông chí) của năm dương `yy`.
 fn lunar_month_11(yy: i32) -> i64 {
     let off = jdn(yy, 12, 31) - 2_415_021;
     let k = (off as f64 / 29.530_588_853).floor() as i64;
@@ -117,7 +106,6 @@ fn lunar_month_11(yy: i32) -> i64 {
     nm
 }
 
-/// Vị trí tháng nhuận tính từ tháng 11 âm lịch `a11` (khi năm âm có 13 tháng).
 fn leap_month_offset(a11: i64) -> i32 {
     let k = ((a11 as f64 - 2_415_021.076_998_695) / 29.530_588_853 + 0.5).floor() as i64;
     let mut last = 0;
@@ -131,11 +119,9 @@ fn leap_month_offset(a11: i64) -> i32 {
     (i - 1) as i32
 }
 
-/// Đổi ngày dương lịch sang ngày âm lịch Việt Nam (UTC+7).
 pub fn from_solar(year: i32, month: u8, day: u8) -> LunarDate {
     let day_num = jdn(year, month, day);
     let k = ((day_num as f64 - 2_415_021.076_998_695) / 29.530_588_853).floor() as i64;
-    // `k` tính theo tháng trung bình nên có thể lệch một tháng về cả hai phía.
     let month_start = (k - 1..=k + 1).rev().map(new_moon_day).find(|&start| start <= day_num).unwrap_or(day_num);
     let mut a11 = lunar_month_11(year);
     let mut b11 = a11;
@@ -168,7 +154,6 @@ pub fn from_solar(year: i32, month: u8, day: u8) -> LunarDate {
     LunarDate { year: lunar_year, month: lunar_month as u8, day: lunar_day, leap }
 }
 
-/// Đổi ngày âm lịch Việt Nam (UTC+7) sang ngày dương lịch. `None` nếu ngày âm không tồn tại.
 pub fn to_solar(lunar: LunarDate) -> Option<(i32, u8, u8)> {
     if !(1..=12).contains(&lunar.month) || !(1..=30).contains(&lunar.day) {
         return None;
@@ -210,19 +195,16 @@ fn sexagenary(can: i64, chi: i64) -> String {
     format!("{} {}", CAN[can.rem_euclid(10) as usize], CHI[chi.rem_euclid(12) as usize])
 }
 
-/// Can chi của năm âm lịch, ví dụ `"Giáp Thìn"`.
 pub fn year_sexagenary(lunar_year: i32) -> String {
     let y = i64::from(lunar_year);
     sexagenary(y + 6, y + 8)
 }
 
-/// Can chi của một ngày dương lịch, ví dụ `"Giáp Thìn"`.
 pub fn day_sexagenary(year: i32, month: u8, day: u8) -> String {
     let j = jdn(year, month, day);
     sexagenary(j + 9, j + 1)
 }
 
-/// Tên ngày âm đầy đủ gồm ngày, tháng, năm can chi, ngày can chi.
 pub fn full_description(year: i32, month: u8, day: u8, lunar: LunarDate) -> String {
     let month_name = match (lunar.month, lunar.leap) {
         (1, false) => crate::t!("tháng Giêng", "month 1").to_string(),
@@ -238,7 +220,6 @@ pub fn full_description(year: i32, month: u8, day: u8, lunar: LunarDate) -> Stri
     )
 }
 
-/// Ngày lễ cố định của Việt Nam (dương lịch và âm lịch) rơi vào ngày này.
 pub fn holidays(year: i32, month: u8, day: u8, lunar: LunarDate) -> Vec<&'static str> {
     let mut out = Vec::new();
     match (month, day) {
@@ -262,7 +243,6 @@ pub fn holidays(year: i32, month: u8, day: u8, lunar: LunarDate) -> Vec<&'static
             (8, 15) => out.push(crate::t!("Tết Trung Thu", "Mid-Autumn Festival")),
             (12, 23) => out.push(crate::t!("Ông Công Ông Táo", "Kitchen Gods’ Day")),
             (12, 29 | 30) => {
-                // Ngày cuối tháng Chạp (29 nếu tháng thiếu, 30 nếu tháng đủ) là Giao thừa.
                 let (ny, nm, nd) = date_of(day_number(year, month, day) + 1);
                 let next = from_solar(ny, nm, nd);
                 if next.month == 1 && next.day == 1 && !next.leap {
@@ -275,20 +255,15 @@ pub fn holidays(year: i32, month: u8, day: u8, lunar: LunarDate) -> Vec<&'static
     out
 }
 
-/// Thông tin pha mặt trăng vào buổi tối của một ngày dương lịch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MoonPhase {
     pub name: &'static str,
     pub icon: &'static str,
-    /// Phần trăm mặt sáng (0..=100).
     pub illumination: u8,
-    /// Tuổi trăng tính bằng ngày kể từ điểm Sóc gần nhất.
     pub age_days: f64,
 }
 
-/// Tính pha mặt trăng vào tối ngày dương lịch (21:00 UTC+7).
 pub fn moon_phase(year: i32, month: u8, day: u8) -> MoonPhase {
-    // 21:00 UTC+7 tương ứng 14:00 UTC cùng ngày dương lịch.
     let jd = jdn(year, month, day) as f64 - 0.5 + 14.0 / 24.0;
     let mut k = ((jd - 2_415_020.759_33) / 29.530_588_68).floor() as i64;
     while new_moon_jd(k + 1) <= jd {
@@ -302,7 +277,6 @@ pub fn moon_phase(year: i32, month: u8, day: u8) -> MoonPhase {
     let age = (jd - nm0).max(0.0);
     let phase = (age / (nm1 - nm0)).clamp(0.0, 1.0);
     let illumination = (50.0 * (1.0 - (2.0 * PI * phase).cos())).round().clamp(0.0, 100.0) as u8;
-    // Tám pha rộng bằng nhau, mỗi pha lấy mốc chính của nó làm giữa.
     let (name, icon) = if !(0.0625..0.9375).contains(&phase) {
         (crate::t!("Trăng mới", "New moon"), "k-w-moon-new")
     } else if phase < 0.1875 {
@@ -323,8 +297,6 @@ pub fn moon_phase(year: i32, month: u8, day: u8) -> MoonPhase {
     MoonPhase { name, icon, illumination, age_days: age }
 }
 
-/// Tìm ngày dương lịch gần nhất (từ hôm nay trở đi) rơi vào `target_lunar_day` (1 là mùng 1, 15 là rằm).
-/// Trả về `(năm, tháng, ngày, số ngày nữa)`.
 pub fn next_lunar_day(year: i32, month: u8, day: u8, target_lunar_day: u8) -> (i32, u8, u8, i64) {
     let start = day_number(year, month, day);
     for off in 0..=35i64 {
@@ -345,13 +317,10 @@ mod tests {
         assert_eq!(from_solar(2024, 2, 10), LunarDate { year: 2024, month: 1, day: 1, leap: false });
         assert_eq!(from_solar(2025, 1, 29), LunarDate { year: 2025, month: 1, day: 1, leap: false });
         assert_eq!(from_solar(2026, 2, 17), LunarDate { year: 2026, month: 1, day: 1, leap: false });
-        // Mốc lệch ngày giữa giờ Việt Nam (+7) và giờ Trung Quốc (+8).
         assert_eq!(from_solar(1985, 1, 21), LunarDate { year: 1985, month: 1, day: 1, leap: false });
-        // Tháng 6 nhuận năm 2025 bắt đầu ngày 25/7/2025.
         assert_eq!(from_solar(2025, 7, 25), LunarDate { year: 2025, month: 6, day: 1, leap: true });
         assert_eq!(from_solar(2025, 8, 22), LunarDate { year: 2025, month: 6, day: 29, leap: true });
         assert_eq!(from_solar(2025, 8, 23), LunarDate { year: 2025, month: 7, day: 1, leap: false });
-        // Ví dụ trong mô tả: 25/12/2026 là 17/11 âm.
         assert_eq!(from_solar(2026, 12, 25), LunarDate { year: 2026, month: 11, day: 17, leap: false });
     }
 
@@ -384,7 +353,6 @@ mod tests {
 
         let tet = from_solar(2026, 2, 17);
         assert!(holidays(2026, 2, 17, tet).contains(&"Tết Nguyên Đán"));
-        // 16/2/2026 là 29 tháng Chạp (tháng Chạp năm 2025 thiếu), phải là Giao thừa.
         let eve = from_solar(2026, 2, 16);
         assert!(holidays(2026, 2, 16, eve).contains(&"Giao thừa"));
         let hung = to_solar(LunarDate { year: 2026, month: 3, day: 10, leap: false }).unwrap();
@@ -395,7 +363,6 @@ mod tests {
 
     #[test]
     fn moon_phase_matches_new_and_full_moon_and_finds_upcoming_days() {
-        // 17/2/2026 là Mùng 1 Tết (trăng mới), 3/3/2026 là Rằm tháng Giêng (trăng tròn).
         let new_m = moon_phase(2026, 2, 17);
         assert_eq!(new_m.icon, "k-w-moon-new");
         assert!(new_m.illumination <= 5, "trăng mới: {}", new_m.illumination);
@@ -404,7 +371,6 @@ mod tests {
         assert_eq!(full_m.icon, "k-w-moon-full");
         assert!(full_m.illumination >= 95, "trăng tròn: {}", full_m.illumination);
 
-        // Từ 25/12/2026 (17/11 âm): mùng 1 tiếp theo là 8/1/2027 (14 ngày nữa), rằm tiếp theo là 22/1/2027 (28 ngày nữa).
         let (my, mm, md, mdays) = next_lunar_day(2026, 12, 25, 1);
         assert_eq!(from_solar(my, mm, md).day, 1);
         assert!((1..=30).contains(&mdays));

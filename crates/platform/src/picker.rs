@@ -1,5 +1,3 @@
-//! Lấy màu trên màn hình: một cửa sổ vô hình phủ hết các màn để nhận chuột và phím, đọc các điểm ảnh quanh con trỏ.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Once;
@@ -15,17 +13,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DOWN, VK_ESCAPE, 
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-/// Số điểm ảnh mỗi chiều của vùng được phóng to. Số lẻ để có điểm chính giữa.
 pub const SIDE: usize = 17;
 
 pub enum Pick {
-    /// Con trỏ vừa tới đây (pixel thật), kèm vùng ảnh BGRA quanh nó, từ trên xuống.
     Move { x: i32, y: i32, area: Vec<u8> },
-    /// Xong. `None` là người dùng bỏ.
     Done(Option<Color>),
 }
 
-/// Còn giữ thì còn đang lấy màu.
 pub struct Picker {
     hwnd: HWND,
     back: HWND,
@@ -37,7 +31,6 @@ thread_local! {
     static STATE: RefCell<Option<(Hear, Screen)>> = const { RefCell::new(None) };
 }
 
-/// Vùng nhớ dùng lại cho mỗi lần đọc màn hình.
 struct Screen {
     dc: HDC,
     bitmap: HBITMAP,
@@ -51,7 +44,6 @@ impl Screen {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: SIDE as i32,
-                // Âm là hàng đầu nằm trên cùng.
                 biHeight: -(SIDE as i32),
                 biPlanes: 1,
                 biBitCount: 32,
@@ -61,7 +53,6 @@ impl Screen {
             ..Default::default()
         };
         let mut bits = std::ptr::null_mut();
-        // SAFETY: `info` mô tả đúng ảnh 32 bit, `bits` do Windows cấp và sống cùng `bitmap`.
         unsafe {
             let dc = CreateCompatibleDC(None);
             let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
@@ -78,9 +69,7 @@ impl Screen {
 
     fn around(&self, x: i32, y: i32) -> Vec<u8> {
         let half = SIDE as i32 / 2;
-        // SAFETY: Đọc màn hình vào ảnh của chính mình, rồi chép ra đúng số byte của ảnh đó.
         unsafe {
-            // Phần nằm ngoài màn hình thì BitBlt không ghi, nên xoá trước.
             std::ptr::write_bytes(self.bits, 0, SIDE * SIDE * 4);
             let screen = GetDC(None);
             let _ = BitBlt(self.dc, 0, 0, SIDE as i32, SIDE as i32, Some(screen), x - half, y - half, SRCCOPY);
@@ -92,7 +81,6 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
-        // SAFETY: Trả lại đúng những gì `new` đã tạo, mỗi thứ một lần.
         unsafe {
             SelectObject(self.dc, self.old);
             let _ = DeleteObject(self.bitmap.into());
@@ -101,17 +89,14 @@ impl Drop for Screen {
     }
 }
 
-/// Màu của điểm chính giữa.
 pub fn middle(area: &[u8]) -> Color {
     let i = (SIDE * SIDE / 2) * 4;
     Color { r: area[i + 2], g: area[i + 1], b: area[i], a: 1.0 }
 }
 
 impl Picker {
-    /// Bắt đầu lấy màu. Gọi trên luồng giao diện, `on` cũng chạy trên luồng đó.
     pub fn start(on: impl Fn(Pick) + 'static) -> windows::core::Result<Self> {
         static CLASS: Once = Once::new();
-        // SAFETY: Lớp cửa sổ dùng chuỗi tĩnh và hàm xử lý sống hết tiến trình.
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
             CLASS.call_once(|| {
@@ -127,7 +112,6 @@ impl Picker {
             });
             let back = GetForegroundWindow();
             let at = |i| GetSystemMetrics(i);
-            // Không có mặt vẽ nào nên cửa sổ này không đổi màu của những gì nằm dưới.
             let hwnd = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 w!("PilunePicker"),
@@ -156,7 +140,6 @@ impl Picker {
 impl Drop for Picker {
     fn drop(&mut self) {
         STATE.set(None);
-        // SAFETY: Cửa sổ của chính luồng này. App cũ có thể đã đóng, khi đó Windows bỏ qua.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
             let _ = SetForegroundWindow(self.back);
@@ -166,12 +149,10 @@ impl Drop for Picker {
 
 fn cursor() -> POINT {
     let mut p = POINT::default();
-    // SAFETY: `p` là vùng ghi hợp lệ.
     let _ = unsafe { GetCursorPos(&mut p) };
     p
 }
 
-/// Đọc quanh con trỏ rồi báo ra ngoài.
 fn look() -> Option<Color> {
     let p = cursor();
     let (on, area) = STATE.with_borrow(|s| s.as_ref().map(|(on, screen)| (on.clone(), screen.around(p.x, p.y))))?;
@@ -181,7 +162,6 @@ fn look() -> Option<Color> {
 }
 
 fn done(color: Option<Color>) {
-    // Lấy ra trước khi gọi, để mất quyền gõ ngay sau đó không báo lần nữa.
     if let Some((on, _)) = STATE.take() {
         on(Pick::Done(color));
     }
@@ -200,7 +180,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_KEYDOWN => {
             let step = |dx, dy| {
                 let p = cursor();
-                // SAFETY: Chỉ dời con trỏ một điểm ảnh theo phím người dùng vừa nhấn.
                 let _ = unsafe { SetCursorPos(p.x + dx, p.y + dy) };
             };
             let key = wp.0 as u16;
@@ -217,7 +196,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 _ => {}
             }
         }
-        // SAFETY: Chuyển tiếp thông điệp khác cho Windows.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)

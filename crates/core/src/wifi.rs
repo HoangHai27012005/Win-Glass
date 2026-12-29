@@ -1,29 +1,20 @@
-//! Trang Wi-Fi: nối mạng bằng mật khẩu, xem mật khẩu và chi tiết của mạng đang nối.
-
 use crate::app::App;
 use crate::data::{Secret, Wifi, WifiNet};
 use crate::msg::{ControlPage, Effect, Set, Sys};
 use crate::pill::FEEDBACK_MS;
 
-/// Bấm hoặc gõ trên trang Wi-Fi.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
-    /// Bấm vào một mạng trong danh sách.
     Pick(String),
     Typed(Secret),
     Join,
-    /// Hiện hoặc che chữ đang gõ.
     Reveal,
-    /// Mở hoặc gấp phần chi tiết.
     More,
-    /// Hiện hoặc che mật khẩu của mạng đang nối.
     ShowKey,
     CopyKey,
-    /// Tên của thứ được chép, và nội dung.
     Copy(&'static str, String),
 }
 
-/// Kết quả một lần nối.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tried {
     Joined,
@@ -39,11 +30,9 @@ pub struct State {
     pub more: bool,
 }
 
-/// Mạng đang nối hoặc đang chờ mật khẩu. Dòng của nó nở ra trong danh sách.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Joining {
     pub name: String,
-    /// Có ô mật khẩu. Mạng mở hoặc mạng Windows đã lưu thì không.
     pub ask: bool,
     pub key: Secret,
     pub shown: bool,
@@ -51,19 +40,15 @@ pub struct Joining {
     pub error: Option<&'static str>,
 }
 
-/// Mật khẩu của mạng đang nối. Chỉ đọc khi người dùng bấm, rời trang là quên.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum KeyView {
     #[default]
     Hidden,
-    /// Đang hỏi Windows. `true` là để chép, không hiện ra.
     Reading(bool),
     Shown(Secret),
-    /// Windows không cho đọc.
     Denied,
 }
 
-/// Tên băng tần và số kênh từ tần số giữa, tính bằng MHz.
 pub fn band(mhz: u32) -> Option<(&'static str, u32)> {
     match mhz {
         2_484 => Some(("2,4 GHz", 14)),
@@ -75,7 +60,6 @@ pub fn band(mhz: u32) -> Option<(&'static str, u32)> {
     }
 }
 
-/// Mật khẩu WPA có 8 tới 63 ký tự không dấu, hoặc là khoá 64 chữ số hệ 16.
 fn fault(key: &str) -> Option<&'static str> {
     let n = key.chars().count();
     if !key.chars().all(|c| (' '..='~').contains(&c)) {
@@ -166,7 +150,6 @@ impl App {
         if (changed || wifi.as_ref().is_none_or(|w| w.issue.is_some())) && c.wifi_ui.joining.as_ref().is_none_or(|j| !j.busy) {
             c.wifi_ui.joining = None;
         }
-        // Lượt quét sóng thỉnh thoảng sót một mạng. Đang gõ mật khẩu cho nó thì giữ dòng lại.
         if let (Some(j), Some(new)) = (&c.wifi_ui.joining, &mut wifi)
             && new.issue.is_none()
             && new.name.as_ref() != Some(&j.name)
@@ -211,7 +194,6 @@ impl App {
         };
     }
 
-    /// Rời trang thì quên mọi mật khẩu. Mạng đang nối dở vẫn nối tiếp.
     pub(crate) fn wifi_left(&mut self) {
         let ui = &mut self.control.wifi_ui;
         ui.key = KeyView::Hidden;
@@ -242,7 +224,6 @@ mod tests {
         app
     }
 
-    /// Bỏ những việc lõi tự nhờ lúc mới chạy.
     fn act(app: &mut App, what: Do) -> Vec<Effect> {
         let mut fx = app.on(1, Msg::Do(0, Action::Wifi(what)));
         fx.retain(|e| matches!(e, Effect::Set(_) | Effect::WifiKey | Effect::CopyText(_) | Effect::Sys(_)));
@@ -256,7 +237,6 @@ mod tests {
     fn joining(app: &App) -> &Joining {
         app.control.wifi_ui.joining.as_ref().unwrap()
     }
-
 
     #[test]
     fn wifi_regression_revoke() {
@@ -310,7 +290,6 @@ mod tests {
         act(&mut app, Do::Pick("Đã lưu".into()));
         app.on(2, Msg::Event(Event::WifiTried("Đã lưu".into(), Tried::WrongKey)));
         assert!(joining(&app).ask && !joining(&app).busy);
-        // Bấm lại vào dòng thì gấp vào.
         act(&mut app, Do::Pick("Đã lưu".into()));
         assert_eq!(app.control.wifi_ui.joining, None);
     }
@@ -341,7 +320,6 @@ mod tests {
         assert_eq!(joining(&app).key, Secret::default());
         app.on(4, Msg::Event(Event::WifiTried("Mới".into(), Tried::Joined)));
         assert_eq!(app.pill, Pill::Said("Đã nối Mới".into()));
-        // Đang gõ dở mà rời trang thì bỏ luôn.
         app.on(5, Msg::Do(0, Action::Open(Place::Card(Card::Control(ControlPage::Wifi)))));
         act(&mut app, Do::Pick("Mới".into()));
         app.on(6, Msg::Do(0, Action::Dismiss));
@@ -358,7 +336,6 @@ mod tests {
         act(&mut app, Do::ShowKey);
         app.on(3, Msg::Event(Event::WifiKey(None)));
         assert_eq!(app.control.wifi_ui.key, KeyView::Denied);
-        // Đổi sang mạng khác thì mật khẩu cũ không còn đúng.
         act(&mut app, Do::ShowKey);
         app.on(4, Msg::Event(Event::WifiKey(Some(Secret("bimat-123".into())))));
         app.on(5, Msg::Event(Event::Wifi(Some(Wifi { name: Some("Khác".into()), ..Wifi::default() }))));

@@ -1,7 +1,3 @@
-//! Giao diện trang Tiến trình trong thẻ Máy tính:
-//! ô tìm, chọn cột xếp (CPU/RAM/GPU), 3 nhóm Ứng dụng / Chạy nền / Windows, gộp con,
-//! khung chi tiết ngay dưới dòng đã bấm, và chế độ xem "File đang bị giữ".
-
 use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::Unix;
@@ -22,7 +18,6 @@ const INNER_W: f32 = 350.0;
 const HOVER: Color = WHITE.alpha(0.07);
 const CHIP: Color = WHITE.alpha(0.11);
 
-/// Gắn theo dõi con trỏ vào danh sách để giữ nguyên thứ tự khi người dùng đang trỏ vào.
 fn track_list(n: Node<Action>) -> Node<Action> {
     n.on(Gesture::Enter, Action::Procs(Do::Hover(true)))
         .on(Gesture::Leave, Action::Procs(Do::Hover(false)))
@@ -75,7 +70,6 @@ fn uptime_text(now_unix: Unix, started_unix: Unix) -> String {
     }
 }
 
-/// Phần nội dung của tab Tiến trình trong thẻ Máy tính (bề ngang khớp CPU/GPU/RAM: 350 px).
 pub(super) fn body(cx: &Cx) -> Node<Action> {
     let p = &cx.app.procs;
     let mut kids = vec![search_bar(cx)];
@@ -186,7 +180,6 @@ fn sort_bar(cx: &Cx) -> Node<Action> {
 }
 
 fn list_max_h(cx: &Cx) -> f32 {
-    // Chừa phần đầu đề, 4 ô tab, ô tìm và thanh xếp cột để cả thẻ nằm gọn trên màn hình và chỉ danh sách cuộn.
     (cx.screen_h() - 52.0 - 14.0 - 28.0 - 220.0).clamp(180.0, 440.0)
 }
 

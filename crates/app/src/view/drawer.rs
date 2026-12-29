@@ -1,5 +1,3 @@
-//! Full-screen App Drawer overlay with categories, A-Z jump rail, color filter, suggestions, settings, and search pill.
-
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -20,6 +18,7 @@ use pilune_ui::{Frame, RectF, Shadow};
 
 use super::home::glass_app_tile_named;
 use super::home_overlays::{blank, close_button, make_frame, pill_switch};
+use super::home_widgets::ink_on;
 use super::{Cx, ellipsis};
 
 const ICON_SZ: f32 = 56.0;
@@ -46,8 +45,6 @@ fn palette(cx: &Cx) -> Palette {
         DrawerBg::Dark => false,
         DrawerBg::Auto => luminance(cx.theme().deep) > 0.45,
     };
-    // Full-screen drawer overlay uses a translucent surface rather than stacking a second
-    // full-screen HostBackdropBrush on top of 15+ blurred Home widgets.
     if is_light {
         let dark = Color::rgb(0x111318);
         Palette {
@@ -118,7 +115,6 @@ fn responsive_cols(screen_w: f32) -> usize {
     }
 }
 
-/// Full-screen App Drawer overlay.
 pub fn drawer_overlay(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
     let pal = palette(cx);
     let home = &cx.app.home;
@@ -171,7 +167,7 @@ fn drawer_header(cx: &Cx, pal: &Palette, content_w: f32) -> Node<Action> {
                 pal.card
             };
             let fg = if active {
-                if pal.is_light { WHITE } else { BLACK }
+                ink_on(cx.theme().accent)
             } else {
                 pal.fg
             };
@@ -179,7 +175,7 @@ fn drawer_header(cx: &Cx, pal: &Palette, content_w: f32) -> Node<Action> {
                 .h(Len::Px(34.0))
                 .pad(14.0, 0.0, 14.0, 0.0)
                 .bg(bg)
-                .hover(if active { cx.theme().accent_light } else { pal.hover })
+                .hover(if active { cx.theme().accent.alpha(0.86) } else { pal.hover })
                 .radius(17.0)
                 .center()
                 .button(cat.name(), Action::Home(Do::DrawerTab(cat)))
@@ -202,7 +198,7 @@ fn drawer_header(cx: &Cx, pal: &Palette, content_w: f32) -> Node<Action> {
 
     let gear_bg = if cx.app.home.drawer_settings { cx.theme().accent } else { pal.card };
     let gear_fg = if cx.app.home.drawer_settings {
-        if pal.is_light { WHITE } else { BLACK }
+        ink_on(cx.theme().accent)
     } else {
         pal.fg
     };
@@ -210,7 +206,7 @@ fn drawer_header(cx: &Cx, pal: &Palette, content_w: f32) -> Node<Action> {
         .size(36.0, 36.0)
         .center()
         .bg(gear_bg)
-        .hover(if cx.app.home.drawer_settings { cx.theme().accent_light } else { pal.hover })
+        .hover(if cx.app.home.drawer_settings { cx.theme().accent.alpha(0.86) } else { pal.hover })
         .radius(18.0)
         .button(
             t!("Cài đặt ngăn ứng dụng", "Drawer settings"),
@@ -259,7 +255,6 @@ fn drawer_main_view(cx: &Cx, pal: &Palette, screen_w: f32, content_w: f32, body_
         })
         .collect();
 
-    // Collect unique starting letters in display order for the A-Z jump rail.
     let mut letters: Vec<char> = Vec::new();
     for app in &visible {
         let ch = letter(&app.name);
@@ -280,7 +275,7 @@ fn drawer_main_view(cx: &Cx, pal: &Palette, screen_w: f32, content_w: f32, body_
         let suggested = suggested_apps(cx, &visible, 6.min(cols));
         if !suggested.is_empty() {
             let head = row([
-                icon("f-sparkle", 14.0).color(cx.theme().accent_light),
+                icon("f-sparkle", 14.0).color(if pal.is_light { cx.theme().accent } else { cx.theme().accent_light }),
                 text(t!("Đề xuất hay dùng", "Suggested apps"), 13.0, 600).color(pal.muted),
             ])
             .gap(6.0)
@@ -316,14 +311,30 @@ fn drawer_main_view(cx: &Cx, pal: &Palette, screen_w: f32, content_w: f32, body_
     }
 
     if visible.is_empty() {
+        let mut empty_kids = vec![
+            icon("f-search", 26.0).color(pal.muted),
+            text(t!("Không tìm thấy ứng dụng phù hợp", "No matching apps found"), 14.0, 500).color(pal.muted),
+        ];
+        if !home.drawer_query.is_empty() || home.drawer_color.is_some() || home.drawer_tab != AppCategory::All {
+            let accent = cx.theme().accent;
+            let reset_btn = row([text(t!("Xóa bộ lọc", "Reset filters"), 13.0, 600).color(ink_on(accent))])
+                .h(Len::Px(34.0))
+                .pad(16.0, 0.0, 16.0, 0.0)
+                .bg(accent)
+                .hover(accent.alpha(0.86))
+                .radius(17.0)
+                .center()
+                .button(t!("Xóa bộ lọc", "Reset filters"), Action::Home(Do::DrawerClearFilters));
+            empty_kids.push(blank(1.0, 4.0));
+            empty_kids.push(reset_btn);
+        }
         sections.push(
-            row([text(t!("Không tìm thấy ứng dụng phù hợp", "No matching apps found"), 14.0, 500).color(pal.muted)])
-                .size(grid_w, 120.0)
+            col(empty_kids)
+                .size(grid_w, scroll_h.clamp(160.0, 240.0))
+                .gap(8.0)
                 .center(),
         );
     } else {
-        // Continuous POCO Launcher grid: key each row so CPU WARP splits rasterization instead of
-        // allocating one giant multi-megapixel texture for all 100-300 icons.
         let mut seen_letters: HashSet<char> = HashSet::new();
         let mut rows_nodes = Vec::new();
         for (row_idx, chunk) in visible.chunks(cols).enumerate() {
@@ -373,14 +384,14 @@ fn color_filter_strip(cx: &Cx, pal: &Palette, content_w: f32) -> Node<Action> {
     let mut chips = Vec::with_capacity(ColorBucket::ALL.len() + 1);
     chips.push(
         row([text(t!("Tất cả", "All"), 12.0, 600).color(if all_active {
-            if pal.is_light { WHITE } else { BLACK }
+            ink_on(cx.theme().accent)
         } else {
             pal.fg
         })])
         .h(Len::Px(30.0))
         .pad(12.0, 0.0, 12.0, 0.0)
         .bg(if all_active { cx.theme().accent } else { pal.card })
-        .hover(if all_active { cx.theme().accent_light } else { pal.hover })
+        .hover(if all_active { cx.theme().accent.alpha(0.86) } else { pal.hover })
         .radius(15.0)
         .center()
         .button(t!("Tất cả màu", "All colors"), Action::Home(Do::DrawerColorFilter(None))),
@@ -389,7 +400,7 @@ fn color_filter_strip(cx: &Cx, pal: &Palette, content_w: f32) -> Node<Action> {
         let is_on = active == Some(bucket);
         let dot = blank(10.0, 10.0).bg(Color::rgb(bucket.swatch_rgb())).radius(5.0);
         let fg = if is_on {
-            if pal.is_light { WHITE } else { BLACK }
+            ink_on(cx.theme().accent)
         } else {
             pal.fg
         };
@@ -399,7 +410,7 @@ fn color_filter_strip(cx: &Cx, pal: &Palette, content_w: f32) -> Node<Action> {
                 .gap(6.0)
                 .pad(10.0, 0.0, 12.0, 0.0)
                 .bg(if is_on { cx.theme().accent } else { pal.card })
-                .hover(if is_on { cx.theme().accent_light } else { pal.hover })
+                .hover(if is_on { cx.theme().accent.alpha(0.86) } else { pal.hover })
                 .radius(15.0)
                 .align(Align::Center)
                 .button(bucket.name(), Action::Home(Do::DrawerColorFilter(Some(bucket)))),
@@ -445,7 +456,6 @@ fn app_tile(cx: &Cx, pal: &Palette, app: &Installed, w: f32) -> Node<Action> {
 }
 
 fn az_rail(cx: &Cx, pal: &Palette, letters: &[char], active: Option<char>, avail_h: f32) -> Node<Action> {
-    // Keep every jump button at least 28x28 px by selecting evenly spaced anchors on short screens.
     let max_items = (avail_h / 28.0).floor().max(1.0) as usize;
     let shown: Vec<char> = if letters.len() <= max_items {
         letters.to_vec()
@@ -469,7 +479,7 @@ fn az_rail(cx: &Cx, pal: &Palette, letters: &[char], active: Option<char>, avail
         .map(|ch| {
             let is_on = active == Some(ch);
             let fg = if is_on {
-                if pal.is_light { WHITE } else { BLACK }
+                ink_on(cx.theme().accent)
             } else {
                 pal.muted
             };
@@ -477,7 +487,7 @@ fn az_rail(cx: &Cx, pal: &Palette, letters: &[char], active: Option<char>, avail
                 .size(28.0, btn_h)
                 .center()
                 .bg(if is_on { cx.theme().accent } else { pal.fg.alpha(0.0) })
-                .hover(if is_on { cx.theme().accent_light } else { pal.hover })
+                .hover(if is_on { cx.theme().accent.alpha(0.86) } else { pal.hover })
                 .radius(7.0)
                 .button(tf!("Nhảy tới chữ {}", "Jump to letter {}", ch), Action::Home(Do::DrawerLetter(ch)))
         })
@@ -517,7 +527,11 @@ fn drawer_search_pill(cx: &Cx, pal: &Palette, screen_w: f32, _content_w: f32) ->
         kids.push(clear);
     }
 
-    let pill_border = if home.drawer_searching { cx.theme().accent_light.alpha(0.72) } else { pal.border };
+    let pill_border = if home.drawer_searching {
+        (if pal.is_light { cx.theme().accent } else { cx.theme().accent_light }).alpha(0.72)
+    } else {
+        pal.border
+    };
     let pill = stack([
         blank(pill_w, SEARCH_H).bg(pal.pill_bg).radius(21.0),
         shape(UiShape::Edge { width: if home.drawer_searching { 1.4 } else { 1.0 }, value: 1.0, color: pill_border }, Len::Px(pill_w), Len::Px(SEARCH_H)).radius(21.0),

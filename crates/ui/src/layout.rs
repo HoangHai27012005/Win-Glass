@@ -1,5 +1,3 @@
-//! Tính vị trí và kích thước của cây [`crate::node::Node`].
-
 use crate::node::{Align, Kind, Len, Node, Shape};
 use crate::paint::Ink;
 
@@ -11,14 +9,12 @@ pub struct RectF {
     pub h: f32,
 }
 
-/// Vị trí tính từ góc trên trái của nút gốc; `kids` song song với danh sách con của [`Node`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Laid {
     pub rect: RectF,
     pub kids: Vec<Laid>,
 }
 
-/// Đo từ dưới lên và chia phần thừa cho `Fill` từ trên xuống.
 pub fn layout<A>(_ink: &Ink, n: &Node<A>, max_w: f32, max_h: f32) -> Laid {
     #[cfg(feature = "measure")]
     let _span = crate::measure::span("layout");
@@ -52,7 +48,6 @@ fn row_fill_weight<A>(n: &Node<A>) -> f32 {
 fn col_fill_weight<A>(n: &Node<A>) -> f32 {
     match n.h {
         Len::Fill(f) => f.max(0.0),
-        // `space()` mặc định đặt `w = Fill(1)` nhưng nếu nằm trong cột thì vẫn đẩy con cuối xuống đáy.
         Len::Fit if matches!(n.kind, Kind::Space) => 1.0,
         _ => 0.0,
     }
@@ -80,7 +75,6 @@ fn measure<A>(
     let cap_h = clamp_opt(avail_h, n.max_h);
     let known_w = resolve_known(n.w, n.max_w, cap_w, forced_w);
     let known_h = resolve_known(n.h, n.max_h, cap_h, forced_h);
-    // Cỡ đã định sẵn thì khỏi đo bên trong. Danh sách vài trăm dòng nhanh hơn hẳn nhờ chỗ này.
     if let (Some(w), Some(h)) = (known_w, known_h) {
         return (w, h);
     }
@@ -182,7 +176,6 @@ fn solve_row<A>(
         }
     };
 
-    // Bước 1: đo các con không dùng Fill theo chiều ngang.
     let mut fixed_w = 0.0_f32;
     for (i, c) in kids.iter().enumerate() {
         if row_fill_weight(c) == 0.0 {
@@ -191,7 +184,6 @@ fn solve_row<A>(
         }
     }
 
-    // Bước 2: nếu tổng con cố định vượt khung ngang, thu hẹp công bằng các con co được (như chữ).
     let budget_w = inner_w_opt.unwrap_or(inner_max_w);
     if budget_w.is_finite() && fixed_w + total_gap > budget_w + 0.01 {
         let mut unshrinkable = 0.0_f32;
@@ -239,7 +231,6 @@ fn solve_row<A>(
             .sum();
     }
 
-    // Bước 3: chia phần ngang còn trống cho các con dùng Fill.
     if total_fill > 0.0 {
         if let Some(iw) = inner_w_opt {
             let avail = (iw - fixed_w - total_gap).max(0.0);
@@ -261,7 +252,6 @@ fn solve_row<A>(
             for (i, c) in kids.iter().enumerate() {
                 if row_fill_weight(c) > 0.0 {
                     if matches!(c.kind, Kind::Space) {
-                        // Chưa biết bề rộng thì khoảng trống rộng 0, nhưng chiều cao đặt sẵn vẫn phải tính.
                         sizes[i] = measure(c, 0.0, inner_max_h, Some(0.0), cross_forced(c, inner_h_opt));
                     } else {
                         let s = measure(c, rem, inner_max_h, None, cross_forced(c, inner_h_opt));
@@ -273,7 +263,6 @@ fn solve_row<A>(
         }
     }
 
-    // Bước 4: tính chiều cao chung rồi áp giãn/Fill chiều dọc nếu cần.
     let natural_h = sizes
         .iter()
         .enumerate()
@@ -323,7 +312,6 @@ fn solve_col<A>(
         }
     };
 
-    // Bước 1: đo các con không dùng Fill theo chiều dọc.
     let mut fixed_h = 0.0_f32;
     for (i, c) in kids.iter().enumerate() {
         if col_fill_weight(c) == 0.0 {
@@ -332,7 +320,6 @@ fn solve_col<A>(
         }
     }
 
-    // Bước 2: chia phần dọc còn trống cho các con dùng Fill.
     if total_fill > 0.0 {
         if let Some(ih) = inner_h_opt {
             let avail = (ih - fixed_h - total_gap).max(0.0);
@@ -363,7 +350,6 @@ fn solve_col<A>(
         }
     }
 
-    // Bước 3: tính chiều rộng chung và áp Align::Stretch / Fill chiều ngang.
     let natural_w = sizes
         .iter()
         .enumerate()

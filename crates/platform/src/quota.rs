@@ -1,5 +1,3 @@
-//! Hỏi hạn mức AI bằng chính công cụ đã cài, hoặc qua T3 Code. Không đọc file đăng nhập nào.
-
 use crate::worker::Worker;
 use pilune_core::{
     data::{Quota, QuotaSource, QuotaState, Tool, Unix},
@@ -37,7 +35,6 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) fn job() -> Option<OwnedHandle> {
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: Job vô danh, handle mới chuyển quyền sở hữu một lần, kích thước khớp cấu trúc.
     unsafe {
         let handle = CreateJobObjectW(None, None).ok()?;
         let owned = OwnedHandle::from_raw_handle(handle.0);
@@ -53,17 +50,14 @@ pub(crate) fn job() -> Option<OwnedHandle> {
 }
 
 pub(crate) fn attach(job: &OwnedHandle, child: &Child) -> Option<()> {
-    // Tìm luồng chính bằng ảnh chụp mọi luồng của cả máy tốn gần 80 ms CPU mỗi lần khi máy nhiều tiến trình.
     windows::core::link!("ntdll.dll" "system" fn NtResumeProcess(process: HANDLE) -> i32);
     let process = HANDLE(child.as_raw_handle());
-    // SAFETY: Tiến trình vừa tạo còn treo, handle của nó có đủ quyền và còn sống suốt hai lời gọi.
     unsafe {
         AssignProcessToJobObject(HANDLE(job.as_raw_handle()), process).ok()?;
         (NtResumeProcess(process) >= 0).then_some(())
     }
 }
 
-// app-server có thể dừng ngay khi thấy EOF, phải giữ stdin tới phản hồi thứ hai.
 fn codex_rpc(mut stdin: impl Write, mut stdout: impl BufRead) -> Option<String> {
     let (init, read) = CODEX.split_once('\n')?;
     writeln!(stdin, "{init}").ok()?;
@@ -93,8 +87,6 @@ fn run(path: &Path, args: &[&str], input: &'static str, cwd: &Path) -> Option<St
     run_for(path, args, input, cwd, TIMEOUT, Instant::elapsed)
 }
 
-/// Đóng job thì Windows dừng cây tiến trình ngay sau đó chứ không trong lúc gọi. Tiến trình con của bài thử sống
-/// ít nhất 30 giây, nên tệp nhả ra trong 2 giây nghĩa là nó đã bị dừng.
 #[cfg(test)]
 pub(crate) fn released(file: &Path) -> bool {
     let end = Instant::now() + Duration::from_secs(2);
@@ -107,8 +99,6 @@ pub(crate) fn released(file: &Path) -> bool {
     true
 }
 
-// Chỉ tính hạn thử từ lúc cmd con đang giữ tệp. Thời gian Windows xếp lịch
-// để chạy cha và con không thuộc thời gian chờ đầu ra cần kiểm tra.
 #[cfg(test)]
 pub(crate) fn child_clock<'a>(
     alive: &'a Path,
@@ -453,8 +443,6 @@ impl Quotas {
         {
             return;
         }
-        // Run off the shared `worker.slow` queue and NEVER hold `self.state` mutex across subprocess I/O
-        // so UI calls to `Quotas::sync()` never block for 30-120s.
         crate::worker::aside(move || {
             struct Guard(Arc<std::sync::atomic::AtomicBool>);
             impl Drop for Guard {
@@ -483,7 +471,6 @@ fn refresh_unlocked(state_arc: &Mutex<State>, why: Why) {
         return;
     }
 
-    // Snapshot T3 decision without holding the lock during CLI execution.
     let use_t3 = {
         let mut st = state_arc.lock().unwrap();
         let time = now();
@@ -611,13 +598,11 @@ fn t3_offline(output: &str) -> bool {
         || message.contains("t3 code is not running")
 }
 
-/// Đang tiết kiệm pin, khoá máy hay xem toàn màn hình thì không tự hỏi. Người dùng tự mở thẻ hoặc bấm làm mới thì vẫn hỏi.
 fn blocked(why: Why) -> bool {
     if matches!(why, Why::CardOpened | Why::Manual) {
         return false;
     }
     let mut status = SYSTEM_POWER_STATUS::default();
-    // SAFETY: Windows ghi vào cấu trúc còn sống, truy vấn Shell không nhận con trỏ.
     unsafe {
         (GetSystemPowerStatus(&mut status).is_ok() && status.SystemStatusFlag == 1)
             || matches!(

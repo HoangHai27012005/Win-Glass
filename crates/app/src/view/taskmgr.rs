@@ -1,7 +1,3 @@
-//! Cửa sổ Trình quản lý tác vụ: Tiến trình, Hiệu năng, Lịch sử, Kết nối và Khởi động.
-//! Giao diện theo phong cách của cửa sổ Cài đặt: nền tối ngả màu chủ đề, chữ trắng, chữ phụ xám,
-//! một màu nhấn, không viền phát sáng, không gạch ngang dài.
-
 mod pages;
 
 use pilune_core::{t, tf};
@@ -24,7 +20,6 @@ use pilune_ui::node::{
 use super::cards::blank;
 use super::{Cx, ellipsis};
 
-/// Cỡ mặc định 980×660, tự co theo màn hình thấp (kể cả 520 px).
 pub const SIZE: (f32, f32) = (980.0, 660.0);
 pub const SIDE_W: f32 = 200.0;
 pub(super) const HEAD_H: f32 = 54.0;
@@ -44,15 +39,12 @@ pub(super) fn act(what: Do) -> Action {
     Action::TaskMgr(what)
 }
 
-/// Cỡ cửa sổ thực tế vừa vặn màn hình hiện tại.
 pub fn window_size(cx: &Cx) -> (f32, f32) {
     let max_w = (cx.screen_w() - 32.0).max(760.0);
     let max_h = (cx.screen_h() - 56.0).max(460.0);
     (SIZE.0.min(max_w), SIZE.1.min(max_h))
 }
 
-/// Khôi phục góc trên trái và tỉ lệ của Trình quản lý tác vụ trong vùng làm việc còn lại,
-/// bảo đảm dải tiêu đề và nút Đóng luôn nhìn thấy được sau khi rút màn hình.
 pub fn restore_pos(
     saved: Option<(i32, i32)>,
     monitors: &[(Rect, f32)],
@@ -97,7 +89,6 @@ pub fn restore_pos(
     (ox, oy, sc)
 }
 
-/// Vùng thanh cuộn của bảng đang hiển thị (toạ độ logic trong cửa sổ) để kéo thả trực tiếp từ `raw_input`.
 pub fn scrollbar_rect(cx: &Cx, tm: &TaskMgrState) -> Option<RectF> {
     let (win_w, win_h) = window_size(cx);
     let inner_w = win_w - SIDE_W - PAD * 2.0;
@@ -118,12 +109,10 @@ pub fn scrollbar_rect(cx: &Cx, tm: &TaskMgrState) -> Option<RectF> {
     })
 }
 
-/// Chiều cao khả dụng cho khung danh sách ảo của trang Tiến trình.
 pub fn list_viewport_height(win_h: f32, has_confirm: bool) -> f32 {
     table_list_bounds(win_h, has_confirm).1
 }
 
-/// Chiều cao khả dụng cho khung danh sách ảo theo từng trang.
 pub fn list_viewport_height_for(win_h: f32, page: Page, has_confirm: bool) -> f32 {
     match page {
         Page::Processes => table_list_bounds(win_h, has_confirm).1,
@@ -141,7 +130,6 @@ fn table_list_bounds(win_h: f32, has_confirm: bool) -> (f32, f32) {
     let toolbar_h = 34.0;
     let confirm_h = if has_confirm { 40.0 + 8.0 } else { 0.0 };
     let header_h = 30.0;
-    // HEAD_H + tile_h + gap(10) + toolbar_h + gap(10) + confirm_h + header_h + gap(2)
     let top = HEAD_H + tile_h + 10.0 + toolbar_h + 10.0 + confirm_h + header_h + 4.0;
     let avail = (win_h - top - 12.0).max(ROW_H * 4.0);
     let rows = (avail / ROW_H).floor().max(4.0);
@@ -295,8 +283,6 @@ pub fn taskmgr(cx: &Cx, tm: &TaskMgrState) -> N {
         .fill(Fill::Down(vec![(0.0, theme.top), (300.0, theme.surface.window_bottom)]))
 }
 
-// ---- Thanh bên trái (200 px) ----
-
 fn sidebar(cx: &Cx, tm: &TaskMgrState, win_h: f32) -> N {
     const ITEM_H: f32 = 36.0;
     const TITLE_H: f32 = 54.0;
@@ -435,8 +421,6 @@ fn header_menu_overlay(menu_bg: Color, win_w: f32, win_h: f32) -> N {
         .over()
 }
 
-// ---- Trang Tiến trình ----
-
 #[derive(Clone, Copy)]
 struct ColWidths {
     cpu: f32,
@@ -566,7 +550,6 @@ fn summary_strip(cx: &Cx, tm: &TaskMgrState, inner_w: f32, tile_h: f32) -> N {
 fn toolbar(cx: &Cx, tm: &TaskMgrState, inner_w: f32) -> N {
     let accent = cx.theme().accent;
 
-    // Ba kiểu xem: Theo app / Cây / Danh sách.
     let seg_w = 82.0;
     let picked = ViewMode::ALL.iter().position(|&v| v == tm.view).unwrap_or(0);
     let mark = blank(Len::Px(seg_w), 28.0)
@@ -592,7 +575,6 @@ fn toolbar(cx: &Cx, tm: &TaskMgrState, inner_w: f32) -> N {
     .bg(BLACK.alpha(0.30))
     .radius(10.0);
 
-    // Ô tìm kiếm (Ctrl+F).
     let input = Node::new(Kind::Input {
         hint: t!("Tìm tên, PID, đường dẫn hoặc :cổng (Ctrl+F)", "Find name, PID, path or :port (Ctrl+F)").into(),
         style: TextStyle::new(13.0, 500),
@@ -891,7 +873,6 @@ fn process_row(
     };
     name_parts.push(ellipsis(title, 13.0, if r.selected { 600 } else { 500 }).grow());
 
-    // Nhãn nhỏ cạnh tên (chỉ hiện khi bề ngang đủ chỗ để không bóp nghẹt tên).
     if content_w >= 480.0 {
         if r.badges.hung {
             name_parts.push(mini_badge(t!("Không phản hồi", "Not responding"), WARN, WARN.alpha(0.18)));
@@ -964,8 +945,6 @@ pub(super) fn virtual_scrollbar(list_h: f32, thumb_h: f32, thumb_y: f32, active:
     ])
     .size(SCROLLBAR_W, list_h)
 }
-
-// ---- Khung chi tiết bên phải (300 px, đóng mở được) ----
 
 fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
     let Some(active_key) = tm.active else {
@@ -1186,8 +1165,6 @@ fn detail_panel(cx: &Cx, tm: &TaskMgrState, w: f32, h: f32) -> N {
         .key(Key::of("tm-detail-panel"), Motion::Jump)
 }
 
-// ---- Menu bấm phải (mục nào cũng có icon) ----
-
 pub(super) fn menu_rule() -> N {
     row([blank(Len::Fill(1.0), 1.0).bg(MENU_BORDER)]).pad(6.0, 3.0, 6.0, 3.0)
 }
@@ -1209,7 +1186,6 @@ pub(super) fn menu_item(ic: &'static str, label: &str, fg: Color, trailing: Opti
         .button(label, action)
 }
 
-/// Góc trên bên trái của menu: cạnh con trỏ nếu biết, không thì cạnh hàng, luôn nằm gọn trong cửa sổ.
 pub(super) fn menu_spot(tm: &TaskMgrState, fallback: (f32, f32), menu: (f32, f32), win: (f32, f32)) -> (f32, f32) {
     let (x, y) = tm.menu_at.unwrap_or(fallback);
     (
@@ -1360,8 +1336,6 @@ fn context_menu_overlay(cx: &Cx, tm: &TaskMgrState, menu: &ContextMenu, win_w: f
         .key(Key::of("tm-ctx-menu"), Motion::Jump)
         .over()
 }
-
-// ---- Trang Hiệu năng ----
 
 fn performance_page(cx: &Cx, tm: &TaskMgrState, content_w: f32, win_h: f32) -> N {
     let inner_w = content_w - PAD * 2.0;
@@ -1722,7 +1696,6 @@ fn perf_ram_body(
         format!("{} · {}", fmt::bytes(ram.total), ram.mem_type)
     };
 
-    // Thanh phân bố RAM: Đang dùng / Để sẵn / Trống.
     let total_f = ram.total.max(1) as f32;
     let used_w = ((ram.used as f32 / total_f) * w).clamp(0.0, w);
     let standby_w = ((ram.standby as f32 / total_f) * w).clamp(0.0, (w - used_w).max(0.0));

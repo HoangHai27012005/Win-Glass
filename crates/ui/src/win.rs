@@ -1,5 +1,3 @@
-//! Cửa sổ `Windows.UI.Composition`, điều phối khung chuyển động lò xo, chuột, phím và IME.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -122,16 +120,13 @@ const LISTENER_CLASS: PCWSTR = w!("PiluneUiDisplayListener");
 const TRIM_CLASS: PCWSTR = w!("PiluneUiTrimHost");
 const WM_APP_DISPLAY_CHANGE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
-/// Thứ đang kéo được thả lên một cửa sổ khác của Pilune: `wparam` là giá trị `carry`, `lparam` là toạ độ màn hình.
 const WM_APP_DROP: u32 = WM_APP + 2;
-/// Hỏi một cửa sổ khác của Pilune có khung nào ở toạ độ màn hình `lparam` không.
 const WM_APP_COVERS: u32 = WM_APP + 3;
 
 type DropHook = Rc<dyn Fn(FileDrop)>;
 type DragHook = Rc<dyn Fn(Option<(i32, i32)>)>;
 
 thread_local! {
-    /// Các cửa sổ `Win` đang sống trên luồng này, để thả qua lại giữa thẻ và thanh.
     static HOSTS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     static DRAG_HOOKS: RefCell<HashMap<isize, DragHook>> = RefCell::new(HashMap::new());
     static DROP_HOOKS: RefCell<HashMap<isize, DropHook>> = RefCell::new(HashMap::new());
@@ -141,9 +136,7 @@ const TIMER_SETTLE: usize = 1;
 const TIMER_TIP: usize = 2;
 const TIMER_HIDDEN_DISCARD: usize = 3;
 const TIMER_THUMBS: usize = 4;
-/// Hết tràng phím mà bộ gõ gửi dồn thì mới vẽ và báo chữ mới ra ngoài.
 const TIMER_TYPED: usize = 5;
-/// Tự cuộn vùng cuộn chứa các mốc khi đang kéo một món sát mép trên hoặc dưới.
 const TIMER_SORT_SCROLL: usize = 6;
 mod paging;
 const TIMER_PAGE: usize = 7;
@@ -153,18 +146,12 @@ const TIMER_TRIM: usize = 10;
 const TRIM_DELAY_MS: u32 = 15_000;
 const TIP_DELAY_MS: u32 = 400;
 const SORT_SCROLL_MS: u32 = 16;
-/// Kéo tới sát mép trên hoặc dưới vùng cuộn trong khoảng này thì vùng đó tự cuộn.
 const SORT_SCROLL_EDGE: f32 = 36.0;
-/// Dải trên cùng của cửa sổ thường, dùng để kéo đi.
 const GRIP_H: f32 = 52.0;
 const CARRY_THRESHOLD_PX: f32 = 6.0;
-/// Kéo một món cách hàng của nó xa hơn chừng này là đã ra khỏi hàng.
 const SORT_AWAY: f32 = 64.0;
-/// Khung đang được nhấc lên to thêm chừng này.
 const LIFT: f32 = 1.05;
-/// Dán cả một file vào ô tìm thì chỉ lấy phần đầu.
 const PASTE_MAX: usize = 16_000;
-/// Con được cuộn tới cách mép khung từng này.
 const REVEAL_MARGIN: f32 = 8.0;
 
 static DPI_INIT: Once = Once::new();
@@ -180,7 +167,6 @@ fn ensure_ole() -> windows::core::Result<()> {
         if ready.get() {
             return Ok(());
         }
-        // SAFETY: Khởi tạo OLE trên luồng STA hiện tại cho `RegisterDragDrop` và `DoDragDrop`.
         unsafe { OleInitialize(None)? };
         ready.set(true);
         Ok(())
@@ -189,7 +175,6 @@ fn ensure_ole() -> windows::core::Result<()> {
 
 fn ensure_dpi_aware() {
     DPI_INIT.call_once(|| {
-        // SAFETY: Bật nhận biết DPI từng màn hình V2 cho tiến trình một lần.
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
@@ -197,13 +182,10 @@ fn ensure_dpi_aware() {
 }
 
 fn ensure_dispatcher() -> windows::core::Result<()> {
-    // Mỗi bài thử chạy trên một luồng riêng. Giữ COM sống đến khi tiến trình thử
-    // kết thúc để factory WinRT dùng chung không mất hiệu lực giữa hai luồng.
     #[cfg(test)]
     {
         static KEEP_COM: std::sync::Once = std::sync::Once::new();
         KEEP_COM.call_once(|| {
-            // SAFETY: Tăng đúng một lần cho toàn bộ vòng đời tiến trình thử.
             unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }.unwrap();
         });
     }
@@ -212,7 +194,6 @@ fn ensure_dispatcher() -> windows::core::Result<()> {
         if slot.borrow().is_some() {
             return Ok(());
         }
-        // SAFETY: Khởi tạo WinRT/COM STA trên luồng giao diện hiện tại.
         unsafe {
             let _ = RoInitialize(RO_INIT_SINGLETHREADED);
         }
@@ -222,7 +203,6 @@ fn ensure_dispatcher() -> windows::core::Result<()> {
             threadType: DQTYPE_THREAD_CURRENT,
             apartmentType: DQTAT_COM_STA,
         };
-        // SAFETY: options.dwSize khớp DispatcherQueueOptions và luồng chưa có DispatcherQueueController.
         let controller = unsafe { CreateDispatcherQueueController(options)? };
         *slot.borrow_mut() = Some(controller);
         Ok(())
@@ -230,14 +210,11 @@ fn ensure_dispatcher() -> windows::core::Result<()> {
 }
 
 fn ensure_window_classes() -> windows::core::Result<HINSTANCE> {
-    // SAFETY: GetModuleHandleW(None) trả module của tiến trình hiện tại.
     let hmodule = unsafe { GetModuleHandleW(None)? };
     let hinstance: HINSTANCE = hmodule.into();
 
     REGISTER_CLASSES.call_once(|| {
-        // SAFETY: Tải con trỏ mũi tên mặc định của hệ thống.
         let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
-        // SAFETY: Số 1 là tên của icon trong file chạy. File không có icon thì hàm báo lỗi và dùng icon trống.
         let icon = unsafe { LoadIconW(Some(hinstance), PCWSTR(1 as _)).unwrap_or_default() };
 
         let host_wc = WNDCLASSEXW {
@@ -251,7 +228,6 @@ fn ensure_window_classes() -> windows::core::Result<HINSTANCE> {
             lpszClassName: HOST_CLASS,
             ..Default::default()
         };
-        // SAFETY: host_wc có cbSize khớp kích thước struct và lpszClassName là chuỗi tĩnh hợp lệ.
         unsafe {
             RegisterClassExW(&host_wc);
         }
@@ -263,7 +239,6 @@ fn ensure_window_classes() -> windows::core::Result<HINSTANCE> {
             lpszClassName: LISTENER_CLASS,
             ..Default::default()
         };
-        // SAFETY: listener_wc hợp lệ.
         unsafe {
             RegisterClassExW(&listener_wc);
         }
@@ -275,7 +250,6 @@ fn ensure_window_classes() -> windows::core::Result<HINSTANCE> {
             lpszClassName: TRIM_CLASS,
             ..Default::default()
         };
-        // SAFETY: trim_wc hợp lệ.
         unsafe {
             RegisterClassExW(&trim_wc);
         }
@@ -298,11 +272,9 @@ fn windows_build() -> u32 {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
-    // SAFETY: info đúng kích thước và còn hiệu lực đến khi RtlGetVersion trả về.
     if unsafe { RtlGetVersion(&mut info) } == 0 { info.dwBuildNumber } else { 0 }
 }
 
-/// Thứ đang ngăn Windows hiện kính mờ, `None` là dùng được.
 pub fn glass_block() -> Option<GlassBlock> {
     glass_block_for(false)
 }
@@ -311,18 +283,15 @@ fn glass_block_for(failed: bool) -> Option<GlassBlock> {
     if !glass_supported(windows_build(), failed) {
         return Some(GlassBlock::Unsupported);
     }
-    // SAFETY: `GetSystemMetrics(SM_REMOTESESSION)` không cần con trỏ và an toàn mọi lúc.
     if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
         return Some(GlassBlock::Remote);
     }
     let mut power = SYSTEM_POWER_STATUS::default();
-    // SAFETY: `power` là vùng ghi hợp lệ. `SystemStatusFlag == 1` là đang bật tiết kiệm pin.
     if unsafe { GetSystemPowerStatus(&mut power) }.is_ok() && power.SystemStatusFlag == 1 {
         return Some(GlassBlock::Saver);
     }
     let mut val = 1u32;
     let mut size = size_of::<u32>() as u32;
-    // SAFETY: Đọc khoá DWORD `EnableTransparency` từ HKCU; không có khoá thì mặc định bật (1).
     let ok = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -337,13 +306,9 @@ fn glass_block_for(failed: bool) -> Option<GlassBlock> {
     (ok.is_ok() && val == 0).then_some(GlassBlock::Transparency)
 }
 
-/// Độ mờ Gaussian Blur mặc định cho lớp kính mờ (DIP).
 const GLASS_BLUR_AMOUNT: f32 = 18.0;
-/// Thời lượng chuyển màu nền khi đổi chủ đề (200–250 ms).
 const THEME_FADE_MS: u64 = 220;
 
-/// Hiệu ứng Gaussian Blur của Direct2D bọc trong `IGraphicsEffect` / `IGraphicsEffectD2D1Interop`
-/// để `Windows.UI.Composition` làm mờ trực tiếp `HostBackdropBrush`.
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct GaussianBlurEffect {
     name: Mutex<HSTRING>,
@@ -378,7 +343,6 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
         if name.is_null() || index.is_null() || mapping.is_null() {
             return Err(E_INVALIDARG.into());
         }
-        // SAFETY: `name` là chuỗi UTF-16 kết thúc NUL do Composition truyền vào; `index` và `mapping` đã kiểm tra khác null.
         let prop = unsafe { name.to_string() }.unwrap_or_default();
         let idx = match prop.as_str() {
             "BlurAmount" => D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
@@ -386,7 +350,6 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
             "BorderMode" => D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
             _ => return Err(E_INVALIDARG.into()),
         };
-        // SAFETY: Con trỏ đầu ra hợp lệ theo hợp đồng COM của `IGraphicsEffectD2D1Interop`.
         unsafe {
             *index = idx;
             *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
@@ -420,8 +383,6 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
     }
 }
 
-/// Hiệu ứng bão hoà màu Direct2D bọc trong `IGraphicsEffect` / `IGraphicsEffectD2D1Interop`
-/// để tăng độ rực sắc nền phía sau Kính lỏng.
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct SaturationEffect {
     name: Mutex<HSTRING>,
@@ -456,13 +417,11 @@ impl IGraphicsEffectD2D1Interop_Impl for SaturationEffect_Impl {
         if name.is_null() || index.is_null() || mapping.is_null() {
             return Err(E_INVALIDARG.into());
         }
-        // SAFETY: `name` là chuỗi UTF-16 kết thúc NUL do Composition truyền vào; `index` và `mapping` đã kiểm tra khác null.
         let prop = unsafe { name.to_string() }.unwrap_or_default();
         let idx = match prop.as_str() {
             "Saturation" => D2D1_SATURATION_PROP_SATURATION.0 as u32,
             _ => return Err(E_INVALIDARG.into()),
         };
-        // SAFETY: Con trỏ đầu ra hợp lệ theo hợp đồng COM của `IGraphicsEffectD2D1Interop`.
         unsafe {
             *index = idx;
             *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
@@ -517,7 +476,6 @@ impl GlassBrush {
                 source: AgileReference::new(&blur_source)?,
             }
             .into();
-            // Nếu driver GPU không nhận SaturationEffect thì lùi an toàn về blur thuần.
             comp.CreateEffectFactory(&sat_effect)
                 .or_else(|_| comp.CreateEffectFactory(&blur_effect))?
         } else {
@@ -536,7 +494,6 @@ impl GlassBrush {
     }
 }
 
-/// Compositor, thiết bị vẽ D3D11 WARP và `Ink`; một cái dùng chung cho cả tiến trình.
 pub struct Ui {
     compositor: Compositor,
     painter: Rc<WarpPainter>,
@@ -550,7 +507,6 @@ pub struct Ui {
     glass_failed: Cell<bool>,
     trim_hwnd: HWND,
     trim_armed: Rc<Cell<Trim>>,
-    /// Đang kéo file từ kệ ra. Chung cho mọi cửa sổ, để thả lại vào pill ở màn hình khác cũng không nhận.
     dragging_out: Arc<AtomicBool>,
 }
 
@@ -574,7 +530,6 @@ impl Ui {
         let compositor = Compositor::new()?;
         let painter = Rc::new(WarpPainter::new(&compositor, &ink.d2d)?);
 
-        // SAFETY: Tạo cửa sổ chỉ nhận tin nhắn (`HWND_MESSAGE`) để hẹn dọn bộ nhớ một lần sau 15 giây.
         let trim_hwnd = unsafe {
             CreateWindowExW(
                 Default::default(),
@@ -596,7 +551,6 @@ impl Ui {
             painter: Rc::downgrade(&painter),
             armed: trim_armed.clone(),
         }));
-        // SAFETY: Lưu con trỏ `TrimState` vào `GWLP_USERDATA`; giải phóng trong `WM_NCDESTROY`.
         unsafe {
             SetWindowLongPtrW(trim_hwnd, GWLP_USERDATA, state as isize);
         }
@@ -655,7 +609,6 @@ impl Ui {
         self.reduced_motion.get()
     }
 
-    /// Đổi độ mờ Gaussian Blur của kính mờ (DIP). Chỉ dựng lại cọ khi số thực sự đổi.
     pub fn set_glass_blur(&self, sigma: f32) -> bool {
         #[cfg(feature = "measure")]
         let _span = crate::measure::span("glass");
@@ -669,7 +622,6 @@ impl Ui {
         true
     }
 
-    /// Đổi hệ số bão hoà màu nền GPU của Kính lỏng (`1.0` giữ nguyên, `> 1.0` rực hơn). Chỉ dựng lại cọ khi đổi.
     pub fn set_glass_saturation(&self, saturation: f32) -> bool {
         #[cfg(feature = "measure")]
         let _span = crate::measure::span("glass");
@@ -687,7 +639,6 @@ impl Ui {
         self.glass_gen.get()
     }
 
-    /// Lấy (hoặc tạo một lần) cọ nền kính mờ cho toàn tiến trình. Lỗi trên hệ thống không hỗ trợ thì trả `None`.
     pub fn glass_failed(&self) -> bool {
         self.glass_failed.get()
     }
@@ -717,22 +668,17 @@ impl Ui {
         }
     }
 
-    /// Giải phóng cọ kính mờ khi người dùng tắt hoặc Windows không còn hỗ trợ.
     pub fn release_glass(&self) {
         if let Some(g) = self.glass.borrow_mut().take() {
             g.close();
         }
     }
 
-    /// Ghi nhận có mặt vẽ vừa được bỏ: hẹn dọn một lần. Đã hẹn rồi thì giữ nguyên giờ cũ, vì thanh đổi con số mỗi
-    /// giây cũng bỏ mặt vẽ, lùi hẹn theo nó thì không bao giờ tới lượt.
     pub(crate) fn schedule_trim(&self) {
         if self.trim_armed.get() != Trim::Idle {
-            // Những chữ vừa dùng chưa đủ 15 giây ở lượt dọn đầu.
             self.trim_armed.set(Trim::Again);
             return;
         }
-        // SAFETY: `trim_hwnd` sống suốt vòng đời của `Ui`.
         if unsafe { SetTimer(Some(self.trim_hwnd), TIMER_TRIM, TRIM_DELAY_MS, None) } != 0 {
             self.trim_armed.set(Trim::Armed);
         }
@@ -742,7 +688,6 @@ impl Ui {
 impl Drop for Ui {
     fn drop(&mut self) {
         self.release_glass();
-        // SAFETY: Hủy cửa sổ hẹn Trim khi `Ui` kết thúc.
         unsafe {
             if IsWindow(Some(self.trim_hwnd)).as_bool() {
                 let _ = KillTimer(Some(self.trim_hwnd), TIMER_TRIM);
@@ -760,7 +705,6 @@ unsafe extern "system" fn trim_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_TIMER if wparam.0 == TIMER_TRIM => {
-            // SAFETY: Hủy timer ngay để chỉ chạy đúng một lần, không đánh thức CPU khi rảnh.
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_TRIM);
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TrimState;
@@ -769,7 +713,6 @@ unsafe extern "system" fn trim_wnd_proc(
                 {
                     let again = (*ptr).armed.replace(Trim::Idle) == Trim::Again;
                     painter.trim(Duration::from_millis(TRIM_DELAY_MS.into()));
-                    // Chỉ hẹn bù khi có thêm mặt vẽ bị bỏ trong lúc chờ.
                     if again && SetTimer(Some(hwnd), TIMER_TRIM, TRIM_DELAY_MS, None) != 0 {
                         (*ptr).armed.set(Trim::Armed);
                     }
@@ -778,7 +721,6 @@ unsafe extern "system" fn trim_wnd_proc(
             LRESULT(0)
         }
         WM_NCDESTROY => {
-            // SAFETY: Thu hồi `Box<TrimState>` đúng một lần khi cửa sổ bị hủy.
             unsafe {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrimState;
                 if !ptr.is_null() {
@@ -788,14 +730,10 @@ unsafe extern "system" fn trim_wnd_proc(
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         }
-        // SAFETY: Chuyển tiếp thông điệp khác cho Windows.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
 
-// ---- Kiểu công khai theo hợp đồng Task 3 ----
-
-/// `Small`: `0 2 10` đen 18%. `Large`: `0 22 60` đen 42%.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Shadow {
     #[default]
@@ -806,7 +744,6 @@ pub enum Shadow {
 }
 
 impl Shadow {
-    /// Phần đệm (trái, trên, phải, dưới) theo DIP để bóng đổ không bị mép cửa sổ cắt mất.
     pub fn margin(self) -> [f32; 4] {
         match self {
             Self::None => [0.0; 4],
@@ -819,8 +756,8 @@ impl Shadow {
         match self {
             Self::None => None,
             Self::Bar(p) => Some((2., 10., (f32::from(p) * 2.55).round() as u8)),
-            Self::Small => Some((2.0, 10.0, 46)),  // 0 2 10 đen 18%
-            Self::Large => Some((22.0, 60.0, 107)), // 0 22 60 đen 42%
+            Self::Small => Some((2.0, 10.0, 46)),
+            Self::Large => Some((22.0, 60.0, 107)),
         }
     }
 }
@@ -829,21 +766,17 @@ impl Shadow {
 pub struct Frame<A> {
     pub id: Key,
     pub rect: RectF,
-    /// Trên trái, trên phải, dưới phải, dưới trái.
     pub radius: [f32; 4],
     pub fill: Fill,
     pub shadow: Shadow,
     pub opacity: f32,
-    /// Lần đầu hiện thì chảy ra từ đây.
     pub from: Option<RectF>,
-    /// Khi biến mất thì thu về đây.
     pub into: Option<RectF>,
     pub content: Node<A>,
     pub enter: Option<A>,
     pub leave: Option<A>,
 }
 
-/// Kéo thả file từ Explorer hoặc ứng dụng khác vào cửa sổ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileDrop {
     Enter,
@@ -853,21 +786,15 @@ pub enum FileDrop {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input<A> {
-    /// Dựng đúng một trang đích khi bắt đầu chuyển.
     PreparePage(usize),
     Do(A),
     FocusLost,
     Activated,
-    /// Người dùng bấm vào ô gõ khi cửa sổ đang chưa nhận phím (như bảng mở bằng rê chuột).
     WantKeys,
-    /// Cửa sổ thường bị đóng bằng Alt+F4 hoặc từ thanh.
     Close,
     Escape,
-    /// Kéo thả file từ bên ngoài vào cửa sổ đã đăng ký [`Win::accept_files`].
     FileDrop(FileDrop),
 }
-
-// ---- Nội bộ từng khung hình trong cửa sổ ----
 
 struct FadingView {
     set: LayerSet,
@@ -902,7 +829,6 @@ impl BgSurface {
     }
 }
 
-/// Nền cũ đang chờ lớp nền mới mờ chồng lên (220 ms) để chuyển màu chủ đề êm, không nháy.
 struct FadingBg {
     visual: SpriteVisual,
     brush: CompositionBrush,
@@ -956,12 +882,10 @@ struct FrameVisual<A> {
     press_track: TrackedSpring,
     opacity_until: Option<Instant>,
     exiting_until: Option<Instant>,
-    /// Đang bị kéo đi: khung nằm ở đây, chỗ của nó trong `frame` chỉ để trống chờ thả.
     held: Option<RectF>,
     scroll_gen: u64,
 }
 
-/// Tham số hình cắt bo góc cho cả bo đều `[r, r, r, r]` và notch `[0, 0, r, r]`.
 fn clip_geom_target(w_px: f32, h_px: f32, rad: [f32; 4], scale: f32) -> (Vector2, Vector2, Vector2) {
     let r_tl = (rad[0] * scale).max(0.0);
     let r_tr = (rad[1] * scale).max(0.0);
@@ -1015,8 +939,6 @@ fn attach_top_center_expr(
     Ok(())
 }
 
-/// Nền không cho nhìn xuyên qua. Chỉ nền loại này mới mờ chồng được: hai lớp trong suốt chồng nhau sẽ sậm lên
-/// rồi nhạt lại, thấy rõ nhất lúc kéo thanh chỉnh kính mờ.
 fn is_opaque(fill: &Fill) -> bool {
     match fill {
         Fill::Color(c) => c.a >= 1.0,
@@ -1169,8 +1091,6 @@ fn build_shadow_mask(
         ],
         (scale * 100.0).round() as i32,
     );
-    // Dùng mặt nạ 9 lưới cỡ `(2r+2)×(2r+2)` thay vì toàn khung để tiết kiệm ~50 lần bộ nhớ
-    // và giữ nguyên bán kính góc khi khung co giãn.
     let left = (rad[0].max(rad[3]) * scale).ceil().max(0.0);
     let right = (rad[1].max(rad[2]) * scale).ceil().max(0.0);
     let top = (rad[0].max(rad[1]) * scale).ceil().max(0.0);
@@ -1237,7 +1157,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         let root = comp.CreateContainerVisual()?;
         root.SetOpacity(frame.opacity)?;
 
-        // Bóng đổ nằm phía sau `shell_outer`.
         let shadow = comp.CreateDropShadow()?;
         let shadow_visual = comp.CreateSpriteVisual()?;
         shadow_visual.SetOffset(Vector3 { x: sx, y: sy, z: 0.0 })?;
@@ -1266,7 +1185,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         };
         root.Children()?.InsertAtTop(&shadow_visual)?;
 
-        // Khung cắt ngoài (`InsetClip`) bảo đảm cạnh phẳng (notch) sắc nét, và cung cấp `Size` cho biểu thức.
         let shell_outer = comp.CreateContainerVisual()?;
         shell_outer.SetOffset(Vector3 { x: sx, y: sy, z: 0.0 })?;
         shell_outer.SetSize(Vector2 { x: sw, y: sh })?;
@@ -1291,7 +1209,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         shell.SetClip(&clip)?;
         shell_outer.Children()?.InsertAtTop(&shell)?;
 
-        // Nền của khung: gắn biểu thức theo kích thước `shell_outer`, không vẽ lại khi đổi cỡ.
         let want_glass = matches!(frame.fill, Fill::Glass(_));
         let glass_visual = if want_glass {
             attach_glass_visual(ui, &shell_outer, &shell, Vector2 { x: sw, y: sh })
@@ -1316,7 +1233,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             shell.Children()?.InsertAtBottom(&bg_visual)?;
         }
 
-        // Nội dung lớp, luôn canh giữa mép trên theo `shell_outer.Size.X`.
         let view = LayerSet::new(
             comp,
             ui.painter(),
@@ -1340,7 +1256,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         let mut clip_size_track = TrackedSpring2::settled(start_csize);
         let mut opacity_until = None;
 
-        // Nếu có `from` (chảy ra từ cụm), chạy lò xo Mở từ `from` tới `rect` + `.v` vào.
         if !reduced && frame.from.is_some() {
             let t_pos = Vector2 { x: tx, y: ty };
             let t_size = Vector2 { x: tw, y: th };
@@ -1368,7 +1283,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
                 &Spring::Open.vector2(comp, tgt_crad, None)?,
             )?;
 
-            // Nội dung vào: scale 0.86 -> 1 quanh đỉnh giữa + mờ 0 -> 1 trong 190ms (không blur).
             view.root.SetCenterPoint(Vector3 {
                 x: view.width_px * 0.5,
                 y: 0.0,
@@ -1448,7 +1362,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         let new_hit =
             hit::build_with_root(next.id, &next.content, &new_laid, (next.rect.x, next.rect.y), scrolls);
 
-        // Khung đang bị kéo thì đứng nguyên dưới chuột, chỉ cỡ và nội dung đổi theo.
         let at = self.held.map_or((next.rect.x, next.rect.y), |h| (h.x, h.y));
         let tx = (at.0 * scale).round();
         let ty = (at.1 * scale).round();
@@ -1464,7 +1377,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             || old_rad != next.radius
             || scale_changed;
 
-        // Khung lớn lên (hoặc đang đóng thì mở lại) dùng lò xo Mở, nhỏ đi dùng lò xo Đóng.
         let old_area = old_rect.w * old_rect.h;
         let new_area = next.rect.w * next.rect.h;
         let spring = if !revived && new_area < old_area - 1.0 {
@@ -1473,7 +1385,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             Spring::Open
         };
 
-        // 1. Nền khung và lớp kính mờ phía dưới: chỉ đổi khi `fill`, `scale` hoặc độ mờ kính đổi.
         let glass_blur_changed = matches!(next.fill, Fill::Glass(_)) && self.glass_gen != ui.glass_gen();
         if next.fill != old_fill || scale_changed || glass_blur_changed {
             let want_glass = matches!(next.fill, Fill::Glass(_));
@@ -1497,7 +1408,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
                 };
                 let (brush, surf) = build_fill_brush(ui, &effective_fill, scale)?;
                 if !reduced && !scale_changed && is_opaque(&next.fill) && is_opaque(&old_fill) {
-                    // Phủ lớp nền mới mờ dần 0 -> 1 trong 220 ms trên nền cũ để đổi chủ đề mượt không nháy.
                     let new_vis = comp.CreateSpriteVisual()?;
                     new_vis.SetSize(Vector2 { x: tw, y: th })?;
                     new_vis.SetBrush(&brush)?;
@@ -1535,7 +1445,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             }
         }
 
-        // 2. Bóng đổ khung.
         if next.shadow != old_shadow || next.radius != old_rad || scale_changed {
             if let Some((off_y, blur, alpha)) = next.shadow.params() {
                 let want_key = (
@@ -1584,13 +1493,11 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             }
         }
 
-        // 3. Hình học khung (Offset, Size, CornerRadius) với giữ vận tốc giải tích.
         if geom_changed {
             let (tgt_coff, tgt_csize, tgt_crad) = clip_geom_target(tw, th, next.radius, scale);
             let t_pos = Vector2 { x: tx, y: ty };
             let t_size = Vector2 { x: tw, y: th };
 
-            // Đảm bảo shell đủ rộng chứa cả kích thước đang chuyển và đích.
             let (cur_sz, _) = self.size_track.current(now);
             self.shell.SetSize(Vector2 {
                 x: cur_sz.x.max(tw) + 64.0,
@@ -1667,7 +1574,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             }
         }
 
-        // 4. Opacity khung.
         if revived || (next.opacity - old_opacity).abs() > 1e-3 {
             if reduced {
                 jump_to(comp, &self.root, h!("Opacity"), next.opacity)?;
@@ -1679,11 +1585,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             }
         }
 
-        // 5. Nội dung khung:
-        // Khoá của nút gốc đổi là sang nội dung khác hẳn -> canh giữa mép trên và mờ chéo như `.v` và `.v.out`
-        // (không blur). Cùng khoá thì chỉ so từng lớp, dù số liệu làm khung rộng hẹp vài pixel.
         if !reduced && next.content.key != self.frame.content.key {
-            // Đóng ngay các bản mờ cũ hơn để đổi nhanh 50 lần không tích lũy mặt vẽ.
             for old_f in self.fading_views.drain(..) {
                 old_f.set.close(&self.shell);
                 discarded = true;
@@ -1705,7 +1607,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             let mut old_view = std::mem::replace(&mut self.view, new_view);
             old_view.cover_visible(comp, false);
 
-            // Chiều trượt trang con (nếu gốc đặt PageForward/PageBack) hoặc scale `.v`/`.v.out`.
             match next.content.motion {
                 Motion::PageForward | Motion::PageBack => {
                     let dx = if next.content.motion == Motion::PageForward {
@@ -1754,7 +1655,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
                     start_scalar_fade(comp, &nv, h!("Opacity"), Some(0.0), 1.0, 220, 30);
                 }
                 _ => {
-                    // `.v.out`: mờ 0 và thu nhẹ 0.94 trong 180 ms (không blur).
                     old_view.root.SetCenterPoint(Vector3 {
                         x: old_view.width_px * 0.5,
                         y: 0.0,
@@ -1765,7 +1665,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
                     start_scalar_fade(comp, &ov, h!("Scale.X"), None, 0.94, 180, 0);
                     start_scalar_fade(comp, &ov, h!("Scale.Y"), None, 0.94, 180, 0);
 
-                    // `.v`: scale 0.86 -> 1 quanh đỉnh giữa bằng lò xo khung, mờ 0 -> 1 trong 190 ms.
                     self.view.root.SetCenterPoint(Vector3 {
                         x: self.view.width_px * 0.5,
                         y: 0.0,
@@ -1889,7 +1788,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         Ok(())
     }
 
-    /// Đặt cả khung ở `(x, y)` ngay lập tức, bỏ qua chỗ của nó trong bố cục cho tới khi [`Self::let_go`].
     fn hold_at(&mut self, x: f32, y: f32, scale: f32) {
         self.held = Some(RectF { x, y, ..self.frame.rect });
         let at = Vector2 { x: (x * scale).round(), y: (y * scale).round() };
@@ -1901,7 +1799,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         }
     }
 
-    /// Thả ra: khung trượt từ dưới chuột về chỗ của nó.
     fn let_go(&mut self, comp: &Compositor, scale: f32, reduced: bool) {
         self.held = None;
         let RectF { x, y, .. } = self.frame.rect;
@@ -2025,7 +1922,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         best
     }
 
-    /// Còn cách chỗ đích một khoảng nhìn thấy được.
     fn is_travelling(&self, now: Instant) -> bool {
         [&self.pos_track, &self.size_track].iter().any(|t| {
             let (at, _) = t.current(now);
@@ -2042,7 +1938,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
         if let Some(into) = self.frame.into {
             r = rect_union(r, into);
         }
-        // Dư nhẹ khi lò xo Mở nảy vượt biên (~3%), sẽ thu về đúng mép khi đứng yên.
         let ox = (r.w * 0.04).max(8.0);
         let oy = (r.h * 0.04).max(8.0);
         RectF {
@@ -2116,7 +2011,6 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
     }
 }
 
-/// Khung không cập nhật được thì đứng hình ở trạng thái cũ, nên lúc thử phải lộ ra ngay.
 fn updated(result: windows::core::Result<bool>) -> bool {
     debug_assert!(result.is_ok(), "không cập nhật được khung: {result:?}");
     result.unwrap_or(false)
@@ -2170,7 +2064,6 @@ fn find_key_rect<A>(
     None
 }
 
-/// Vị trí của con mà một nút cuộn muốn cho thấy, tính từ đầu nội dung.
 struct Want {
     follow_end: bool,
     turn: u32,
@@ -2179,7 +2072,6 @@ struct Want {
     y1: f32,
     view_h: f32,
     max: f32,
-    /// Trong nút có ảnh cửa sổ. Ảnh không trượt theo lò xo được nên cả nút phải nhảy tới nơi.
     live: bool,
 }
 
@@ -2198,7 +2090,6 @@ impl Want {
     }
 }
 
-/// Mọi nút cuộn trong cây, kèm con mà nút đó muốn cho thấy.
 fn find_scrolls<A>(n: &Node<A>, l: &Laid, out: &mut Vec<(Key, Option<Want>)>) {
     if n.scroll
         && let Some(key) = n.key
@@ -2236,9 +2127,7 @@ fn has_window<A>(n: &Node<A>) -> bool {
     }
 }
 
-/// Chữ trong clipboard. App khác đang giữ clipboard thì thôi, không chờ.
 pub fn clipboard_text(hwnd: HWND) -> Option<String> {
-    // SAFETY: Vùng nhớ chỉ đọc giữa `GlobalLock` và `GlobalUnlock`, không quá `GlobalSize`, trước khi đóng clipboard.
     unsafe {
         OpenClipboard(Some(hwnd)).ok()?;
         let text = GetClipboardData(CF_UNICODETEXT.0.into()).ok().and_then(|h| {
@@ -2248,7 +2137,6 @@ pub fn clipboard_text(hwnd: HWND) -> Option<String> {
                 return None;
             }
             let all = std::slice::from_raw_parts(p, GlobalSize(mem) / 2);
-            // Mỗi ký tự dài nhất hai đơn vị, nên không cần giải mã cả file.
             let end = all.iter().take(PASTE_MAX * 4).take_while(|c| **c != 0).count();
             let text = String::from_utf16_lossy(&all[..end]);
             _ = GlobalUnlock(mem);
@@ -2259,10 +2147,8 @@ pub fn clipboard_text(hwnd: HWND) -> Option<String> {
     }
 }
 
-/// Chép chữ đang bôi đen trong ô gõ.
 fn set_clipboard_text(hwnd: HWND, text: &str) {
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    // SAFETY: Vùng nhớ đủ chỗ cho `units`, ghi giữa `GlobalLock` và `GlobalUnlock`. Đặt vào clipboard xong thì Windows giữ nó.
     unsafe {
         if OpenClipboard(Some(hwnd)).is_err() {
             return;
@@ -2282,11 +2168,9 @@ fn set_clipboard_text(hwnd: HWND, text: &str) {
 }
 
 fn escape_down() -> bool {
-    // SAFETY: Chỉ đọc trạng thái phím. Thanh không bao giờ giữ bàn phím nên không nhận được `WM_KEYDOWN`.
     unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) < 0 }
 }
 
-/// Món mà chuột đang ở gần nhất trong cùng nhóm. `None` khi đó chính là chỗ của món đang kéo.
 fn sort_near<A>(st: &WinState<A>, id: u64, group: u64, x: f32, y: f32, bounded_x: bool) -> Option<Sorted> {
     let sp = st.active_press.as_ref()?.sort.as_ref()?;
     let exclude_self = matches!(sp.last, Some(Sorted::Away | Sorted::Over(_)));
@@ -2303,7 +2187,6 @@ fn sort_near<A>(st: &WinState<A>, id: u64, group: u64, x: f32, y: f32, bounded_x
         .filter(|n| !matches!(n, Sorted::Near(near, _) | Sorted::Over(near) if *near == id))
 }
 
-/// Bước cuộn tự động khi kéo tới gần mép trên hoặc dưới (`SORT_SCROLL_EDGE`) của vùng cuộn.
 fn edge_scroll_delta(rect: RectF, x: f32, y: f32, cur: f32, max: f32) -> f32 {
     if max <= 0.0 || x < rect.x || x > rect.x + rect.w || y < rect.y || y > rect.y + rect.h {
         return 0.0;
@@ -2325,33 +2208,27 @@ fn edge_scroll_delta(rect: RectF, x: f32, y: f32, cur: f32, max: f32) -> f32 {
     }
 }
 
-/// Chỗ gần `(x, y)` nhất trong các món xếp thành một hay nhiều hàng.
 fn nearest(marks: &[(u64, RectF)], x: f32, y: f32, bounded_x: bool, away: f32, nest: bool) -> Option<Sorted> {
     let off_x = |r: RectF| (r.x - x).max(x - r.x - r.w).max(0.0);
     let off_y = |r: RectF| (r.y - y).max(y - r.y - r.h).max(0.0);
     let same_row = |a: RectF, b: RectF| a.y < b.y + b.h && b.y < a.y + a.h;
-    // Hàng gần nhất trước, rồi mới tới món gần nhất trong hàng đó: một hàng thì chỉ còn xét chiều ngang.
     let row = marks.iter().min_by(|a, b| off_y(a.1).total_cmp(&off_y(b.1)))?.1;
     let in_row = || marks.iter().filter(|m| same_row(m.1, row));
     let &(near, r) = in_row().min_by(|a, b| off_x(a.1).total_cmp(&off_x(b.1)))?;
     if off_y(r) > away || (bounded_x && off_x(r) > away) {
         return Some(Sorted::Away);
     }
-    // Phần giữa của món cùng hàng: báo `Over` để giữ đủ lâu thì gộp thành nhóm.
     if nest && off_y(r) <= 6.0 && x >= r.x + r.w * 0.25 && x <= r.x + r.w * 0.75 {
         return Some(Sorted::Over(near));
     }
-    // Món chiếm trọn một hàng giữa các hàng khác thì trước hay sau là ở trên hay ở dưới nó.
     let after = if in_row().count() == 1 && marks.len() > 1 { y > r.y + r.h * 0.5 } else { x > r.x + r.w * 0.5 };
     Some(Sorted::Near(near, after))
 }
 
-/// Phần cửa sổ mà một khung đang được nhấc lên chiếm, kể cả bóng đổ.
 fn lifted_rect(r: RectF) -> RectF {
     RectF { x: r.x - 32.0, y: r.y - 24.0, w: r.w + 64.0, h: r.h + 64.0 }
 }
 
-/// Nút có [`crate::node::Sort`] mang mã `id` trong nhóm `group`.
 fn find_sort<'a, A>(
     n: &'a Node<A>,
     l: &'a Laid,
@@ -2420,14 +2297,11 @@ fn find_node_by_rect_rec<'a, A>(
     None
 }
 
-// ---- Lớp phụ (rê chuột, vòng chọn phím, tooltip, bóng kéo thả, ô gõ IME) ----
-
 struct HoverOverlay {
     root: ContainerVisual,
     visual: ShapeVisual,
     geom: CompositionRoundedRectangleGeometry,
     visible: bool,
-    /// Chỗ, vùng cắt, góc bo, màu và tỉ lệ đang vẽ.
     drawn: Option<(RectF, Option<RectF>, f32, Color, f32)>,
 }
 
@@ -2601,7 +2475,6 @@ impl FocusRingOverlay {
     }
 }
 
-/// Dùng chung cho lớp chú giải thật và ảnh kiểm tra ngoại tuyến.
 pub fn tip_layout(label: &str, anchor: RectF, bounds: RectF) -> (RectF, TextStyle) {
     let style = TextStyle { lines: if label.contains('\n') { 3 } else { 1 }, ..TextStyle::new(13., 500) };
     let max = (bounds.w - 32.).clamp(4., if style.lines == 1 { 240. } else { 320. });
@@ -2637,7 +2510,6 @@ impl TipOverlay {
         let pad_y = 6.0;
         let bg = Color::rgb(0x2b2b2e);
         let (surface, pw, ph) = ui.painter().paint_surface(w, h, LAYER_PAD_PX, scale, &|rt| {
-            // SAFETY: Vẽ hộp tooltip bo góc 10 px và chữ trắng 13 px.
             unsafe {
                 if let Some(b) = solid_brush(rt, bg) {
                     rt.FillRoundedRectangle(
@@ -2842,7 +2714,6 @@ impl GhostOverlay {
 }
 
 struct InputOverlay {
-    /// Khung hoặc phần cuộn chứa ô gõ, nên chữ bị cắt, mờ và trượt cùng ô.
     parent: ContainerVisual,
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
@@ -2882,20 +2753,15 @@ struct InputFieldState {
     style: TextStyle,
     text: String,
     caret: usize,
-    /// Đầu kia của đoạn đang bôi đen.
     anchor: Option<usize>,
     comp: String,
     high_surrogate: Option<u16>,
-    /// Chữ đã báo ra ngoài lần cuối, chỉ cho ô báo từng thay đổi.
     told: String,
-    /// `Live::turn` đã làm theo.
     turn: u32,
-    /// Bỏ `WM_CHAR` kế tiếp khi phím ký tự (như Dấu cách hoặc 1..9) đã được xử lý làm phím tắt ở `WM_KEYDOWN`.
     skip_char: Option<u16>,
 }
 
 impl InputFieldState {
-    /// Bên ngoài vừa tự đổi nội dung thì ô hiện theo.
     fn give(&mut self, value: &str, turn: u32) {
         if turn != self.turn {
             self.turn = turn;
@@ -2907,7 +2773,6 @@ impl InputFieldState {
         }
     }
 
-    /// Đoạn đang bôi đen.
     fn selected(&self) -> Option<(usize, usize)> {
         let a = self.anchor.filter(|&a| a != self.caret)?;
         Some((a.min(self.caret), a.max(self.caret)))
@@ -2918,7 +2783,6 @@ impl InputFieldState {
         Some(&self.text[self.char_to_byte(from)..self.char_to_byte(to)])
     }
 
-    /// Bỏ đoạn đang bôi đen. Nhiều bộ gõ sửa dấu bằng cách bôi đen chữ cũ rồi gõ đè.
     fn cut_selected(&mut self) -> bool {
         let range = self.selected();
         self.anchor = None;
@@ -2928,21 +2792,17 @@ impl InputFieldState {
         true
     }
 
-    /// Dời con trỏ, giữ Shift thì bôi đen theo.
     fn move_to(&mut self, caret: usize, shift: bool) {
         self.anchor = shift.then(|| self.anchor.unwrap_or(self.caret));
         self.caret = caret.min(self.text.chars().count());
     }
 
-    /// Chữ để báo ra ngoài, gồm cả phần đang soạn, vì bộ gõ của Windows soạn nguyên một từ rồi mới chốt.
-    /// Bộ gõ để ở "Unicode tổ hợp" gửi dấu rời, ghép lại để tìm và lưu cho đúng.
     fn value(&self) -> String {
         let at = self.char_to_byte(self.caret);
         let all = [&self.text[..at], &self.comp, &self.text[at..]].concat();
         if all.contains(|c| ('\u{300}'..='\u{36f}').contains(&c)) { crate::text::joined(&all) } else { all }
     }
 
-    /// Xoá tới đầu từ, như Ctrl+Backspace ở mọi nơi khác.
     fn delete_word(&mut self) {
         if self.cut_selected() {
             return;
@@ -3023,7 +2883,6 @@ struct TargetRef {
 struct ActivePress<A> {
     target: TargetRef,
     layer_key: Option<Key>,
-    /// Vùng nút và hành động lúc bắt đầu nhấn: hàng đổi chỗ giữa lúc nhấn và lúc thả vẫn mở đúng nút đã nhấn.
     down_rect: RectF,
     click: Option<A>,
     frame_press: bool,
@@ -3033,7 +2892,6 @@ struct ActivePress<A> {
     sort: Option<SortPress<A>>,
 }
 
-/// Một món [`crate::node::Sort`] đang bị nhấn hoặc đang được kéo.
 struct SortPress<A> {
     id: u64,
     group: u64,
@@ -3041,16 +2899,10 @@ struct SortPress<A> {
     nest: bool,
     away: f32,
     down: (f32, f32),
-    /// Các khung đi theo chuột và chỗ của chúng lúc bắt đầu kéo. Trống là dùng bóng.
     held: Vec<(Key, RectF)>,
-    /// Bước báo gần nhất. `None` là chưa kéo đủ xa.
     last: Option<Sorted>,
 }
 
-// ---- Trạng thái bên trong cửa sổ `Win<A>` ----
-
-/// Chỉ báo một lần, dù Composition và hẹn giờ cùng hoàn tất. Callback của Composition
-/// giữ tham chiếu yếu để cửa sổ đóng hoặc bị huỷ không giữ lại hàng đợi.
 struct FirstFrame {
     until: Instant,
     ready: AtomicBool,
@@ -3065,8 +2917,6 @@ impl FirstFrame {
             ready: AtomicBool::new(false),
             wake: Box::new(wake),
         });
-        // SetTimer có mức tối thiểu 10 ms, đã hơn một khung ở 180 Hz. Chỉ hẹn một lần
-        // lúc mở lớp phủ, không chặn luồng vẽ và không giữ luồng chờ lúc nghỉ.
         let pending = Arc::downgrade(&frame);
         std::thread::Builder::new().name("wait-frame".into()).spawn(move || {
             std::thread::sleep(until.saturating_duration_since(Instant::now()));
@@ -3086,13 +2936,11 @@ struct WinState<A> {
     scale: f32,
     visible: bool,
     compact: bool,
-    /// Chỗ trống giữ sẵn phía trên nội dung của lớp phủ thu gọn. 0 là ôm khít.
     drag_room: f32,
     first_commit: Option<Arc<FirstFrame>>,
     discarded_while_hidden: bool,
     saved_frames: Vec<Frame<A>>,
     hwnd_rect: RECT,
-    /// Phần cửa sổ được vẽ và nhận chuột, theo toạ độ màn hình. Ngoài phần này thì chuột rơi xuống app bên dưới.
     area: RECT,
     frames: Vec<FrameVisual<A>>,
     exiting_frames: Vec<FrameVisual<A>>,
@@ -3100,10 +2948,8 @@ struct WinState<A> {
     scroll_gen: u64,
     tracking_mouse: bool,
     hovered_frame: Option<Key>,
-    /// Khung đang được báo chỗ của chuột, xem [`Node::follow`].
     following: Option<(Key, Follow<A>)>,
     hovered_target: Option<TargetRef>,
-    /// Chỗ con chuột ở lần rê gần nhất.
     pointer: (f32, f32),
     tip_pending: Option<(TargetRef, String, RectF)>,
     tip_overlay: Option<TipOverlay>,
@@ -3116,10 +2962,8 @@ struct WinState<A> {
     ghost: Option<GhostOverlay>,
     input_state: Option<InputFieldState>,
     input_overlay: Option<InputOverlay>,
-    /// Số `turn` đã làm theo của từng nút cuộn.
     reveals: HashMap<Key, (u32, f32)>,
     thumbs: Thumbs,
-    /// Có khung chứa ảnh cửa sổ còn đang trượt: đứng yên rồi mới đặt ảnh, vì ảnh không đi theo khung được.
     thumbs_wait: bool,
     cursor: CursorKind,
     wheel_accum: i32,
@@ -3135,9 +2979,7 @@ struct WinInner<A> {
     ui: Rc<Ui>,
     hwnd: HWND,
     takes_keys: Cell<bool>,
-    /// Cửa sổ thường: có trong Alt+Tab, kéo đi được, không nằm đè lên app khác. Khung duy nhất của nó đặt ở (0, 0).
     framed: bool,
-    /// Desktop-level window pinned strictly to `HWND_BOTTOM`.
     desktop: bool,
     host_backdrop: Cell<bool>,
     file_drop_registered: Cell<bool>,
@@ -3147,7 +2989,6 @@ struct WinInner<A> {
     state: RefCell<WinState<A>>,
 }
 
-/// Khối lưu trong `GWLP_USERDATA` để định tuyến WndProc về đúng `WinInner<A>` mà không dính kiểu tĩnh.
 struct WndDispatch {
     target: DesktopWindowTarget,
     handle: Box<dyn Fn(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>>,
@@ -3162,7 +3003,6 @@ impl<A: Clone + PartialEq + 'static> Drop for Win<A> {
         HOSTS.with_borrow_mut(|h| h.retain(|w| *w != self.inner.hwnd));
         DRAG_HOOKS.with_borrow_mut(|m| m.remove(&(self.inner.hwnd.0 as isize)));
         DROP_HOOKS.with_borrow_mut(|m| m.remove(&(self.inner.hwnd.0 as isize)));
-        // Giải phóng toàn bộ mặt vẽ Composition trước khi đóng HWND.
         {
             let mut st = self.inner.state.borrow_mut();
             let mut discarded = false;
@@ -3198,7 +3038,6 @@ impl<A: Clone + PartialEq + 'static> Drop for Win<A> {
                 self.inner.ui.schedule_trim();
             }
         }
-        // SAFETY: Kiểm tra IsWindow trước khi DestroyWindow; WM_NCDESTROY sẽ giải phóng WndDispatch.
         unsafe {
             if self.inner.file_drop_registered.replace(false) && IsWindow(Some(self.inner.hwnd)).as_bool() {
                 let _ = RevokeDragDrop(self.inner.hwnd);
@@ -3223,13 +3062,10 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         Self::build_mode(ui, takes_keys, None, false, on)
     }
 
-    /// Cửa sổ thường của app, ví dụ Cài đặt. Bóng và góc bo do Windows vẽ, 52 px trên cùng dùng để kéo.
     pub fn window(ui: &Rc<Ui>, title: &str, on: impl Fn(Input<A>) + 'static) -> windows::core::Result<Self> {
         Self::build_mode(ui, true, Some(title), false, on)
     }
 
-    /// Desktop-level window pinned at the bottom of Z-order (`HWND_BOTTOM`) above the wallpaper.
-    /// Keeps top-level composition so `HostBackdropBrush` blurs the real Windows desktop behind it.
     pub fn desktop(
         ui: &Rc<Ui>,
         on: impl Fn(Input<A>) + 'static,
@@ -3258,7 +3094,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
         let title = HSTRING::from(title.unwrap_or_default());
 
-        // SAFETY: HOST_CLASS đã được đăng ký qua ensure_window_classes().
         let hwnd = unsafe {
             CreateWindowExW(
                 ex_style,
@@ -3284,7 +3119,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         )> {
             let comp = ui.compositor();
             let interop: ICompositorDesktopInterop = comp.cast()?;
-            // SAFETY: hwnd thuộc luồng hiện tại đã có DispatcherQueueController.
             let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true)? };
             let root = comp.CreateContainerVisual()?;
             root.SetSize(Vector2 { x: 1.0, y: 1.0 })?;
@@ -3300,7 +3134,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         let (target, host_root, hover_overlay, focus_ring) = match setup {
             Ok(v) => v,
             Err(e) => {
-                // SAFETY: Dọn HWND vừa tạo nếu gắn Composition thất bại.
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -3377,19 +3210,16 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             }),
         });
         let raw = Rc::into_raw(dispatch);
-        // SAFETY: Lưu con trỏ `WndDispatch` vào `GWLP_USERDATA`; thu hồi đúng một lần trong `WM_NCDESTROY`.
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
         }
         HOSTS.with_borrow_mut(|h| h.push(hwnd));
         if framed {
             let (round, dark, frame) = (DWMWCP_ROUND, BOOL(1), MARGINS { cyTopHeight: 1, ..Default::default() });
-            // SAFETY: Cửa sổ vừa tạo, các giá trị sống qua lời gọi. Không đặt được thì chỉ mất bóng hoặc góc bo.
             unsafe {
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4);
                 let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
                 let _ = DwmExtendFrameIntoClientArea(hwnd, &frame);
-                // Tính lại khung sau khi đã có chỗ xử lý WM_NCCALCSIZE, để thanh tiêu đề gốc biến mất.
                 let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
             }
         }
@@ -3401,7 +3231,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         let _ = self.inner.raw.set(Box::new(handle));
     }
 
-    /// Số byte BGRA theo kích thước lớp nội dung, kể cả lớp đang mờ dần.
     pub fn layer_bytes(&self) -> usize {
         let st = self.inner.state.borrow();
         st.pages.as_ref().map_or(0, paging::Pages::bytes) + st.frames.iter().chain(&st.exiting_frames).map(|f| {
@@ -3413,7 +3242,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         self.inner.hwnd
     }
 
-    /// Chỉ báo khi đổi đích kéo, không nhận nội dung thả trên thanh hoặc ô xem trước.
     pub fn drag_hover(&self, enabled: bool, map: fn(Option<&A>) -> A) {
         let key = self.inner.hwnd.0 as isize;
         DRAG_HOOKS.with_borrow_mut(|hooks| {
@@ -3446,12 +3274,9 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         });
     }
 
-    /// Đăng ký cửa sổ nhận kéo thả file (`CF_HDROP`) qua `RegisterDragDrop`.
-    /// Trả về `IDropTarget` đã đăng ký để kiểm thử có thể gọi thẳng các hàm kéo thả.
     pub fn accept_files(&self) -> windows::core::Result<IDropTarget> {
         ensure_ole()?;
         if self.inner.file_drop_registered.replace(false) {
-            // SAFETY: Huỷ bản đăng ký cũ trước khi đăng ký lại trên cùng cửa sổ.
             unsafe {
                 let _ = RevokeDragDrop(self.inner.hwnd);
             }
@@ -3475,7 +3300,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             accepted: AtomicBool::new(false),
         }
         .into();
-        // SAFETY: `self.inner.hwnd` thuộc luồng STA hiện tại đã `OleInitialize`; `Drop` của `Win` sẽ gọi `RevokeDragDrop`.
         if let Err(e) = unsafe { RegisterDragDrop(self.inner.hwnd, &target) } {
             DROP_HOOKS.with_borrow_mut(|m| m.remove(&key));
             return Err(e);
@@ -3484,7 +3308,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         Ok(target)
     }
 
-    /// Góc trên trái màn hình (pixel thật) và tỉ lệ hiển thị (`1.0` = 100%).
     pub fn origin(&self, x: i32, y: i32, scale: f32) {
         let s = if scale > 0.0 && scale.is_finite() {
             scale
@@ -3509,8 +3332,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
     }
 
-    /// Cập nhật một cụm độc lập trên thanh, giữ nguyên khung và thứ tự lớp.
-    /// Không dùng cho khung chứa ô nhập liệu, cửa sổ con hoặc vùng cuộn.
     pub fn replace_fixed(&self, mut next: Frame<A>) -> bool {
         let mut st = self.inner.state.borrow_mut();
         let WinState { frames, scale, scrolls, .. } = &mut *st;
@@ -3524,8 +3345,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         true
     }
 
-    /// Chỉ dùng với các cột trang trí trong hàng cao cố định. Nếu lớp vừa
-    /// bị thu hồi hoặc đang lật trang thì bên gọi dựng lại theo đường thường.
     pub fn centered_heights(&self, frame: Key, heights: &[(Key, f32)]) -> bool {
         let ui = &self.inner.ui;
         let mut st = self.inner.state.borrow_mut();
@@ -3536,12 +3355,10 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             .is_some_and(|f| f.view.centered_heights(ui.compositor(), heights).unwrap_or(false))
     }
 
-    /// So sánh với lần trước rồi chuyển động tới.
     pub fn set(&self, frames: Vec<Frame<A>>) {
         self.inner.apply_frames(frames, false);
     }
 
-    /// Chỉ áp dụng nhịp trượt trong lượt dựng thanh này.
     pub fn set_slide(&self, frames: Vec<Frame<A>>, percent: u16) {
         let ui = &self.inner.ui;
         let reduced = ui.is_reduced_motion();
@@ -3553,7 +3370,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         ui.reduced_motion(reduced);
     }
 
-    /// Đổi tỉ lệ hiển thị và cập nhật khung trong một lượt, không nháy hay nhảy vị trí cửa sổ.
     pub fn rescale(&self, scale: f32, frames: Vec<Frame<A>>) {
         let s = if scale > 0.0 && scale.is_finite() { scale } else { 1.0 };
         let scale_changed = {
@@ -3569,8 +3385,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         self.inner.state.borrow().visible
     }
 
-    /// Chốt lúc còn ẩn để lớp phủ game chỉ chiếm phần có nội dung và bóng. Bỏ thu gọn thì làm ngay cả khi đang hiện,
-    /// không thì game đóng lúc Start còn mở là pill kẹt thu gọn, lần nở nào cũng phải dời góc cửa sổ.
     pub fn compact_overlay(&self, compact: bool) {
         let mut st = self.inner.state.borrow_mut();
         if (!st.visible || !compact) && !self.inner.framed && st.compact != compact {
@@ -3580,19 +3394,14 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
     }
 
-    /// Lớp phủ thu gọn chứa món kéo được: giữ sẵn `room` phía trên và ghim mép trái vào mép màn hình,
-    /// để kéo một món không phải dời góc cửa sổ từng pixel. Phần trống nằm ngoài vùng cửa sổ nên không chặn chuột.
     pub fn drag_room(&self, room: f32) {
         self.inner.state.borrow_mut().drag_room = room;
     }
 
-    /// Chờ Composition nhận lớp phủ đầu tiên nhưng vẫn cho luồng giao diện nhận phím thả Alt.
-    /// Mỗi lần mở có cờ riêng, nên phản hồi muộn không thể mở lại bảng đã huỷ.
     pub fn first_frame_ready(&self, wake: impl Fn() + Send + Sync + 'static) -> bool {
         let mut st = self.inner.state.borrow_mut();
         if st.visible || !st.compact { return true; }
         if let Some(frame) = &st.first_commit {
-            // Nếu đang có tin khác thì kiểm tra luôn trên lượt dựng này.
             return frame.ready.load(Ordering::Acquire) || Instant::now() >= frame.until;
         }
         self.inner.sync_hwnd_bounds(&mut st, true);
@@ -3603,7 +3412,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 if let Some(frame) = pending.upgrade() { frame.signal(); }
             })
         });
-        // Khi thiết bị vẽ vừa bị đặt lại, vẫn để người dùng mở bảng theo đường thông thường.
         if sent.is_err() { return true; }
         st.first_commit = Some(ready);
         false
@@ -3620,7 +3428,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 frame.view.cover_visible(self.inner.ui.compositor(), on);
             }
             if on {
-                // SAFETY: Huỷ bộ hẹn bỏ mặt vẽ khi mở lại trước 15 giây.
                 unsafe {
                     let _ = KillTimer(Some(self.inner.hwnd), TIMER_HIDDEN_DISCARD);
                 }
@@ -3634,7 +3441,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 (SW_SHOWNOACTIVATE, saved)
             } else {
                 st.visible = false;
-                // Dọn trạng thái tương tác tạm và hẹn bỏ mặt vẽ sau 15 giây nếu vẫn ẩn.
                 self.inner.reset_pages(&mut st);
                 st.thumbs.clear();
                 st.hovered_frame = None;
@@ -3657,7 +3463,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 st.sort_scroll_timer = false;
                 st.following = None;
                 st.tracking_mouse = false;
-                // SAFETY: Huỷ timer tooltip, tự cuộn và đặt timer bỏ mặt vẽ sau 15 giây.
                 unsafe {
                     let _ = KillTimer(Some(self.inner.hwnd), TIMER_TIP);
                     let _ = KillTimer(Some(self.inner.hwnd), TIMER_SORT_SCROLL);
@@ -3681,8 +3486,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
             st.visible = true;
             self.inner.sync_thumbs(&mut st);
         }
-        // Gọi ShowWindow ngoài `borrow_mut` để tránh tái nhập WndProc.
-        // SAFETY: Hiện (không cướp tiêu điểm) hoặc ẩn cửa sổ thuộc tiến trình hiện tại.
         unsafe {
             let _ = ShowWindow(self.inner.hwnd, show_cmd);
         }
@@ -3691,9 +3494,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
     }
 
-    /// Places this window at the bottom of Z-order (`HWND_BOTTOM`) without moving, resizing, or activating it.
     pub fn send_to_bottom(&self) {
-        // SAFETY: Reorder a window owned by the current process without stealing focus.
         unsafe {
             let _ = SetWindowPos(
                 self.inner.hwnd,
@@ -3707,14 +3508,11 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
     }
 
-    /// Cho phép hay thôi lấy quyền gõ khi được bấm. Bảng mở bằng rê chuột thì không, mở bằng cách bấm thì có.
     pub fn takes_keys(&self, on: bool) {
         self.inner.takes_keys.set(on);
     }
 
-    /// Đưa cửa sổ thường lên trước, kể cả khi đang thu nhỏ.
     pub fn bring(&self) {
-        // SAFETY: Cửa sổ thuộc tiến trình hiện tại.
         unsafe {
             let _ = ShowWindow(self.inner.hwnd, SW_SHOWNORMAL);
         }
@@ -3722,7 +3520,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
     }
 
     fn foreground(&self) {
-        // SAFETY: Tin chuột rỗng không di chuyển hay bấm chuột, cửa sổ thuộc luồng này.
         unsafe {
             #[cfg(not(test))]
             {
@@ -3736,7 +3533,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
     }
 
     pub fn minimize(&self) {
-        // SAFETY: Cửa sổ thuộc tiến trình hiện tại.
         unsafe {
             let _ = ShowWindow(self.inner.hwnd, SW_MINIMIZE);
         }
@@ -3748,14 +3544,11 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
         self.foreground();
         let mut st = self.inner.state.borrow_mut();
-        // Bảng nhiều trang nhận phím mũi tên cho tới khi người dùng bấm vào ô nhập.
         if st.pages.is_none() {
             self.inner.autofocus_input(&mut st);
         }
     }
 
-    /// Đưa focus bàn phím về cửa sổ desktop mà không bật `takes_keys`,
-    /// để `WM_WINDOWPOSCHANGING` vẫn ghim cửa sổ ở `HWND_BOTTOM` trong khi vẫn nhận phím mũi tên.
     pub fn focus_desktop(&self) {
         if !self.inner.desktop {
             return;
@@ -3763,8 +3556,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         self.foreground();
     }
 
-    /// Cuộn vùng cuộn đầu tiên trong khung cuối cùng có thể cuộn thêm `delta_y` pixel logic.
-    /// Trả về `true` nếu vị trí cuộn thay đổi.
     pub fn scroll_by(&self, delta_y: f32) -> bool {
         let mut st = self.inner.state.borrow_mut();
         let target = st.frames.iter().enumerate().rev().find_map(|(fi, f)| {
@@ -3787,7 +3578,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
     }
 
-    /// Hích lớp của nút mang khoá này: nó nảy lên rồi tự về chỗ, không phải vẽ lại.
     pub fn kick(&self, key: Key, how: Kick) {
         if self.inner.ui.is_reduced_motion() {
             return;
@@ -3800,7 +3590,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         }
     }
 
-    /// Where the pointer is, if frame `id` is the topmost one under it.
     pub fn pointer_on(&self, id: Key) -> Option<RectF> {
         let st = self.inner.state.borrow();
         let (x, y) = st.pointer;
@@ -3808,7 +3597,6 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
         Some(RectF { x, w: 0.0, ..f.frame.rect })
     }
 
-    /// Chỗ đích của nút hoặc khung, tính từ `origin` (không phải vị trí đang trượt qua).
     pub fn rect_of(&self, id: Key) -> Option<RectF> {
         let st = self.inner.state.borrow();
         for f in &st.frames {
@@ -3862,7 +3650,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return;
         }
         let val = BOOL(i32::from(on));
-        // SAFETY: HWND còn sống, val và margins hợp lệ suốt lời gọi DWM.
         unsafe {
             let result = DwmSetWindowAttribute(
                 self.hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, (&raw const val).cast(), size_of::<BOOL>() as u32,
@@ -3899,7 +3686,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let reduced = self.ui.is_reduced_motion();
         let mut discarded = false;
 
-        // Xoá ngay các khung đang rời đã hết hạn.
         let mut keep_exit = Vec::new();
         for ef in st.exiting_frames.drain(..) {
             if ef.exiting_until.is_none_or(|t| now >= t) {
@@ -3915,7 +3701,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let mut existing: HashMap<Key, FrameVisual<A>> =
             st.frames.drain(..).map(|f| (f.id, f)).collect();
 
-        // 1. Khung biến mất khỏi danh sách mới -> thu về `into` hoặc mờ đi.
         let mut removed = Vec::new();
         existing.retain(|k, _| {
             let keep = new_ids.contains(k);
@@ -3938,7 +3723,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // 2. Nới cửa sổ TRƯỚC khi mở khung mới / khung lớn hơn để không bị cắt hình lúc trượt.
         let mut pre_union: Option<RectF> = None;
         for f in &frames {
             let m = f.shadow.margin();
@@ -3960,7 +3744,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             self.expand_hwnd_to_include(&mut st, u);
         }
 
-        // 3. Tạo mới, khôi phục khung cùng `id` đang đóng dở (giữ đà), hoặc cập nhật khung hiện có.
         let mut next_frames = Vec::with_capacity(frames.len());
         let mut added = Vec::new();
         let scrolls_snapshot = st.scrolls.clone();
@@ -3997,7 +3780,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
         st.frames = next_frames;
 
-        // Clear stale hover-follow tracking if the followed frame disappeared or pointer left it.
         if let Some((follow_key, _)) = st.following.as_ref() {
             let keep = st.frames.iter().any(|fv| {
                 fv.hit.targets.iter().any(|t| t.key == Some(*follow_key) && hit::rect_contains(t.rect, st.pointer.0, st.pointer.1))
@@ -4007,7 +3789,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // Khung mới được tạo ở trên cùng, đưa nó xuống dưới khung đứng ngay sau nó trong danh sách.
         if let Ok(kids) = self.host_root.Children() {
             for &i in added.iter().rev() {
                 let Some(above) = st.frames.get(i + 1) else { continue };
@@ -4016,7 +3797,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // Rồi đưa các lớp phủ lên trên cùng lại.
         let overlays: [Option<Visual>; 4] = [
             st.hover_overlay.as_ref().and_then(|o| o.root.cast().ok()),
             st.focus_ring.as_ref().and_then(|o| o.visual.cast().ok()),
@@ -4027,13 +3807,11 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             && !added.is_empty()
         {
             for v in overlays.iter().flatten() {
-                // Phải gỡ ra rồi chèn lại, Windows không cho chèn thứ đang có cha.
                 let _ = kids.Remove(v);
                 let _ = kids.InsertAtTop(v);
             }
         }
 
-        // Đồng bộ lại trạng thái ô gõ nếu vẫn còn tồn tại.
         self.sync_input_after_frames(&mut st);
         self.reveal_kids(&mut st);
         self.refresh_hover(&mut st);
@@ -4041,11 +3819,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             self.sync_sort_scroll(&mut st);
         }
 
-        // Nếu mọi lò xo đã đứng yên ngay (như reduced_motion hoặc không có animation) thì thu cửa sổ luôn.
         let all_done = st.exiting_frames.is_empty() && st.frames.iter().all(|f| f.is_settled(now));
         if all_done {
             self.sync_hwnd_bounds(&mut st, true);
-            // SAFETY: Không còn chuyển động nào đang chạy -> hủy timer settle.
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_SETTLE);
             }
@@ -4059,7 +3835,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
     }
 
-    /// Nội dung vừa đổi dưới con chuột đứng yên: vệt sáng phải theo nút đang nằm ở đó, không giữ cỡ của nút cũ.
     fn refresh_hover(&self, st: &mut WinState<A>) {
         if st.hovered_target.is_none() {
             return;
@@ -4074,7 +3849,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
     }
 
-    /// Cuộn tới con mà nút cuộn muốn cho thấy, và quên vị trí cuộn của những nút không còn nữa.
     fn reveal_kids(&self, st: &mut WinState<A>) {
         let mut seen = HashSet::new();
         for i in 0..st.frames.len() {
@@ -4123,7 +3897,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
         let f = &mut st.frames[frame];
         if glide && st.visible && !self.ui.is_reduced_motion() {
-            // Chỗ cách đích quá một khung nhìn không được vẽ, nên nhảy tới gần rồi mới trượt đoạn cuối.
             if let Some(h) = f.view.view_height(key) {
                 f.view.set_scroll(key, from.clamp(to - h, to + h));
             }
@@ -4136,7 +3909,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         if f.view.scrolled(ui.compositor(), ui.painter(), ui.ink(), &f.frame.content, &f.laid, &st.scrolls) == Ok(true) {
             ui.schedule_trim();
         }
-        // Bảng chọn chữ của bộ gõ và chỗ bấm chuột đi theo ô.
         if let Some(inp) = st.input_state.as_mut().filter(|i| i.frame_id == f.id)
             && let Some(t) = f.hit.targets.iter().find(|t| t.is_input && t.input_layer_key == inp.layer_key)
         {
@@ -4145,7 +3917,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
     }
 
-    /// Đặt ảnh cửa sổ vào đúng chỗ theo khung hiện tại.
     fn sync_thumbs(&self, st: &mut WinState<A>) {
         let now = Instant::now();
         st.thumbs.soft = std::mem::take(&mut st.thumbs_wait);
@@ -4165,7 +3936,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let client = (st.hwnd_rect.left, st.hwnd_rect.top);
         let still = self.ui.is_reduced_motion();
         if st.thumbs.sync(self.hwnd, &slots, st.origin, client, st.scale, still) || st.thumbs_wait {
-            // SAFETY: Hẹn giờ trên cửa sổ của mình, tắt khi độ mờ đã tới nơi.
             unsafe {
                 SetTimer(Some(self.hwnd), TIMER_THUMBS, thumbs::FADE_STEP_MS, None);
             }
@@ -4269,8 +4039,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
     }
 
-    /// Ghim góc khi đang hiện, vì Windows dời cửa sổ và hình bên trong ở hai lúc khác nhau.
-    /// Lớp phủ thu gọn chỉ phải dời góc nếu nội dung nở ra ngoài mép trái hoặc trên.
     fn apply_area(&self, st: &mut WinState<A>, area: RECT) {
         #[cfg(feature = "measure")]
         let _span = crate::measure::span("region");
@@ -4301,14 +4069,11 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             } else {
                 (HWND_TOPMOST, SWP_NOACTIVATE | SWP_NOZORDER)
             };
-            // SAFETY: Đổi vị trí/cỡ cửa sổ thuộc tiến trình hiện tại mà không cướp tiêu điểm.
             unsafe {
                 let _ = SetWindowPos(self.hwnd, Some(insert_after), left, top, w, h, flags);
             }
         }
-        // Cửa sổ thường luôn vừa khít khung của nó, và đặt vùng thì Windows bỏ mất bóng.
         if !self.framed {
-            // SAFETY: Cửa sổ của tiến trình hiện tại. Đặt được thì Windows giữ vùng và tự huỷ.
             unsafe {
                 let shape = CreateRectRgn(area.left - left, area.top - top, area.right - left, area.bottom - top);
                 if SetWindowRgn(self.hwnd, Some(shape), false) == 0 {
@@ -4365,26 +4130,21 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 .saturating_duration_since(now)
                 .as_millis()
                 .clamp(20, 2000) as u32;
-            // SAFETY: Hẹn một lần để dọn mặt vẽ mờ và thu cửa sổ ngay khi lò xo đứng yên.
             unsafe {
                 let _ = SetTimer(Some(self.hwnd), TIMER_SETTLE, ms, None);
             }
         } else {
-            // SAFETY: Không còn deadline -> tắt timer settle để CPU rảnh bằng 0.
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_SETTLE);
             }
         }
     }
 
-    /// Mép phải và mép dưới của chỗ vẽ được, tính từ gốc toạ độ.
     fn room(&self, st: &WinState<A>) -> (f32, f32) {
-        // Cửa sổ thường cắt mọi thứ ở mép của nó.
         if let (true, Some(f)) = (self.framed, st.frames.first()) {
             return (f.frame.rect.w, f.frame.rect.h);
         }
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        // SAFETY: `info` có kích thước đúng và là vùng ghi hợp lệ.
         let ok = unsafe { GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool();
         if !ok {
             return (f32::INFINITY, f32::INFINITY);
@@ -4399,7 +4159,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         (px as f32 / st.scale, py as f32 / st.scale)
     }
 
-    /// Có khung nào ở toạ độ màn hình này không, không kể bóng đổ.
     fn covers(&self, at: LPARAM) -> bool {
         let (x, y) = ((at.0 & 0xffff) as i16 as i32, ((at.0 >> 16) & 0xffff) as i16 as i32);
         self.state.try_borrow().is_ok_and(|st| {
@@ -4409,7 +4168,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn find_frame_at<'a>(&self, st: &'a WinState<A>, lx: f32, ly: f32) -> Option<&'a FrameVisual<A>> {
-        // Vùng bóng đổ nằm ngoài `frame.rect`, nên chỉ tính điểm bên trong `frame.rect`.
         st.frames
             .iter()
             .rev()
@@ -4422,7 +4180,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         lx: f32,
         ly: f32,
     ) -> Option<(Key, &'a hit::Target<A>)> {
-        // Trong lúc mờ chéo, `fading_views` không nằm trong `hit`, nên bấm chỉ tính cho nội dung mới.
         for f in st.frames.iter().rev() {
             if !hit::rect_contains(f.frame.rect, lx, ly) {
                 continue;
@@ -4473,7 +4230,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let Some(cur) = st.input_state.clone() else {
             return;
         };
-        // Tìm lại ô gõ tương ứng (theo key hoặc cùng frame) để giữ nguyên chữ đang gõ.
         let found = st
             .frames
             .iter()
@@ -4502,7 +4258,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     inp.give(&live.value, live.turn);
                 }
             }
-            // Nội dung khung có thể vừa được dựng lại, khi đó lớp gốc của ô gõ lại hiện ra.
             if let Some(lk) = t.input_layer_key
                 && let Some(f) = st.frames.iter().find(|f| f.id == fid)
             {
@@ -4513,7 +4268,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 io.raise();
             }
         } else {
-            // Khung đang đóng hoặc đang mờ đi thì hiện lại lớp gốc, để chữ mờ theo chứ không biến mất trước.
             if let Some(lk) = cur.layer_key {
                 for f in st.frames.iter().chain(&st.exiting_frames).filter(|f| f.id == cur.frame_id) {
                     f.view.set_layer_hidden(lk, false);
@@ -4545,7 +4299,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             .is_some_and(|s| s.frame_id == tr.frame_id && s.target_id == tr.target_id);
         if !same {
             let text = t.input_live.as_ref().map(|l| l.value.clone()).unwrap_or_default();
-            // Hiện lại lớp gốc của ô gõ cũ (nếu có).
             if let Some(old) = st.input_state.take()
                 && let Some(lk) = old.layer_key
                 && let Some(f) = st.frames.iter().find(|f| f.id == old.frame_id)
@@ -4577,8 +4330,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 inp.caret = crate::text::char_index_at_x(&inp.text, inp.style, inner_w, rel_x);
                 inp.anchor = None;
             }
-            // Ô mật khẩu thì tắt bộ gõ của Windows, để mật khẩu không tự thành chữ có dấu.
-            // SAFETY: Gỡ hoặc trả lại ngữ cảnh bộ gõ mặc định cho cửa sổ của chính luồng này.
             unsafe {
                 let flags = if inp.secret { 0 } else { IACE_DEFAULT };
                 let _ = ImmAssociateContextEx(self.hwnd, HIMC::default(), flags);
@@ -4626,7 +4377,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             caret_y - (height - inp.style.size * inp.style.line).max(0.0) * 0.5
         };
         let comp_x0 = crate::text::caret_x(&disp, inp.style, ir.w, comp_start);
-        // Đoạn bôi đen, mỗi dòng một dải `(trái, phải, y)`.
         let marked: Vec<(f32, f32, f32)> = inp.selected().filter(|_| inp.comp.is_empty()).map_or(vec![], |(from, to)| {
             let at = |i| crate::text::caret_xy(&disp, inp.style, ir.w, i);
             let ((x0, y0), (x1, y1)) = (at(from), at(to));
@@ -4653,7 +4403,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     let top = |y: f32| ir.y + (ir.h - line_h) * 0.5 + if inp.style.lines == 1 { 0.0 } else { offset - caret_y + y };
                     for (x0, x1, y) in &marked {
                         let (left, right) = (ir.x + x0, (ir.x + x1).min(ir.x + ir.w));
-                        // SAFETY: Tô nền đoạn bôi đen trong phiên vẽ Direct2D hợp lệ.
                         unsafe { rt.FillRectangle(&D2D_RECT_F { left, top: top(*y), right, bottom: top(*y) + line_h }, &b) };
                     }
                 }
@@ -4663,7 +4412,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 {
                     let line_h = inp.style.size * inp.style.line;
                     let uy = ir.y + (ir.h + line_h) * 0.5 - 1.0;
-                    // SAFETY: Gạch chân chuỗi đang tổ hợp IME tiếng Việt.
                     unsafe {
                         rt.FillRectangle(
                             &D2D_RECT_F {
@@ -4677,12 +4425,10 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     }
                 }
             }
-            // Con trỏ tĩnh sắc nét (không dùng timer nhấp nháy để CPU lúc rảnh bằng 0).
             if let Some(cb) = solid_brush(rt, WHITE) {
                 let line_h = (inp.style.size * inp.style.line).min(ir.h);
                 let cy = ir.y + (ir.h - line_h) * 0.5 + offset;
                 let cx = (ir.x + caret_px).min(ir.x + ir.w - 1.5);
-                // SAFETY: Vẽ vạch con trỏ trong phiên vẽ Direct2D hợp lệ.
                 unsafe {
                     rt.FillRectangle(
                         &D2D_RECT_F {
@@ -4750,11 +4496,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         }
     }
 
-    /// Chữ trong ô vừa đổi: vẽ lại, và báo ra ngoài nếu ô muốn biết từng thay đổi.
     fn edited(&self, st: &mut WinState<A>) -> Option<Input<A>> {
-        // Bộ gõ sửa một chữ bằng cả tràng phím: xoá mấy lần rồi gõ lại. Vẽ và tìm theo từng phím thì kết quả nháy
-        // liên tục, nên còn phím đang chờ thì để hẹn giờ làm một lần khi hết tràng.
-        // SAFETY: Chỉ đọc hàng đợi và đặt hẹn giờ cho cửa sổ của luồng này.
         unsafe {
             if (GetQueueStatus(QS_KEY) >> 16) & QS_KEY.0 != 0 {
                 SetTimer(Some(self.hwnd), TIMER_TYPED, 10, None);
@@ -4764,7 +4506,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         self.tell(st)
     }
 
-    /// Vẽ lại ô gõ và báo chữ mới, nếu có.
     fn tell(&self, st: &mut WinState<A>) -> Option<Input<A>> {
         self.redraw_input_overlay(st);
         self.update_ime_position(st);
@@ -4778,7 +4519,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         Some(Input::Do((live.typed)(value)))
     }
 
-    /// Cách báo của ô đang gõ, nếu ô đó báo từng thay đổi.
     fn live(&self, st: &WinState<A>) -> Option<Live<A>> {
         let inp = st.input_state.as_ref()?;
         self.get_target(st, TargetRef { frame_id: inp.frame_id, target_id: inp.target_id })?.input_live.clone()
@@ -4795,7 +4535,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let client_x = (cx_dip * st.scale).round() as i32 + (st.origin.0 - st.hwnd_rect.left);
         let client_y = (cy_dip * st.scale).round() as i32 + (st.origin.1 - st.hwnd_rect.top);
 
-        // SAFETY: Đặt vị trí cửa sổ ứng viên IME theo con trỏ ô gõ; luôn giải phóng HIMC ngay sau đó.
         unsafe {
             let himc = ImmGetContext(self.hwnd);
             if !himc.is_invalid() {
@@ -4814,7 +4553,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn read_ime_string(himc: windows::Win32::UI::Input::Ime::HIMC, kind: windows::Win32::UI::Input::Ime::IME_COMPOSITION_STRING) -> Option<String> {
-        // SAFETY: Hỏi độ dài byte rồi đọc đúng số byte đó từ IME context đang mở.
         unsafe {
             let bytes = ImmGetCompositionStringW(himc, kind, None, 0);
             if bytes <= 0 {
@@ -4838,7 +4576,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
     fn cancel_tip(&self, st: &mut WinState<A>) {
         st.tip_pending = None;
-        // SAFETY: Hủy hẹn tooltip của cửa sổ hiện tại.
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
         }
@@ -4881,7 +4618,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 hwndTrack: self.hwnd,
                 dwHoverTime: 0,
             };
-            // SAFETY: Đăng ký nhận `WM_MOUSELEAVE` cho `self.hwnd`.
             unsafe {
                 let _ = TrackMouseEvent(&mut tme);
             }
@@ -4903,7 +4639,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         });
         Self::light_grip(&mut st, lit);
 
-        // 1. Đang kéo thanh trượt (`drag`).
         if let Some(ap) = st.active_press.as_ref()
             && let Some(slot) = ap.drag
         {
@@ -4920,12 +4655,10 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return events;
         }
 
-        // Đang kéo một món để đổi chỗ trong hàng (`sort`).
         if let Some(out) = self.sort_moved(&mut st, lx, ly) {
             return out;
         }
 
-        // 2. Đang kéo thả (`carry`, ngưỡng 6 px, bóng đi theo chuột hoặc `DoDragDrop` cho file).
         let carry_info = st
             .active_press
             .as_ref()
@@ -4947,14 +4680,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     self.cancel_tip(&mut st);
                     self.release_active_press(&mut st);
                     drop(st);
-                    // SAFETY: Thả bắt chuột trước khi giao vòng lặp kéo cho OLE `DoDragDrop`.
                     unsafe {
                         let _ = ReleaseCapture();
                     }
                     self.drag_file_out(&path);
                     return out;
                 }
-                // Bắt đầu kéo thả thật sự: tạo bóng đi theo chuột.
                 if let Some(ap) = st.active_press.as_mut()
                     && let Some(c) = ap.carry.as_mut()
                 {
@@ -4990,7 +4721,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // 3. Rê vào / rời khung (vùng bóng đổ tính là bên ngoài).
         let new_frame = self.find_frame_at(&st, lx, ly).map(|f| f.id);
         if new_frame != st.hovered_frame {
             if let Some(old_fid) = st.hovered_frame
@@ -5008,7 +4738,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             st.hovered_frame = new_frame;
         }
 
-        // 4. Rê nút bên trong khung.
         let hit_now = self
             .find_target_at(&st, lx, ly)
             .map(|(fid, t)| (TargetRef { frame_id: fid, target_id: t.id }, t.clone()));
@@ -5082,7 +4811,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         }
                     } else {
                         st.tip_pending = Some((tr, label, t.rect));
-                        // SAFETY: Hẹn hiện tên nút sau 0,4 giây rê chuột.
                         unsafe {
                             let _ = SetTimer(Some(self.hwnd), TIMER_TIP, TIP_DELAY_MS, None);
                         }
@@ -5101,7 +4829,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn drag_file_out(&self, path: &str) {
-        // File ở máy khác mà máy đó đang tắt thì hỏi có còn hay không cũng treo hàng chục giây.
         let remote = path.starts_with(r"\\");
         if (!remote && !std::path::Path::new(path).exists()) || ensure_ole().is_err() {
             return;
@@ -5117,7 +4844,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         let data_obj = if remote { hdrop_data_object(&[path.to_string()]) } else { file_data_object(path) };
         let source: IDropSource = FileDropSource.into();
         let mut effect = DROPEFFECT_NONE;
-        // SAFETY: Luồng STA đã `OleInitialize`; chỉ cho phép chép và tạo liên kết, không cho chuyển đi.
         unsafe {
             let _ = DoDragDrop(&data_obj, &source, DRAG_OUT_EFFECTS, &mut effect);
         }
@@ -5195,11 +4921,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 st.grip_drag = Some((fid, key, grab));
                 self.drag_scroll(&mut st, ly);
                 drop(st);
-                // SAFETY: Cửa sổ của luồng giao diện, đã nhả mượn trước khi Windows báo đổi bắt chuột.
                 unsafe { let _ = SetCapture(self.hwnd); }
                 return out;
             }
-            // Vùng bóng đổ quanh thẻ tính là bên ngoài -> mất tiêu điểm / đóng thẻ.
             if self.find_frame_at(&st, lx, ly).is_none() {
                 if self.takes_keys.get() {
                     out.push(Input::FocusLost);
@@ -5217,7 +4941,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     pages.press(lx, ly);
                     if found.is_none() {
                         drop(st);
-                        // SAFETY: Bắt chuột cả trên khoảng trống, sau khi nhả mượn trạng thái.
                         unsafe { let _ = SetCapture(self.hwnd); }
                         return out;
                     }
@@ -5239,7 +4962,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     out.push(Input::WantKeys);
                 }
             } else {
-                // Bấm ra ngoài ô gõ -> rời trạng thái gõ nếu chuỗi rỗng. Ô tìm thì bấm đâu cũng gõ tiếp được.
                 if self.live(&st).is_none()
                     && let Some(inp) = st.input_state.as_ref()
                     && inp.text.is_empty()
@@ -5259,7 +4981,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
                 need_capture = true;
 
-                // Cầm vào nút nào trong món cũng kéo được cả món, trừ nút tự có kiểu kéo riêng.
                 let own = target.drag.is_some() || target.carry.is_some();
                 let click_ancestor = if !own && target.gesture(Gesture::Click).is_none() {
                     st.frames.iter().find(|f| f.id == fid).and_then(|f| {
@@ -5332,15 +5053,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // Gọi SetFocus / SetCapture ngoài `borrow_mut` vì Windows gửi WM_ACTIVATE / WM_CAPTURECHANGED đồng bộ.
         if need_focus {
-            // SAFETY: Đặt tiêu điểm bàn phím vào cửa sổ để nhận gõ và IME.
             unsafe {
                 let _ = SetFocus(Some(self.hwnd));
             }
         }
         if need_capture {
-            // SAFETY: Giữ bắt chuột để kéo hoặc thả tay ngoài cửa sổ vẫn nhận đủ sự kiện.
             unsafe {
                 let _ = SetCapture(self.hwnd);
             }
@@ -5349,7 +5067,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         out
     }
 
-    /// Chuột đi trong lúc nhấn một món của hàng. `None` là chưa kéo gì, chuột được xử lý như thường.
     fn sort_moved(&self, st: &mut WinState<A>, lx: f32, ly: f32) -> Option<Vec<Input<A>>> {
         let (scale, reduced) = (st.scale, self.ui.is_reduced_motion());
         let comp = self.ui.compositor();
@@ -5401,8 +5118,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return Some(out);
         }
 
-        // Kéo quá chỗ giữ sẵn thì món dừng ở đó, cửa sổ không dời theo. Nới vùng hết chỗ đó ngay lần đầu,
-        // vì đổi vùng từng pixel cũng làm khựng.
         let room_top = (st.drag_room > 0.0 && st.compact).then(|| (st.hwnd_rect.top - st.origin.1) as f32 / scale);
         let keep = |y: f32| room_top.map_or(y, |top| y.max(top - lifted_rect(RectF::default()).y));
         let full = |r: RectF| room_top.map_or(r, |top| RectF { y: top, h: r.y + r.h - top, ..r });
@@ -5461,7 +5176,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     fn stop_sort_scroll(&self, st: &mut WinState<A>) {
         if st.sort_scroll_timer {
             st.sort_scroll_timer = false;
-            // SAFETY: Huỷ đồng hồ tự cuộn khi thôi kéo hoặc rời mép vùng cuộn.
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_SORT_SCROLL);
             }
@@ -5472,7 +5186,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         if self.sort_scroll_step(st).is_some() {
             if !st.sort_scroll_timer {
                 st.sort_scroll_timer = true;
-                // SAFETY: Chỉ bật đồng hồ tự cuộn trong lúc đang kéo sát mép vùng cuộn.
                 unsafe {
                     let _ = SetTimer(Some(self.hwnd), TIMER_SORT_SCROLL, SORT_SCROLL_MS, None);
                 }
@@ -5514,7 +5227,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         out
     }
 
-    /// Thôi kéo món của hàng, nếu đang kéo: nó trượt về chỗ đang trống chờ nó.
     fn sort_end(&self, st: &mut WinState<A>, how: Sorted) -> Option<Input<A>> {
         self.stop_sort_scroll(st);
         let press = st.active_press.take_if(|p| p.sort.as_ref().is_some_and(|s| s.last.is_some()))?;
@@ -5534,7 +5246,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         Some(Input::Do((sort.make)(sort.id, how)))
     }
 
-    /// Nút nhận thả ở toạ độ này, nếu có.
     fn drop_at(&self, st: &WinState<A>, carry_id: u64, lx: f32, ly: f32) -> Option<Input<A>> {
         let frame = st.frames.iter().rev().find(|f| hit::rect_contains(f.frame.rect, lx, ly))?;
         let spec = hit::at_accept(&frame.hit, lx, ly)?.accept.as_ref()?;
@@ -5548,7 +5259,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             let mut st = self.state.borrow_mut();
             let (lx, ly) = self.client_to_logical(&st, cx, cy);
 
-            // Windows có thể gộp các tin rê chuột ngay trước khi nhả nút.
             if let Some(events) = self.page_move(&mut st, lx, ly) {
                 out.extend(events);
             }
@@ -5583,7 +5293,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     out.push(Input::Do(end.clone()));
                 }
                 if let Some((carry_id, _, _, true)) = p.carry {
-                    // Thả kéo-thả: nút `accept` sâu nhất trong cửa sổ này, không có thì hỏi các cửa sổ khác.
                     match self.drop_at(&st, carry_id, lx, ly) {
                         Some(input) => out.push(input),
                         None => elsewhere = Some((carry_id, cx + st.hwnd_rect.left, cy + st.hwnd_rect.top)),
@@ -5610,7 +5319,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         if let Some((carry_id, x, y)) = elsewhere {
             let at = LPARAM((y as i16 as u16 as isize) << 16 | (x as i16 as u16 as isize));
             for hwnd in HOSTS.with_borrow(|h| h.clone()) {
-                // SAFETY: Các cửa sổ cùng luồng, cùng lớp; chỉ truyền số, không truyền con trỏ.
                 let taken = hwnd != self.hwnd
                     && unsafe { SendMessageW(hwnd, WM_APP_DROP, Some(WPARAM(carry_id as usize)), Some(at)) }.0 == 1;
                 if taken {
@@ -5618,8 +5326,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 }
             }
         }
-        // Thả bắt chuột sau khi đã trả `borrow_mut`, vì ReleaseCapture gửi WM_CAPTURECHANGED đồng bộ.
-        // SAFETY: Thả bắt chuột sau khi nhả phím trái.
         unsafe {
             let _ = ReleaseCapture();
         }
@@ -5628,7 +5334,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
     fn handle_button_action(&self, cx: i32, cy: i32, g: Gesture) -> Vec<Input<A>> {
         let mut out = Vec::new();
-        // Bấm phải trong lúc đang kéo là thôi kéo, như mọi nơi khác trong Windows.
         let cancelled = self.sort_end(&mut self.state.borrow_mut(), Sorted::Cancel);
         if cancelled.is_some() {
             out.extend(cancelled);
@@ -5643,7 +5348,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return out;
         }
         if let Some((id, t)) = self.find_target_at(&st, lx, ly) {
-            // Nút không nhận cử chỉ này thì hỏi nút bao ngoài: bấm phải ở đâu trong cụm cũng mở menu của cụm.
             let around = || {
                 let f = st.frames.iter().find(|f| f.id == id)?;
                 hit::holding(&f.hit, lx, ly, |t| t.gesture(g).is_some())?.gesture(g)
@@ -5656,7 +5360,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     fn handle_wheel(&self, cx: i32, cy: i32, delta: i32) -> Vec<Input<A>> {
         let mut out = Vec::new();
         let mut st = self.state.borrow_mut();
-        // WM_MOUSEWHEEL truyền toạ độ màn hình; quy đổi về `origin`.
         let lx = (cx - st.origin.0) as f32 / st.scale;
         let ly = (cy - st.origin.1) as f32 / st.scale;
 
@@ -5708,9 +5411,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
     }
 
     fn handle_key_down(&self, vk: u16) -> Vec<Input<A>> {
-        // SAFETY: Chỉ đọc trạng thái phím của luồng này.
         let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
-        // SAFETY: Chỉ đọc trạng thái phím của luồng này.
         let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
         self.handle_key_down_inner(vk, ctrl, shift)
     }
@@ -5747,7 +5448,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return out;
         }
 
-        // Ctrl+F đưa con trỏ vào ô "Tìm cài đặt" (hoặc ô gõ đầu tiên trong khung đang mở).
         if ctrl && vk == VK_F.0 {
             let find_key = Key::of("settings-find");
             let chosen = st.frames.last().and_then(|f| {
@@ -5767,7 +5467,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // SAFETY: Chỉ đọc trạng thái phím của luồng này.
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
         let alt = held(VK_MENU);
 
@@ -5775,7 +5474,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             inp.skip_char = None;
         }
 
-        // Ô tìm dùng mũi tên và Enter để chọn kết quả; phím tắt (1..9, Dấu cách, Ctrl+P, Del) chỉ chiếm khi `live.nav` nhận.
         if let Some(live) = self.live(&st) {
             if vk == VK_RETURN.0
                 && shift
@@ -5815,14 +5513,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 if let Some(inp) = st.input_state.as_mut() {
                     inp.skip_char = skip;
                 }
-                // Chữ của tràng phím vừa rồi phải tới trước, để Enter mở đúng thứ vừa gõ.
                 out.extend(self.tell(&mut st));
                 out.push(Input::Do(a));
                 return out;
             }
         }
 
-        // Khung không có ô gõ tự nhận phím mở rộng (như màn xem trước của Kho tạm).
         if st.input_state.is_none()
             && let Some(on_keys) = st.frames.last().and_then(|f| f.frame.content.on_keys)
         {
@@ -5849,7 +5545,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // Khung không có ô gõ tự nhận điều hướng (như bảng khay mở bằng Win+B).
         if st.input_state.is_none()
             && let Some(on_nav) = st.frames.last().and_then(|f| f.frame.content.on_nav)
         {
@@ -5868,7 +5563,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // Phím chỉnh sửa khi đang đứng trong ô gõ một dòng.
         if st.input_state.is_some() {
             match vk {
                 v if v == VK_BACK.0 => {
@@ -5900,14 +5594,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         }
                         out.extend(self.edited(&mut st));
                     }
-                    // Ghi clipboard ngoài `borrow_mut`: app theo dõi clipboard có thể bắt Windows gửi tin tới đây.
                     drop(st);
                     if let Some(text) = copied {
                         set_clipboard_text(self.hwnd, &text);
                     }
                     return out;
                 }
-                // Bộ gõ để ở chế độ "dùng clipboard" chép chữ có dấu rồi gửi Shift+Insert, nên phải giữ nguyên từng dấu cách.
                 v if v == VK_INSERT.0 && shift => {
                     drop(st);
                     if let Some(text) = clipboard_text(self.hwnd) {
@@ -5916,7 +5608,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     return out;
                 }
                 v if v == VK_V.0 && ctrl => {
-                    // Đọc clipboard ngoài `borrow_mut`: app giữ clipboard có thể bắt Windows gửi tin tới đây.
                     drop(st);
                     if let Some(text) = clipboard_text(self.hwnd) {
                         out.extend(self.paste(&text));
@@ -5982,11 +5673,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
         }
 
-        // Có thể còn chữ chưa báo do bộ gõ gửi cả tràng phím ngay trước Tab.
         if vk == VK_TAB.0 && st.input_state.is_some() {
             out.extend(self.tell(&mut st));
         }
-        // Điều hướng bàn phím: Tab, phím mũi tên, Enter / Space.
         let Some(active_frame) = st.frames.last() else {
             return out;
         };
@@ -5995,7 +5684,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
         let next_idx = match vk {
             v if v == VK_TAB.0 => {
-                // Shift+Tab thì đi ngược.
                 hit::next_tab(&active_frame.hit, cur_idx, shift)
             }
             v if v == VK_UP.0 => hit::next_arrow(&active_frame.hit, cur_idx, Dir::Up),
@@ -6034,7 +5722,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         out
     }
 
-    /// Chèn chữ dán vào ô đang gõ. Ô chỉ có một dòng nên xuống dòng thành dấu cách.
     fn paste(&self, text: &str) -> Option<Input<A>> {
         self.insert_pasted(text.trim())
     }
@@ -6052,11 +5739,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         if inp.skip_char.take() == Some(unit) {
             return None;
         }
-        // Bỏ qua ký tự điều khiển (Enter/Backspace/Esc đã xử lý trong WM_KEYDOWN).
         if unit < 0x20 || unit == 0x7f {
             return None;
         }
-        // Ghép cặp surrogate UTF-16 để gõ được emoji và chữ ngoài BMP.
         if (0xD800..=0xDBFF).contains(&unit) {
             inp.high_surrogate = Some(unit);
             return None;
@@ -6074,7 +5759,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         self.edited(&mut st)
     }
 
-    /// `None` khi không phải việc của ô gõ. Chữ đang soạn dở cũng được báo ra ngoài, xem [`InputFieldState::value`].
     fn handle_ime_composition(&self, lparam: isize) -> Option<Vec<Input<A>>> {
         let mut st = self.state.borrow_mut();
         st.input_state.as_ref()?;
@@ -6085,7 +5769,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             return None;
         }
 
-        // SAFETY: Lấy HIMC của `self.hwnd` để đọc chuỗi IME rồi luôn giải phóng.
         let (result_str, comp_str) = unsafe {
             let himc = ImmGetContext(self.hwnd);
             if himc.is_invalid() {
@@ -6120,12 +5803,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         Some(self.edited(&mut st).into_iter().collect())
     }
 
-    /// Phần chỉ có ở cửa sổ thường: bỏ khung gốc, kéo bằng dải trên cùng, theo dõi chỗ đứng và tỉ lệ hiển thị.
     fn framed_msg(&self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match msg {
             WM_NCCALCSIZE if wparam.0 != 0 => Some(LRESULT(0)),
-            // Mặc định Windows vẽ lại khung gốc khi đổi cửa sổ đang dùng. Tham số −1 là đừng vẽ.
-            // SAFETY: Chuyển tiếp đúng thông điệp của chính cửa sổ này.
             WM_NCACTIVATE => Some(unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(-1)) }),
             WM_NCHITTEST => {
                 let grip = self.state.try_borrow().is_ok_and(|st| {
@@ -6136,10 +5816,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 Some(LRESULT(if grip { HTCAPTION } else { HTCLIENT } as isize))
             }
             WM_WINDOWPOSCHANGED => {
-                // Đang tự đặt chỗ thì trạng thái đã đúng rồi, và đang bị mượn nên bỏ qua.
                 let mut r = RECT::default();
                 if let Ok(mut st) = self.state.try_borrow_mut()
-                    // SAFETY: Cửa sổ thuộc luồng này, `r` là vùng ghi hợp lệ.
                     && unsafe { !IsIconic(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() }
                 {
                     st.origin = (r.left, r.top);
@@ -6148,11 +5826,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 None
             }
             WM_DPICHANGED => {
-                // SAFETY: Với tin này Windows gửi con trỏ tới khung nên dùng ở tỉ lệ mới.
                 let r = unsafe { *(lparam.0 as *const RECT) };
                 let scale = ((wparam.0 >> 16) as f32 / 96.0) * self.ui.ui_scale();
                 let frames: Vec<Frame<A>> = {
-                    // Đang tự dời cửa sổ sang màn hình khác tỉ lệ thì nơi gọi đã biết tỉ lệ mới rồi.
                     let Ok(mut st) = self.state.try_borrow_mut() else { return Some(LRESULT(0)) };
                     (st.origin, st.scale) = ((r.left, r.top), scale);
                     st.frames.iter().map(|f| f.frame.clone()).collect()
@@ -6182,7 +5858,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             WM_WINDOWPOSCHANGING if self.desktop => {
                 let wp = lparam.0 as *mut WINDOWPOS;
                 if !wp.is_null() {
-                    // SAFETY: Windows passes a valid mutable `WINDOWPOS` pointer in `lparam` for `WM_WINDOWPOSCHANGING`.
                     unsafe {
                         if (*wp).flags & SWP_NOZORDER == SET_WINDOW_POS_FLAGS(0) {
                             (*wp).hwndInsertAfter = HWND_BOTTOM;
@@ -6193,10 +5868,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 None
             }
             WM_ERASEBKGND => Some(LRESULT(1)),
-            // Bóng đổ của thẻ phủ lên một phần thanh. Chuột ở đó là của thanh, không phải của thẻ.
             WM_NCHITTEST if !self.covers(lparam) => {
                 let others = HOSTS.with_borrow(|h| h.clone());
-                // SAFETY: Các cửa sổ `Win` cùng luồng, tin trả lời ngay.
                 let ask = |h: HWND| unsafe { SendMessageW(h, WM_APP_COVERS, None, Some(lparam)) }.0 == 1;
                 others.into_iter().any(|h| h != hwnd && ask(h)).then_some(LRESULT(HTTRANSPARENT as isize))
             }
@@ -6219,7 +5892,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     CursorKind::Hand => IDC_HAND,
                     CursorKind::IBeam => IDC_IBEAM,
                 };
-                // SAFETY: Đặt con trỏ chuột hệ thống chuẩn tương ứng với vùng đang rê.
                 unsafe {
                     if let Ok(c) = LoadCursorW(None, id) {
                         SetCursor(Some(c));
@@ -6326,7 +5998,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 self.emit(cancelled.into_iter().collect());
                 Some(LRESULT(0))
             }
-            // Alt+F4 trên thẻ chỉ đóng thẻ. Cửa sổ còn dùng lại, chỉ `Drop` mới được huỷ.
             WM_CLOSE => {
                 self.emit(vec![if self.framed { Input::Close } else { Input::FocusLost }]);
                 Some(LRESULT(0))
@@ -6352,7 +6023,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             }
             WM_SYSKEYDOWN => {
                 let vk = (wparam.0 & 0xffff) as u16;
-                // SAFETY: Chỉ đọc trạng thái phím của luồng hiện tại; chỉ chặn Shift+F10, còn Alt+F4 giữ nguyên.
                 let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
                 if vk == VK_F10.0 && shift {
                     let inputs = self.handle_key_down_inner(vk, false, true);
@@ -6369,7 +6039,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 self.emit(input.into_iter().collect());
                 Some(LRESULT(0))
             }
-            // Bộ gõ hỏi có nhận thẳng ký tự Unicode không, rồi gửi từng mã.
             WM_UNICHAR => {
                 if wparam.0 as u32 == UNICODE_NOCHAR {
                     return Some(LRESULT(1));
@@ -6381,10 +6050,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 }
                 Some(LRESULT(0))
             }
-            // Chữ đang soạn đã vẽ ngay trong ô, nên không để Windows mở thêm cửa sổ soạn riêng của nó.
             WM_IME_SETCONTEXT => {
                 let shown = LPARAM(lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize));
-                // SAFETY: Chuyển tiếp đúng thông điệp của chính cửa sổ này.
                 Some(unsafe { DefWindowProcW(hwnd, msg, wparam, shown) })
             }
             WM_IME_STARTCOMPOSITION => {
@@ -6413,7 +6080,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             WM_TIMER => {
                 match wparam.0 {
                     TIMER_TYPED => {
-                        // SAFETY: Hẹn giờ này chỉ chạy một lần cho mỗi tràng phím.
                         unsafe {
                             let _ = KillTimer(Some(hwnd), TIMER_TYPED);
                         }
@@ -6432,7 +6098,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         let all_done = st.exiting_frames.is_empty()
                             && st.frames.iter().all(|f| f.is_settled(now));
                         if all_done {
-                            // SAFETY: Mọi lò xo đã đứng yên -> tắt timer settle và thu cửa sổ.
                             unsafe {
                                 let _ = KillTimer(Some(hwnd), TIMER_SETTLE);
                             }
@@ -6447,14 +6112,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                             self.sync_thumbs(&mut st);
                         }
                         if !st.thumbs.step() && !st.thumbs_wait {
-                            // SAFETY: Mọi ảnh đã tới độ mờ của nó -> tắt hẹn giờ.
                             unsafe {
                                 let _ = KillTimer(Some(hwnd), TIMER_THUMBS);
                             }
                         }
                     }
                     TIMER_TIP => {
-                        // SAFETY: Tắt timer tooltip ngay để chỉ bắn một lần.
                         unsafe {
                             let _ = KillTimer(Some(hwnd), TIMER_TIP);
                         }
@@ -6487,7 +6150,6 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                         }
                     }
                     TIMER_HIDDEN_DISCARD => {
-                        // SAFETY: Tắt timer sau khi kích hoạt một lần.
                         unsafe {
                             let _ = KillTimer(Some(hwnd), TIMER_HIDDEN_DISCARD);
                         }
@@ -6520,7 +6182,6 @@ unsafe extern "system" fn win_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
-        // SAFETY: Thu hồi `Rc<WndDispatch>` và đóng `DesktopWindowTarget` đúng một lần khi cửa sổ bị hủy.
         unsafe {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WndDispatch;
             if !ptr.is_null() {
@@ -6531,11 +6192,8 @@ unsafe extern "system" fn win_wnd_proc(
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
     }
-    // SAFETY: Đọc con trỏ `WndDispatch` còn sống cho đến `WM_NCDESTROY` trên cùng luồng STA.
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WndDispatch;
     if !ptr.is_null() {
-        // SAFETY: `ptr` lấy từ `Rc::into_raw`. Giữ riêng một bản, vì cửa sổ có thể bị huỷ ngay trong lời gọi này
-        // (kéo file ra ngoài chạy một vòng tin lồng bên trong).
         let disp = unsafe {
             Rc::increment_strong_count(ptr);
             Rc::from_raw(ptr)
@@ -6544,17 +6202,13 @@ unsafe extern "system" fn win_wnd_proc(
             return res;
         }
     }
-    // SAFETY: Thông điệp chưa xử lý giao cho Windows.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
-
-// ---- Vòng lặp tin nhắn chung và lắng nghe đổi màn hình / DPI ----
 
 struct ListenerGuard(HWND);
 
 impl Drop for ListenerGuard {
     fn drop(&mut self) {
-        // SAFETY: Hủy cửa sổ lắng nghe khi `run()` thoát.
         unsafe {
             if IsWindow(Some(self.0)).as_bool() {
                 let _ = DestroyWindow(self.0);
@@ -6563,8 +6217,6 @@ impl Drop for ListenerGuard {
     }
 }
 
-// Mỗi mốc kết thúc đúng một khoảng trên luồng UI. GetMessageW cũng chạy
-// callback WinEvent và tin gửi đồng bộ trong khi chờ tin tiếp theo.
 const PHASES: [&str; 8] = ["open", "take", "render", "key-press", "timer", "draw", "internal", "win"];
 type LoopTotals = [(u64, u64); PHASES.len()];
 thread_local! {
@@ -6575,7 +6227,6 @@ thread_local! {
 fn mark_cpu(phase: usize) {
     use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
     let mut now = 0;
-    // SAFETY: Chỉ đọc chu kỳ của chính luồng này.
     if unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut now) }.is_err() { return; }
     LOOP_CPU.with_borrow_mut(|(last, totals)| {
         let (n, used) = &mut totals[phase];
@@ -6601,7 +6252,6 @@ fn loop_cpu_counts_each_interval_once() {
 pub fn run(mut on_display_change: impl FnMut()) -> windows::core::Result<()> {
     ensure_dpi_aware();
     let hinstance = ensure_window_classes()?;
-    // SAFETY: Tạo cửa sổ top-level ẩn (không phải HWND_MESSAGE) để nhận broadcast WM_DISPLAYCHANGE / WM_DPICHANGED.
     let listener = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -6622,7 +6272,6 @@ pub fn run(mut on_display_change: impl FnMut()) -> windows::core::Result<()> {
 
     let pending = Arc::new(AtomicBool::new(false));
     let raw_pending = Arc::into_raw(Arc::clone(&pending));
-    // SAFETY: Lưu bản sao Arc<AtomicBool> vào GWLP_USERDATA; WM_NCDESTROY sẽ thu hồi bằng Arc::from_raw.
     unsafe {
         SetWindowLongPtrW(listener, GWLP_USERDATA, raw_pending as isize);
     }
@@ -6630,7 +6279,6 @@ pub fn run(mut on_display_change: impl FnMut()) -> windows::core::Result<()> {
     let mut msg = MSG::default();
     mark_cpu(0);
     loop {
-        // SAFETY: Ngủ hoàn toàn trong `GetMessageW` khi rảnh (0% CPU).
         let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
         mark_cpu(1);
         if ret.0 == -1 {
@@ -6639,12 +6287,10 @@ pub fn run(mut on_display_change: impl FnMut()) -> windows::core::Result<()> {
         if ret.0 == 0 {
             break;
         }
-        // SAFETY: `msg` lấy trực tiếp từ `GetMessageW`.
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        // Xét cờ chứ không xét tin: lúc đang kéo file hay kéo cửa sổ, vòng tin của Windows lấy mất tin đánh thức.
         if pending.swap(false, Ordering::AcqRel) {
             on_display_change();
         }
@@ -6670,13 +6316,10 @@ unsafe extern "system" fn listener_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            // SAFETY: Đọc `Arc<AtomicBool>` sống cho tới `WM_NCDESTROY`.
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const AtomicBool;
             if !ptr.is_null() {
-                // SAFETY: `ptr` hợp lệ vì `WM_NCDESTROY` luôn chạy cuối cùng trên cùng luồng.
                 let pending = unsafe { &*ptr };
                 if !pending.swap(true, Ordering::AcqRel) {
-                    // SAFETY: Tin này chỉ để đánh thức `run()`, nơi gọi `on_display_change` ngoài WndProc.
                     unsafe {
                         let _ = PostMessageW(Some(hwnd), WM_APP_DISPLAY_CHANGE, WPARAM(0), LPARAM(0));
                     }
@@ -6685,7 +6328,6 @@ unsafe extern "system" fn listener_wnd_proc(
             LRESULT(0)
         }
         WM_NCDESTROY => {
-            // SAFETY: Thu hồi bản sao `Arc<AtomicBool>` đúng một lần.
             unsafe {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const AtomicBool;
                 if !ptr.is_null() {
@@ -6695,14 +6337,10 @@ unsafe extern "system" fn listener_wnd_proc(
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         }
-        // SAFETY: Chuyển tiếp thông điệp khác cho Windows.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
 
-// ---- Kéo thả file OLE (IDropTarget nhận CF_HDROP, DoDragDrop kéo file ra ngoài) ----
-
-/// Chỉ cho chép và tạo liên kết khi kéo file ra khỏi Kệ file, không cho chuyển đi.
 const DRAG_OUT_EFFECTS: DROPEFFECT = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0);
 
 fn hdrop_format() -> FORMATETC {
@@ -6719,7 +6357,6 @@ fn choose_drop_effect(pdweffect: *mut DROPEFFECT) -> DROPEFFECT {
     if pdweffect.is_null() {
         return DROPEFFECT_NONE;
     }
-    // SAFETY: `pdweffect` là con trỏ đầu ra hợp lệ do OLE truyền vào `IDropTarget`.
     let allowed = unsafe { *pdweffect };
     if (allowed.0 & DROPEFFECT_COPY.0) != 0 {
         DROPEFFECT_COPY
@@ -6732,7 +6369,6 @@ fn choose_drop_effect(pdweffect: *mut DROPEFFECT) -> DROPEFFECT {
 
 fn set_drop_effect(pdweffect: *mut DROPEFFECT, effect: DROPEFFECT) {
     if !pdweffect.is_null() {
-        // SAFETY: `pdweffect` là con trỏ ghi hợp lệ do OLE truyền vào `IDropTarget`.
         unsafe {
             *pdweffect = effect;
         }
@@ -6741,16 +6377,13 @@ fn set_drop_effect(pdweffect: *mut DROPEFFECT, effect: DROPEFFECT) {
 
 fn has_hdrop(obj: &IDataObject) -> bool {
     let fmt = hdrop_format();
-    // SAFETY: `obj` là đối tượng COM hợp lệ trên luồng STA; chỉ hỏi khả năng cung cấp `CF_HDROP`.
     unsafe { obj.QueryGetData(&fmt) }.is_ok()
 }
 
 fn read_hdrop(obj: &IDataObject) -> Option<Vec<String>> {
     let fmt = hdrop_format();
-    // SAFETY: `obj` hợp lệ; `ReleaseStgMedium` luôn được gọi trước khi trả về.
     let mut medium = unsafe { obj.GetData(&fmt) }.ok()?;
     let paths = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
-        // SAFETY: `medium.tymed == TYMED_HGLOBAL` nên nhánh `hGlobal` đang hoạt động và trỏ tới `DROPFILES`.
         unsafe {
             let hdrop = HDROP(medium.u.hGlobal.0);
             let count = DragQueryFileW(hdrop, u32::MAX, None);
@@ -6771,7 +6404,6 @@ fn read_hdrop(obj: &IDataObject) -> Option<Vec<String>> {
     } else {
         None
     };
-    // SAFETY: Giải phóng `STGMEDIUM` nhận từ `GetData`.
     unsafe {
         ReleaseStgMedium(&mut medium);
     }
@@ -6921,7 +6553,6 @@ fn build_hdrop_global(paths: &[String]) -> windows::core::Result<HGLOBAL> {
         fWide: BOOL(1),
     };
     let mut bytes = Vec::with_capacity(size_of::<DROPFILES>() + paths.len() * 64 + 2);
-    // SAFETY: `DROPFILES` là struct C đóng gói 1 byte, không có padding chưa khởi tạo.
     bytes.extend_from_slice(unsafe {
         std::slice::from_raw_parts((&raw const hdr).cast::<u8>(), size_of::<DROPFILES>())
     });
@@ -6932,7 +6563,6 @@ fn build_hdrop_global(paths: &[String]) -> windows::core::Result<HGLOBAL> {
     }
     bytes.extend_from_slice(&0u16.to_le_bytes());
 
-    // SAFETY: Cấp khối `GMEM_MOVEABLE` đúng kích thước, khoá để chép rồi mở khoá; lỗi thì giải phóng ngay.
     unsafe {
         let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let ptr = GlobalLock(block).cast::<u8>();
@@ -6951,7 +6581,6 @@ fn matches_hdrop_format(pformatetc: *const FORMATETC) -> bool {
     if pformatetc.is_null() {
         return false;
     }
-    // SAFETY: Đã kiểm tra khác null; `FORMATETC` là struct POD của COM.
     let fmt = unsafe { &*pformatetc };
     fmt.cfFormat == CF_HDROP.0
         && (fmt.tymed & TYMED_HGLOBAL.0 as u32) != 0
@@ -6985,7 +6614,6 @@ impl IDataObject_Impl for HdropDataObject_Impl {
         pformatetcout: *mut FORMATETC,
     ) -> HRESULT {
         if !pformatectin.is_null() && !pformatetcout.is_null() {
-            // SAFETY: Hai con trỏ hợp lệ do COM truyền vào.
             unsafe {
                 *pformatetcout = *pformatectin;
                 (*pformatetcout).ptd = std::ptr::null_mut();
@@ -7008,7 +6636,6 @@ impl IDataObject_Impl for HdropDataObject_Impl {
             return Err(E_NOTIMPL.into());
         }
         let fmts = [hdrop_format()];
-        // SAFETY: `fmts` sống hết lời gọi; Shell tự sao chép mảng định dạng.
         unsafe { SHCreateStdEnumFmtEtc(&fmts) }
     }
 
@@ -7036,7 +6663,6 @@ fn hdrop_data_object(paths: &[String]) -> IDataObject {
 
 fn file_data_object(path: &str) -> IDataObject {
     let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-    // SAFETY: Luồng STA đã khởi tạo COM/OLE; ưu tiên `IDataObject` chuẩn của Shell (có sẵn `CF_HDROP`).
     let shell_obj = unsafe {
         SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
             .and_then(|item| item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
@@ -7075,7 +6701,6 @@ mod tests {
 
     #[test]
     fn run_exits_cleanly_on_quit() {
-        // SAFETY: Gửi WM_QUIT trước khi vào run() để kiểm tra thoát sạch.
         unsafe {
             PostQuitMessage(0);
         }
@@ -7090,7 +6715,6 @@ mod tests {
         let win: Win<()> = Win::window(&ui, "Thử", |_| {}).unwrap();
         let r = RECT { left: 10, top: 20, right: 310, bottom: 220 };
         let send = || {
-            // SAFETY: Gửi thẳng cho cửa sổ của luồng này, `r` sống qua lời gọi.
             unsafe { SendMessageW(win.hwnd(), WM_DPICHANGED, Some(WPARAM(144 << 16 | 144)), Some(LPARAM(&raw const r as isize))) }
         };
         let before = win.inner.state.borrow().scale;
@@ -7133,7 +6757,6 @@ mod tests {
             Some(RectF { x: 0.0, y: 0.0, w: 288.0, h: 34.0 })
         );
 
-        // Chuyển ngay sang cỡ bảng lớn (đang trượt lò xo): rect_of phải trả đúng đích 438x486 ngay lập tức.
         win.set(vec![make(438.0, 486.0)]);
         assert_eq!(
             win.rect_of(fid),
@@ -7169,7 +6792,6 @@ mod tests {
     #[test]
     fn non_activating_window_preserves_foreground() {
         let ui = Ui::new().unwrap();
-        // SAFETY: Đọc cửa sổ foreground hiện tại trước và sau khi mở cửa sổ takes_keys = false.
         let fg_before = unsafe { GetForegroundWindow() };
         let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
         win.origin(40, 40, 1.0);
@@ -7187,7 +6809,6 @@ mod tests {
             leave: None,
         }]);
         win.visible(true);
-        // SAFETY: Đọc lại cửa sổ foreground sau khi hiện cửa sổ takes_keys = false.
         let fg_after = unsafe { GetForegroundWindow() };
         assert_eq!(fg_before, fg_after, "cửa sổ takes_keys=false không được cướp tiêu điểm");
         win.visible(false);
@@ -7203,7 +6824,6 @@ mod tests {
             seen.set(seen.get() + 1);
         })
         .unwrap();
-        // SAFETY: Gửi thẳng tới cửa sổ của chính luồng này.
         unsafe {
             SendMessageW(win.hwnd(), WM_CLOSE, None, None);
             assert!(IsWindow(Some(win.hwnd())).as_bool());
@@ -7252,8 +6872,6 @@ mod tests {
         win.set(vec![f_small]);
         win.set(vec![f_big]);
 
-        // Trong lúc đang mờ chéo giữa f_small và f_big:
-        // 1) Bấm vào vùng bóng đổ (x=50, y=90, ngoài frame.rect.x=80) -> tính là bên ngoài (FocusLost).
         let (sx, sy) = {
             let st = win.inner.state.borrow();
             assert!(!st.frames[0].fading_views.is_empty(), "phải đang trong pha mờ chéo");
@@ -7262,7 +6880,6 @@ mod tests {
         let out_shadow = win.inner.handle_lbutton_down(sx, sy);
         assert_eq!(out_shadow, vec![Input::FocusLost]);
 
-        // 2) Bấm vào vùng chồng nhau (120, 95) -> chỉ tính cho nội dung mới ("new"), không phải "old".
         let (cx, cy) = {
             let st = win.inner.state.borrow();
             (120 - st.hwnd_rect.left, 95 - st.hwnd_rect.top)
@@ -7313,7 +6930,6 @@ mod tests {
             (lx - st.hwnd_rect.left, ly - st.hwnd_rect.top)
         };
 
-        // Kéo 3 px (< 6 px) rồi thả -> tính là Click, không tạo Drop.
         let (x0, y0) = to_client(20, 20);
         let (x1, y1) = to_client(23, 20);
         let _ = win.inner.handle_lbutton_down(x0, y0);
@@ -7321,7 +6937,6 @@ mod tests {
         assert!(win.inner.state.borrow().ghost.is_none());
         assert_eq!(win.inner.handle_lbutton_up(x1, y1), vec![Input::Do(Act::Click)]);
 
-        // Kéo sang ô nhận ở x=75 (>= 6 px) -> hiện bóng kéo và thả ra Drop(7, 99).
         let (x2, y2) = to_client(75, 20);
         let _ = win.inner.handle_lbutton_down(x0, y0);
         let _ = win.inner.handle_mouse_move(x2, y2);
@@ -7340,7 +6955,6 @@ mod tests {
         Menu(u64),
     }
 
-    /// Ba khung cạnh nhau như các cụm trên thanh: món `order[i]` rộng `40 + 20 * mã`, cách nhau 10.
     fn row_of(order: &[u64]) -> Vec<Frame<Row>> {
         let mut x = 0.0;
         let frame = |&id: &u64| {
@@ -7359,7 +6973,6 @@ mod tests {
         let ui = Ui::new().unwrap();
         let win: Win<Row> = Win::new(&ui, false, |_| {}).unwrap();
         win.origin(0, 0, 1.0);
-        // 1 ở 0..60, 2 ở 70..150, 3 ở 160..260.
         win.set(row_of(&[1, 2, 3]));
         let sort = |s| [Input::Do(Row::Sort(1, s))];
         let x_of = |id: u64| {
@@ -7367,26 +6980,21 @@ mod tests {
             st.frames.iter().find(|f| f.id == Key::at("cụm", id)).unwrap().pos_track.target.x
         };
 
-        // Nhích chưa tới 6 px vẫn là bấm.
         win.inner.handle_lbutton_down(20, 15);
         assert_eq!(win.inner.handle_mouse_move(24, 15), []);
         assert_eq!(win.inner.handle_lbutton_up(24, 15), [Input::Do(Row::Click(1))]);
 
-        // Kéo quá 6 px: khung đi theo chuột, chưa qua giữa món bên cạnh thì chưa báo gì thêm.
         win.inner.handle_lbutton_down(20, 15);
         assert_eq!(win.inner.handle_mouse_move(40, 15), sort(Sorted::Start));
         assert_eq!(x_of(1), 20.0);
         assert_eq!(win.inner.handle_mouse_move(80, 15), sort(Sorted::Near(2, false)));
         assert_eq!(win.inner.handle_mouse_move(115, 15), sort(Sorted::Near(2, true)));
-        // Bên ngoài xếp lại hàng: món kia dạt đi, món đang cầm vẫn dưới chuột.
         win.set(row_of(&[2, 1, 3]));
         assert_eq!((x_of(2), x_of(1), x_of(3)), (0.0, 95.0, 160.0));
         assert_eq!(win.inner.handle_mouse_move(116, 15), [], "đang ở đúng chỗ trống của nó");
-        // Thả ra thì trượt về chỗ đó.
         assert_eq!(win.inner.handle_lbutton_up(116, 15), sort(Sorted::Drop));
         assert_eq!(x_of(1), 90.0);
 
-        // Kéo xuống khỏi hàng, rồi đưa về; bấm phải là thôi.
         win.inner.handle_lbutton_down(100, 15);
         assert_eq!(win.inner.handle_mouse_move(100, 120), [Sorted::Start, Sorted::Away].map(|s| Input::Do(Row::Sort(1, s))));
         assert_eq!(win.inner.handle_mouse_move(100, 130), []);
@@ -7395,13 +7003,11 @@ mod tests {
         assert_eq!(win.inner.handle_lbutton_up(165, 15), []);
         assert_eq!(x_of(1), 90.0);
 
-        // Bấm phải lên nút con mở menu của cả cụm.
         assert_eq!(win.inner.handle_button_action(20, 15, Gesture::Right), [Input::Do(Row::Menu(2))]);
     }
 
     #[test]
     fn the_nearest_place_in_a_grid_is_found_by_row_then_by_column() {
-        // Hai ô nửa hàng, một ô trọn hàng, rồi hai ô nửa hàng nữa.
         let r = |x, y, w| RectF { x, y, w, h: 60.0 };
         let marks =
             [(1, r(0.0, 0.0, 200.0)), (2, r(210.0, 0.0, 200.0)), (3, r(0.0, 70.0, 410.0)), (4, r(0.0, 140.0, 200.0)), (5, r(210.0, 140.0, 200.0))];
@@ -7433,7 +7039,6 @@ mod tests {
         assert!(win.inner.state.borrow().ghost.is_some());
         assert_eq!(win.inner.handle_lbutton_up(90, 10), [sort(Sorted::Drop)]);
         assert!(win.inner.state.borrow().ghost.is_none());
-        // Món đứng yên thì không kéo được.
         win.inner.handle_lbutton_down(90, 10);
         assert_eq!(win.inner.handle_mouse_move(10, 10), []);
     }
@@ -7454,18 +7059,15 @@ mod tests {
                 .sort_source()
                 .sort_away(20.0)
         };
-        // Trái: 2 mốc [0..40], [40..80]; cách 40 px; phải: 1 nguồn [120..160].
         let layout_row = row([mark(1), mark(2), Node::new(Kind::Space).size(40.0, 40.0), src(9)]);
         win.set(vec![at_origin(layout_row, 160.0, 40.0)]);
         let sort = |id, s| Input::Do(Row::Sort(id, s));
 
-        // Kéo nguồn 9 từ phải (140, 20) sang giữa mốc 1..2 (30, 20) -> Start, Away (ở ngoài), rồi Near(1, true).
         win.inner.handle_lbutton_down(140, 20);
         assert_eq!(win.inner.handle_mouse_move(130, 20), [sort(9, Sorted::Start), sort(9, Sorted::Away)]);
         assert_eq!(win.inner.handle_mouse_move(30, 20), [sort(9, Sorted::Near(1, true))]);
         assert_eq!(win.inner.handle_lbutton_up(30, 20), [sort(9, Sorted::Drop)]);
 
-        // Kéo mốc 1 sang nằm ngay trên nguồn 9 (140, 20): nguồn không làm mốc nên báo Away, không phải Near(9, _).
         win.inner.handle_lbutton_down(20, 20);
         assert_eq!(win.inner.handle_mouse_move(140, 20), [sort(1, Sorted::Start), sort(1, Sorted::Away)]);
         assert_eq!(win.inner.handle_lbutton_up(140, 20), [sort(1, Sorted::Drop)]);
@@ -7474,23 +7076,17 @@ mod tests {
     #[test]
     fn dragging_near_scroll_edges_auto_scrolls_faster_closer_to_edge_and_stops_when_leaving() {
         let vp = RectF { x: 0.0, y: 0.0, w: 120.0, h: 160.0 };
-        // Giữa khung: không cuộn.
         assert_eq!(edge_scroll_delta(vp, 60.0, 80.0, 50.0, 200.0), 0.0);
-        // Ngoài khung theo chiều ngang: không cuộn.
         assert_eq!(edge_scroll_delta(vp, 140.0, 150.0, 50.0, 200.0), 0.0);
-        // Sát mép dưới cuộn nhanh hơn xa mép dưới.
         let slow_dn = edge_scroll_delta(vp, 60.0, 130.0, 0.0, 200.0);
         let fast_dn = edge_scroll_delta(vp, 60.0, 158.0, 0.0, 200.0);
         assert!(slow_dn > 0.0 && fast_dn > slow_dn, "slow={slow_dn} fast={fast_dn}");
-        // Đã chạm đáy thì dừng.
         assert_eq!(edge_scroll_delta(vp, 60.0, 158.0, 200.0, 200.0), 0.0);
-        // Sát mép trên cuộn lên nhanh hơn xa mép trên, chạm đỉnh thì dừng.
         let slow_up = edge_scroll_delta(vp, 60.0, 30.0, 100.0, 200.0);
         let fast_up = edge_scroll_delta(vp, 60.0, 2.0, 100.0, 200.0);
         assert!(slow_up < 0.0 && fast_up < slow_up, "slow={slow_up} fast={fast_up}");
         assert_eq!(edge_scroll_delta(vp, 60.0, 2.0, 0.0, 200.0), 0.0);
 
-        // Kiểm tra trên Win thật: 10 ô cao 40 px trong khung cuộn cao 160 px.
         let ui = Ui::new().unwrap();
         let win: Win<Row> = Win::new(&ui, false, |_| {}).unwrap();
         win.origin(0, 0, 1.0);
@@ -7508,12 +7104,10 @@ mod tests {
         win.set(vec![at_origin(list, 120.0, 160.0)]);
         assert!(!win.inner.state.borrow().sort_scroll_timer);
 
-        // Kéo ô 1 xuống sát mép dưới (y = 152, cách đáy 8 px < 36 px) -> bật đồng hồ tự cuộn.
         win.inner.handle_lbutton_down(60, 20);
         win.inner.handle_mouse_move(60, 152);
         assert!(win.inner.state.borrow().sort_scroll_timer, "phải bật đồng hồ khi kéo sát mép dưới");
 
-        // Chuột đứng yên, mỗi nhịp tự cuộn thêm và bắt được ô mới trượt vào tầm nhìn.
         let mut saw_lower = false;
         for _ in 0..20 {
             let events = win.inner.tick_sort_scroll();
@@ -7525,11 +7119,9 @@ mod tests {
         assert!(after_down > 100.0, "phải tự cuộn xuống khi giữ chuột ở mép dưới: {after_down}");
         assert!(saw_lower, "tự cuộn phải cập nhật vị trí mốc mới vào khung nhìn");
 
-        // Rời mép vào giữa khung (y = 80) -> đồng hồ tắt ngay.
         win.inner.handle_mouse_move(60, 80);
         assert!(!win.inner.state.borrow().sort_scroll_timer, "rời mép thì phải tắt đồng hồ");
 
-        // Đưa lên sát mép trên (y = 8) -> bật đồng hồ và cuộn ngược lên.
         win.inner.handle_mouse_move(60, 8);
         assert!(win.inner.state.borrow().sort_scroll_timer);
         for _ in 0..10 {
@@ -7538,7 +7130,6 @@ mod tests {
         let after_up = win.inner.state.borrow().scrolls.get(&sk).copied().unwrap_or(0.0);
         assert!(after_up < after_down, "phải tự cuộn lên: {after_up} < {after_down}");
 
-        // Thả tay -> đồng hồ tắt.
         win.inner.handle_lbutton_up(60, 8);
         assert!(!win.inner.state.borrow().sort_scroll_timer);
     }
@@ -7563,19 +7154,16 @@ mod tests {
             vec![at_origin(row(cells), total, 34.0)]
         };
 
-        // 1. Nhấn trên app 2 (x = 31..62), rồi một app mới (99) mở vào trước đẩy app 2 sang 62..93.
         win.set(app_row(&[1, 2, 3], &[31.0, 31.0, 31.0]));
         win.inner.handle_lbutton_down(45, 17);
         win.set(app_row(&[99, 1, 2, 3], &[31.0, 31.0, 31.0, 31.0]));
         assert_eq!(win.inner.handle_lbutton_up(45, 17), [Input::Do(Row::Click(2))]);
 
-        // 2. Nhấn trên app 2, rồi phóng to làm các ô dịch chỗ trước khi thả.
         win.set(app_row(&[1, 2, 3], &[31.0, 31.0, 31.0]));
         win.inner.handle_lbutton_down(45, 17);
         win.set(app_row(&[1, 2, 3], &[42.0, 48.0, 42.0]));
         assert_eq!(win.inner.handle_lbutton_up(45, 17), [Input::Do(Row::Click(2))]);
 
-        // 3. Kéo chuột ra xa hẳn nút thường rồi thả thì vẫn huỷ bấm.
         win.set(app_row(&[1, 2, 3], &[31.0, 31.0, 31.0]));
         win.inner.handle_lbutton_down(15, 17);
         assert_eq!(win.inner.handle_lbutton_up(85, 17), []);
@@ -7631,7 +7219,6 @@ mod tests {
                 .button("app", Ev::Click(id))
                 .sort_in(1, id, Some(Ev::AppSort))
         };
-        // Cụm app ở x = 0..105 (lề 6 + logo 31 + app1 31 + app2 31 + lề 6), cụm khác ở x = 120..180.
         let apps_cluster = row([logo, app_node(1), app_node(2)])
             .pad(6.0, 0.0, 6.0, 0.0)
             .size(105.0, 34.0)
@@ -7644,7 +7231,6 @@ mod tests {
             Frame { id: Key::of("other"), rect: RectF { x: 120.0, y: 0.0, w: 60.0, h: 34.0 }, ..at_origin(other_cluster, 60.0, 34.0) },
         ]);
 
-        // Kéo từ logo Windows (x=20) kéo cả cụm trong nhóm 0, nhường chỗ với cụm 200.
         win.inner.handle_lbutton_down(20, 17);
         assert_eq!(
             win.inner.handle_mouse_move(140, 17),
@@ -7652,15 +7238,12 @@ mod tests {
         );
         assert_eq!(win.inner.handle_lbutton_up(140, 17), [Input::Do(Ev::ClusterSort(100, Sorted::Drop))]);
 
-        // Kéo từ icon app 1 (x=50) chỉ kéo trong nhóm 1: tới app 2 (x=88) báo Near(2, true), không đụng cụm 200.
         win.inner.handle_lbutton_down(50, 17);
         assert_eq!(
             win.inner.handle_mouse_move(88, 17),
             [Input::Do(Ev::AppSort(1, Sorted::Start)), Input::Do(Ev::AppSort(1, Sorted::Near(2, true)))]
         );
-        // Kéo xa ngang ra khỏi hàng app (x = 180, cách mép app 2 > 64 px) báo Away.
         assert_eq!(win.inner.handle_mouse_move(180, 17), [Input::Do(Ev::AppSort(1, Sorted::Away))]);
-        // Bấm chuột phải huỷ kéo.
         assert_eq!(win.inner.handle_button_action(180, 17, Gesture::Right), [Input::Do(Ev::AppSort(1, Sorted::Cancel))]);
         assert_eq!(win.inner.handle_lbutton_up(180, 17), []);
     }
@@ -7675,7 +7258,6 @@ mod tests {
         let win: Win<Ev> = Win::new(&ui, false, |_| {}).unwrap();
         win.origin(0, 0, 1.0);
 
-        // Hai ô app rộng 31 px cạnh nhau (0..31 và 31..62), cho phép gộp nhóm (`sort_nest`).
         let cell = |id: u64| {
             Node::new(Kind::Space)
                 .size(31.0, 34.0)
@@ -7686,20 +7268,16 @@ mod tests {
         };
         win.set(vec![at_origin(row([cell(1), cell(2)]), 62.0, 34.0)]);
 
-        // Kéo app 1 tới giữa app 2 (x = 46, nằm trong 31 + 25%..75% = 38.75..54.25) -> Over(2).
         win.inner.handle_lbutton_down(15, 17);
         assert_eq!(
             win.inner.handle_mouse_move(46, 17),
             [Input::Do(Ev::Sort(1, Sorted::Start)), Input::Do(Ev::Sort(1, Sorted::Over(2)))]
         );
-        // Rời giữa về lại ô của chính app 1 (x = 15) -> phải thoát Over bằng Near(2, false).
         assert_eq!(win.inner.handle_mouse_move(15, 17), [Input::Do(Ev::Sort(1, Sorted::Near(2, false)))]);
-        // Kéo lại vào giữa -> Over(2), rồi kéo qua mép phải (x = 58 > 54.25) -> Near(2, true).
         assert_eq!(win.inner.handle_mouse_move(46, 17), [Input::Do(Ev::Sort(1, Sorted::Over(2)))]);
         assert_eq!(win.inner.handle_mouse_move(58, 17), [Input::Do(Ev::Sort(1, Sorted::Near(2, true)))]);
         assert_eq!(win.inner.handle_lbutton_up(58, 17), [Input::Do(Ev::Sort(1, Sorted::Drop))]);
 
-        // Hàng nhóm nhỏ với ngưỡng rời `sort_away(20.0)`: kéo lên 25 px (trên đỉnh 34 px -> off_y = 25) báo Away.
         let group_cell = |id: u64| {
             Node::new(Kind::Space)
                 .size(36.0, 36.0)
@@ -7752,7 +7330,6 @@ mod tests {
             let mut st = win.inner.state.borrow_mut();
             win.inner.autofocus_input(&mut st);
         }
-        // Gõ "Tiếng Việt" theo từng mã UTF-16 (tương tự UniKey gửi WM_CHAR + VK_BACK).
         for ch in "Tiếngx".encode_utf16() {
             win.inner.handle_char(ch);
         }
@@ -7770,7 +7347,6 @@ mod tests {
         let ui = Ui::new().unwrap();
         let win: Win<String> = Win::new(&ui, true, |_| {}).unwrap();
         win.origin(0, 0, 1.0);
-        // Ô gõ không có khoá, và một dòng chữ khác đổi trong lúc đang gõ.
         let frame = |clock: &str| Frame {
             id: Key::of("todo"),
             rect: RectF { x: 0.0, y: 0.0, w: 240.0, h: 60.0 },
@@ -7814,7 +7390,6 @@ mod tests {
         assert_eq!(win.inner.handle_lbutton_down(40, 18), vec![Input::WantKeys]);
         assert!(win.inner.state.borrow().input_state.is_some());
 
-        // Khi đã được cấp quyền gõ thì không gửi lại `WantKeys`.
         win.takes_keys(true);
         assert_eq!(win.inner.handle_lbutton_down(40, 18), vec![]);
     }
@@ -8081,7 +7656,6 @@ mod tests {
         win.origin(0, 0, 1.0);
         let inner = Rc::clone(&win.inner);
         let show = move |v: &str, turn: u32| {
-            // Dòng kết quả phía dưới đổi theo từng phím.
             let page = col([search(v, turn, nav), text(format!("kết quả {v}"), 14.0, 500)]);
             inner.apply_frames(vec![at_origin(page, 240.0, 80.0)], false)
         };
@@ -8106,11 +7680,9 @@ mod tests {
         let (win, _) = search_win(&ui, |_| None);
         let ch = |c: char| win.inner.handle_char(c as u16);
         assert_eq!(ch('d'), typed("d"));
-        // UniKey sửa dấu bằng cách xoá rồi gõ lại.
         assert_eq!(win.inner.handle_key_down(VK_BACK.0), [typed("").unwrap()]);
         assert_eq!(ch('đ'), typed("đ"));
         assert_eq!(win.inner.paste("ồ án\r\n  2 "), typed("đồ án    2"));
-        // Không đổi chữ thì không báo.
         for vk in [VK_HOME, VK_LEFT, VK_BACK, VK_END, VK_DELETE] {
             assert_eq!(win.inner.handle_key_down(vk.0), [], "{vk:?}");
         }
@@ -8121,7 +7693,6 @@ mod tests {
         assert_eq!(text_of(&win), ("đồ ".into(), 3));
     }
 
-    /// Mỗi bộ gõ tiếng Việt sửa chữ một kiểu, ô gõ phải ra đúng chữ với cả bốn.
     #[test]
     fn every_way_vietnamese_keyboards_fix_a_word() {
         let ui = Ui::new().unwrap();
@@ -8135,7 +7706,6 @@ mod tests {
             assert_eq!(text_of(&win), (String::new(), 0));
         };
 
-        // 1. Xoá lùi rồi gõ lại.
         chars("tieng");
         for _ in 0..3 {
             key(VK_BACK, false, false);
@@ -8143,33 +7713,28 @@ mod tests {
         chars("ếng");
         assert_eq!(text_of(&win), ("tiếng".into(), 5));
 
-        // 2. Bôi đen bằng Shift+Trái rồi gõ đè.
         clear();
         chars("vie");
         key(VK_LEFT, false, true);
         chars("ệt");
         assert_eq!(text_of(&win), ("việt".into(), 4));
 
-        // 3. Chép chữ có dấu vào clipboard rồi dán: giữ nguyên từng dấu cách.
         clear();
         chars("ch");
         assert_eq!(win.inner.insert_pasted("ữ "), typed("chữ "));
 
-        // 4. Dấu rời: mỗi lần xoá chỉ mất một dấu, còn chữ báo ra ngoài thì đã ghép.
         clear();
         chars("e\u{302}\u{301}");
         assert_eq!(told(), "ế");
         key(VK_BACK, false, false);
         assert_eq!(told(), "ê");
 
-        // 5. Gửi thẳng mã Unicode.
         clear();
         let raw = |code: usize| win.inner.on_msg(win.hwnd(), WM_UNICHAR, WPARAM(code), LPARAM(0));
         assert_eq!(raw(UNICODE_NOCHAR as usize), Some(LRESULT(1)));
         assert_eq!(raw('đ' as usize), Some(LRESULT(0)));
         assert_eq!(text_of(&win).0, "đ");
 
-        // 6. Bộ gõ của Windows soạn cả từ: đang soạn đã tìm được, bỏ dở thì chữ mất theo.
         clear();
         chars("bộ ");
         win.inner.state.borrow_mut().input_state.as_mut().unwrap().comp = "gõ".into();
@@ -8187,7 +7752,6 @@ mod tests {
         key(VK_HOME, false, true);
         let marked = || win.inner.state.borrow().input_state.as_ref().unwrap().selected_text().map(String::from);
         assert_eq!(marked().as_deref(), Some("một hai ba"));
-        // Mũi tên không kèm Shift thì đứng ở đầu đoạn vừa bôi.
         key(VK_RIGHT, false, false);
         assert_eq!((marked(), text_of(&win).1), (None, 10));
         for _ in 0..2 {
@@ -8207,16 +7771,13 @@ mod tests {
         for c in "abc".encode_utf16() {
             win.inner.handle_char(c);
         }
-        // Bên ngoài trả lời chậm hơn tay gõ: chữ mới hơn không được mất.
         for late in ["", "a", "ab"] {
             show(late, 0);
             assert_eq!(text_of(&win), ("abc".into(), 3), "sau khi nhận '{late}'");
         }
         show("abc", 0);
-        // Bên ngoài xoá ô tìm.
         show("", 1);
         assert_eq!(text_of(&win), (String::new(), 0));
-        // Gõ rồi Esc trong cùng một lượt: bên ngoài đi từ rỗng về rỗng, nhưng ô thì đang có chữ.
         assert_eq!(win.inner.handle_char('x' as u16), typed("x"));
         show("", 2);
         assert_eq!(text_of(&win), (String::new(), 0));
@@ -8236,11 +7797,9 @@ mod tests {
             win.inner.edited(&mut st)
         };
         assert_eq!(set("", "ti"), typed("ti"));
-        // Danh sách đổi giữa lúc soạn không được làm mất chữ đang soạn.
         show("", 0);
         assert_eq!(win.inner.state.borrow().input_state.as_ref().unwrap().comp, "ti");
         assert_eq!(set("tiếng", ""), typed("tiếng"));
-        // Chốt đúng chữ đã báo thì không báo lại lần nữa.
         assert_eq!(set("", " Việt"), typed("tiếng Việt"));
         assert_eq!(set(" Việt", ""), None);
     }
@@ -8260,7 +7819,6 @@ mod tests {
         assert_eq!(key(VK_RETURN), nav(Nav::Enter { ctrl: false, shift: false }));
         assert_eq!(text_of(&win).0, "a");
 
-        // Không nhận thì ô làm như ô thường.
         let (win, _) = search_win(&ui, |_| None);
         win.inner.handle_char('a' as u16);
         assert_eq!(win.inner.handle_key_down(VK_RETURN.0), [Input::Do(Say::Enter("a".into()))]);
@@ -8278,20 +7836,17 @@ mod tests {
         assert_eq!(win.inner.handle_key_down_inner(VK_P.0, true, false), [Input::Do(Say::Nav(Nav::Pin))]);
         assert_eq!(win.inner.handle_key_down_inner(VK_DELETE.0, false, false), [Input::Do(Say::Nav(Nav::Delete))]);
 
-        // Đang bôi đen chữ thì Del xoá chữ, không xoá mục đang chọn.
         win.inner.paste("bỏ");
         win.inner.handle_key_down_inner(VK_A.0, true, false);
         let out = win.inner.handle_key_down_inner(VK_DELETE.0, false, false);
         assert!(!out.contains(&Input::Do(Say::Nav(Nav::Delete))), "{out:?}");
         assert_eq!(text_of(&win).0, "");
 
-        // Khi ô đã có chữ thì 3 và dấu cách vẫn gõ bình thường.
         win.inner.handle_char(u16::from(b'a'));
         assert_eq!(win.inner.handle_key_down_inner(u16::from(b'3'), false, false), []);
         win.inner.handle_char(u16::from(b'3'));
         assert_eq!(text_of(&win).0, "a3");
 
-        // Ô không nhận Digit/Space (như Start) thì gõ bình thường kể cả khi trống.
         let (start, _) = search_win(&ui, |n| matches!(n, Nav::Up | Nav::Down | Nav::Enter { .. }).then_some(Say::Nav(n)));
         assert_eq!(start.inner.handle_key_down_inner(u16::from(b'1'), false, false), []);
         start.inner.handle_char(u16::from(b'1'));
@@ -8378,7 +7933,6 @@ mod tests {
     fn compact_windows_survive_missing_and_late_commits() {
         use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
         use windows::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
-        // SAFETY: Luồng thử chỉ dùng desktop ẩn, không đổi màn hình nhập liệu.
         unsafe {
             let desk = CreateDesktopW(w!("PiluneThuMatKhung"), None, None, Default::default(), 0x1ff, None).unwrap();
             SetThreadDesktop(desk).unwrap();
@@ -8390,7 +7944,6 @@ mod tests {
             win.compact_overlay(true);
             win.set(vec![at_origin(crate::node::text("1", 12., 400), 64., 32.)]);
             let tx = tx.clone();
-            // Chỉ hẹn giờ, cố ý không gửi callback từ Composition.
             let request = FirstFrame::arm(move || { let _ = tx.send(id); }).unwrap();
             let weak = Arc::downgrade(&request);
             win.inner.state.borrow_mut().first_commit = Some(request);
@@ -8406,7 +7959,6 @@ mod tests {
         let mut shown = 0;
         while shown < windows.len() {
             assert!(start.elapsed() < Duration::from_secs(2));
-            // SAFETY: Chỉ bơm tin của các HWND thuộc luồng thử.
             unsafe {
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -8414,7 +7966,6 @@ mod tests {
                 }
             }
             while let Ok(id) = rx.try_recv() {
-                // Tin thức có thể đã nằm trong hàng đợi lúc đóng. Chỉ cửa sổ vẫn chờ được hiện.
                 if id >= windows.len() { continue; }
                 let (win, late) = &windows[id];
                 assert!(!win.is_visible());
@@ -8432,7 +7983,6 @@ mod tests {
     #[test]
     fn compact_overlay_restores_content_before_showing() {
         use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
-        // SAFETY: Chỉ đặt luồng thử lên desktop ẩn. Không chuyển desktop nhập liệu.
         unsafe {
             let desk = CreateDesktopW(w!("PiluneThuLopPhu"), None, None, Default::default(), 0x1ff, None).unwrap();
             SetThreadDesktop(desk).unwrap();
@@ -8452,7 +8002,6 @@ mod tests {
         let start = Instant::now();
         while rx.try_recv().is_err() {
             assert!(start.elapsed() < Duration::from_secs(3));
-            // SAFETY: Chỉ bơm tin của luồng thử trên desktop ẩn.
             unsafe {
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -8474,7 +8023,6 @@ mod tests {
         win.visible(true);
         assert_eq!(win.inner.state.borrow().frames.len(), 1);
         assert_eq!(win.inner.state.borrow().hwnd_rect, area);
-        // Game đóng khi lớp phủ còn hiện: về lại góc màn hình ngay, nội dung giữ nguyên chỗ.
         win.compact_overlay(false);
         let st = win.inner.state.borrow();
         assert!(!st.compact && st.visible);
@@ -8489,7 +8037,6 @@ mod tests {
     #[test]
     fn ram_hidden_frames_drop_old_content() {
         use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
-        // SAFETY: Không chuyển desktop, chỉ tạo HWND trên desktop thử.
         unsafe {
             let desk = CreateDesktopW(w!("PiluneRamFrame"), None, None, Default::default(), 0x1ff, None).unwrap();
             SetThreadDesktop(desk).unwrap();
@@ -8507,7 +8054,6 @@ mod tests {
     fn v37_focus_on_private_desktop() {
         use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
         use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
-        // SAFETY: Chỉ gắn luồng thử chưa có cửa sổ vào desktop riêng, không chuyển desktop người dùng.
         unsafe {
             let desk = CreateDesktopW(w!("PiluneThuTieuDiem"), None, None, Default::default(), 0x1ff, None).unwrap();
             SetThreadDesktop(desk).unwrap();
@@ -8517,12 +8063,10 @@ mod tests {
         let pop: Win<()> = Win::new(&ui, true, |_| {}).unwrap();
         pill.visible(true);
         pill.focus();
-        // SAFETY: Chỉ hỏi tiêu điểm của luồng thử.
         assert_eq!(unsafe { GetFocus() }, pill.hwnd());
         pop.visible(true);
         pop.focus();
         pill.visible(false);
-        // SAFETY: Chỉ hỏi tiêu điểm của luồng thử.
         assert_eq!(unsafe { GetFocus() }, pop.hwnd());
     }
 
@@ -8531,7 +8075,6 @@ mod tests {
         let ui = Ui::new().unwrap();
         let (win, _) = search_win(&ui, |_| None);
         win.inner.handle_char('a' as u16);
-        // Đổi hẳn nội dung khung nhưng ô tìm vẫn cùng khoá.
         let page = col([text("Trang khác", 14.0, 500), search("a", 0, |_| None)]).key(Key::of("other"), Motion::Slide);
         win.set(vec![at_origin(page, 240.0, 120.0)]);
         assert_eq!(text_of(&win), ("a".into(), 1));
@@ -8550,7 +8093,6 @@ mod tests {
         win.set(vec![at_origin(col([page]), 240.0, 100.0)]);
         win.inner.autofocus_input(&mut win.inner.state.borrow_mut());
         let boxed = || win.rect_of(Key::of("search")).unwrap().y;
-        // Chỗ thật của chữ: cộng dồn vị trí của mọi khung chứa nó.
         let drawn = || {
             let st = win.inner.state.borrow();
             let io = st.input_overlay.as_ref().unwrap();
@@ -8567,7 +8109,6 @@ mod tests {
         assert_eq!((boxed(), drawn()), (50.0, 50.0));
         win.inner.handle_char('a' as u16);
         assert_eq!((boxed(), drawn()), (50.0, 50.0));
-        // Cuộn khuất thì chữ bị cắt cùng ô, không nằm đè lên phần khác của cửa sổ.
         let st = win.inner.state.borrow();
         assert!(st.input_overlay.as_ref().unwrap().parent != st.frames[0].view.root);
     }
@@ -8605,7 +8146,6 @@ mod tests {
         let ui = Ui::new().unwrap();
         let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
         win.origin(0, 0, 1.0);
-        // 10 dòng cao 40 trong khung cao 100.
         let show = |i: usize, turn: u32, top: bool| {
             let line = |i| Node::new(Kind::Space).size(100.0, 40.0).key(Key::at("line", i), Motion::Slide);
             let list = col((0..10).map(line).collect::<Vec<_>>()).size(100.0, 100.0);
@@ -8619,12 +8159,9 @@ mod tests {
         assert_eq!(show(8, 4, false), 300.0);
         assert_eq!(show(5, 5, false), 192.0);
         assert_eq!(show(6, 6, true), 240.0);
-        // Chỗ bấm đi theo nội dung đã cuộn.
         assert_eq!(win.rect_of(Key::at("line", 6)).unwrap().y, 0.0);
-        // Cùng số thì không giành với người dùng.
         win.inner.handle_wheel(50, 50, 120);
         assert_eq!(show(6, 6, true), 200.0);
-        // Nút cuộn mất rồi hiện lại thì bắt đầu từ đầu.
         win.set(vec![at_origin(text("khác", 14.0, 500), 100.0, 100.0)]);
         assert_eq!(show(0, 6, false), 0.0);
     }
@@ -8641,7 +8178,6 @@ mod tests {
         };
         let keys = |names: &[&str]| names.iter().map(|n| Some(Key::of(n))).collect::<Vec<_>>();
         assert_eq!(show(&["nút", "icon"]), keys(&["nút", "icon"]));
-        // Trạng thái tới muộn: nền xanh hiện ra giữa nút và icon.
         assert_eq!(show(&["nút", "nền", "icon"]), keys(&["nút", "nền", "icon"]));
         assert_eq!(show(&["dưới cùng", "nút", "nền", "icon"]), keys(&["dưới cùng", "nút", "nền", "icon"]));
     }
@@ -8684,7 +8220,6 @@ mod tests {
         let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
         win.origin(0, 0, 1.0);
         let line = |i: usize| text(format!("dòng {i}"), 12.0, 500).size(100.0, 20.0).key(Key::at("line", i), Motion::Slide);
-        // Tiêu đề không có khoá nên là hình của chính nút cuộn.
         let show = |n: usize, scroll: bool, keyed: bool, word: &str| {
             let mut kids = vec![text(word, 12.0, 500).size(100.0, 20.0)];
             kids.extend((0..n).map(line));
@@ -8700,15 +8235,12 @@ mod tests {
         };
         let lines = |n: usize| (0..n).map(|i| Key::at("line", i)).collect::<Vec<_>>();
         let ends_with = |got: Vec<Key>, n: usize| assert_eq!(got[got.len() - n..], lines(n));
-        // Cùng khoá: dữ liệu tới làm trang dài ra nên bắt đầu cuộn, rồi ngắn lại.
         ends_with(show(2, false, true, "a"), 2);
         ends_with(show(8, true, true, "a"), 8);
         ends_with(show(3, false, true, "a"), 3);
-        // Nút cuộn chỉ có khi dài.
         ends_with(show(3, false, false, "a"), 3);
         ends_with(show(8, true, true, "a"), 8);
         ends_with(show(2, false, false, "a"), 2);
-        // Tiêu đề vẽ lại vẫn nằm dưới các dòng, và dòng thêm sau đó vẫn đứng cuối.
         show(7, true, true, "a");
         show(7, true, true, "b");
         show(8, true, true, "c");
@@ -8728,7 +8260,6 @@ mod tests {
         win.inner.apply_frames(vec![at_origin(rows, 200.0, 64.0)], false);
         let (x, y) = {
             let mut st = win.inner.state.borrow_mut();
-            // Chỉ gọi hàm xử lý toạ độ giả, không đăng ký theo dõi chuột thật.
             st.tracking_mouse = true;
             (st.origin.0 + 10 - st.hwnd_rect.left, st.origin.1 + 10 - st.hwnd_rect.top)
         };
@@ -8776,7 +8307,6 @@ mod tests {
         let ui = Ui::new().unwrap();
         let win: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
         win.origin(0, 0, 1.0);
-        // 100 dòng cao 20 trong khung cao 100: thấy 5, vẽ thêm một khung mỗi phía.
         let show = |i: usize, turn: u32, word: &str| {
             let line = |i| text(format!("{word} {i}"), 12.0, 500).size(100.0, 20.0).key(Key::at("line", i), Motion::Slide);
             let list = col((0..100).map(line).collect::<Vec<_>>()).size(100.0, 100.0);
@@ -8785,7 +8315,6 @@ mod tests {
             win.inner.state.borrow().frames[0].view.painted()
         };
         assert_eq!(show(0, 1, "dòng"), 10);
-        // Đổi chữ của mọi dòng cũng chỉ vẽ lại những dòng ở gần.
         assert_eq!(show(0, 1, "hàng"), 10);
         assert_eq!(show(50, 2, "hàng"), 15);
         win.inner.handle_wheel(50, 50, -120);
@@ -8841,7 +8370,6 @@ mod tests {
     #[test]
     fn window_slots_are_registered_once_and_released() {
         let ui = Ui::new().unwrap();
-        // Nguồn là một cửa sổ khác của chính test.
         let source: Win<()> = Win::new(&ui, false, |_| {}).unwrap();
         source.origin(0, 0, 1.0);
         source.set(vec![at_origin(text("nguồn", 14.0, 500), 160.0, 90.0)]);
@@ -8851,7 +8379,6 @@ mod tests {
             Node::new(Kind::Window(id)).size(80.0, 50.0).radius(12.0).opacity(if on { 1.0 } else { 0.5 })
         };
         let id = source.hwnd().0 as isize;
-        // Mã thứ hai không phải cửa sổ nào cả: bỏ qua, không lỗi.
         let show = |on| win.set(vec![at_origin(row([shot(id, on), shot(1, on)]), 160.0, 50.0)]);
         let ids = || win.inner.state.borrow().thumbs.ids();
         show(true);
@@ -8897,7 +8424,6 @@ mod tests {
         }
     }
 
-    /// Icon trên Dock: chuột đi tới đâu cũng báo, rời ra báo một lần, và phóng to không vẽ lại gì.
     #[test]
     fn dock_follows_the_pointer_and_zooms_without_repainting() {
         #[derive(Clone, Debug, PartialEq)]
@@ -8939,12 +8465,10 @@ mod tests {
         win.set(vec![dock(1.6)]);
         assert_eq!((before.0, zoom().0), (1.0, 1.6));
         assert_eq!(before.1, zoom().1, "phóng to mà phải vẽ lại");
-        // Nhấn xuống thì icon trong ô lún theo, không mất cỡ đang phóng.
         win.inner.handle_lbutton_down(20, 10);
         assert!((zoom().0 - 1.6 * 0.96).abs() < 1e-3);
     }
 
-    /// Icon đón cửa sổ phồng lên rồi về đúng cỡ, icon của app đang mở nhảy lên rồi về đúng chỗ, không vẽ lại gì.
     #[test]
     fn a_kicked_icon_moves_and_comes_back_without_repainting() {
         let ui = Ui::new().unwrap();
@@ -8976,7 +8500,6 @@ mod tests {
         win.kick(Key::of("không có"), Kick::Swell);
     }
 
-    /// Thẻ mở ngay dưới thanh: bóng của thẻ phủ lên thanh nhưng chuột ở đó vẫn là của thanh.
     #[test]
     fn shadow_over_the_bar_lets_the_pointer_through() {
         let ui = Ui::new().unwrap();
@@ -9010,7 +8533,6 @@ mod tests {
         assert_eq!(at(150, 48), None, "khe giữa hai bên không thuộc về ai");
     }
 
-    /// Windows dời cửa sổ và dời hình trong cửa sổ ở hai lúc khác nhau, nên dời góc là cả thẻ nhảy lệch một khung hình.
     #[test]
     fn window_corner_stays_put_and_clicks_pass_around_the_card() {
         use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
@@ -9033,7 +8555,6 @@ mod tests {
         };
         let corner = || {
             let mut r = RECT::default();
-            // SAFETY: Cửa sổ còn sống, `r` là vùng ghi hợp lệ.
             unsafe { GetWindowRect(win.hwnd(), &mut r).unwrap() };
             (r.left, r.top)
         };
@@ -9044,15 +8565,12 @@ mod tests {
             assert!(win.settled());
             assert_eq!(corner(), (100, 50), "{label}: đã đứng yên");
         }
-        // Chỉ thẻ và bóng của nó nhận chuột, chỗ khác vẫn bấm được vào app bên dưới.
         let mut area = RECT::default();
-        // SAFETY: Cửa sổ còn sống, `area` là vùng ghi hợp lệ.
         unsafe { GetWindowRgnBox(win.hwnd(), &mut area) };
         let m = Shadow::Large.margin();
         assert_eq!((area.left, area.top), ((500.0 - m[0]) as i32, (52.0 - m[1]).max(0.0) as i32));
     }
 
-    /// Số liệu mới tới thì thứ đang xem đứng yên: không trượt lại từ mép, không tối đi rồi sáng lại.
     #[test]
     fn fresh_content_neither_slides_nor_dims() {
         let ui = Ui::new().unwrap();
@@ -9109,7 +8627,6 @@ mod tests {
         };
 
         win.set(vec![mk(10.0, "A")]);
-        // Bắt đầu trượt sang phải 160 px.
         win.set(vec![mk(170.0, "A")]);
         std::thread::sleep(Duration::from_millis(40));
         let v_before = win
@@ -9122,7 +8639,6 @@ mod tests {
             .unwrap();
         assert!(v_before.x > 100.0, "lớp phải đang có đà trượt sang phải: {}", v_before.x);
 
-        // Đổi nội dung lớp khi lớp đang trượt ở cùng đích 170 px -> KHÔNG làm mất đà.
         win.set(vec![mk(170.0, "B")]);
         let v_after = win
             .inner
@@ -9152,21 +8668,15 @@ mod tests {
         let obj = hdrop_data_object(&paths);
         let pt = POINTL { x: 10, y: 10 };
 
-        // DragEnter với CF_HDROP: nhận COPY (không nhận MOVE) và báo FileDrop::Enter.
         let mut eff = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
-        // SAFETY: Gọi trực tiếp hàm COM trên `IDropTarget` của cửa sổ thử.
         unsafe { target.DragEnter(&obj, MK_LBUTTON, pt, &mut eff) }.unwrap();
         assert_eq!(eff, DROPEFFECT_COPY);
         assert_eq!(*events.borrow(), vec![Input::FileDrop(FileDrop::Enter)]);
 
-        // DragOver giữ nguyên COPY.
         let mut eff2 = DROPEFFECT_COPY | DROPEFFECT_MOVE;
-        // SAFETY: Gọi trực tiếp `DragOver`.
         unsafe { target.DragOver(MK_LBUTTON, pt, &mut eff2) }.unwrap();
         assert_eq!(eff2, DROPEFFECT_COPY);
 
-        // DragLeave báo FileDrop::Leave.
-        // SAFETY: Gọi trực tiếp `DragLeave`.
         unsafe { target.DragLeave() }.unwrap();
         assert_eq!(
             *events.borrow(),
@@ -9174,9 +8684,7 @@ mod tests {
         );
         events.borrow_mut().clear();
 
-        // DragEnter rồi Drop: nhận đúng danh sách đường dẫn Unicode.
         let mut eff3 = DROPEFFECT_COPY | DROPEFFECT_MOVE;
-        // SAFETY: Gọi trực tiếp `DragEnter` và `Drop`.
         unsafe {
             target.DragEnter(&obj, MK_LBUTTON, pt, &mut eff3).unwrap();
             let mut drop_eff = DROPEFFECT_COPY | DROPEFFECT_MOVE;
@@ -9189,10 +8697,8 @@ mod tests {
         );
         events.borrow_mut().clear();
 
-        // Khi đang kéo từ chính cửa sổ này ra ngoài -> từ chối thả ngược lại vào chính mình.
         win.inner.dragging_out.store(true, Ordering::Release);
         let mut eff_self = DROPEFFECT_COPY;
-        // SAFETY: Gọi trực tiếp `DragEnter` trong trạng thái tự kéo ra.
         unsafe { target.DragEnter(&obj, MK_LBUTTON, pt, &mut eff_self) }.unwrap();
         assert_eq!(eff_self, DROPEFFECT_NONE);
         assert!(events.borrow().is_empty());
@@ -9215,11 +8721,9 @@ mod tests {
         assert!(has_hdrop(&obj), "IDataObject kéo ra phải có CF_HDROP");
         let got = read_hdrop(&obj).expect("phải đọc lại được đường dẫn từ CF_HDROP");
         assert_eq!(got.len(), 1);
-        // Shell có thể trả tên dài trong CF_HDROP dù đầu vào dùng tên ngắn 8.3.
         assert_eq!(std::fs::canonicalize(&got[0]).unwrap(), tmp.canonicalize().unwrap());
 
         let src: IDropSource = FileDropSource.into();
-        // SAFETY: Gọi trực tiếp hàm COM của `IDropSource`.
         unsafe {
             assert_eq!(src.QueryContinueDrag(true, MK_LBUTTON), DRAGDROP_S_CANCEL);
             assert_eq!(src.QueryContinueDrag(false, MK_LBUTTON | MK_RBUTTON), DRAGDROP_S_CANCEL);
@@ -9255,9 +8759,7 @@ mod tests {
         win.set(vec![glass_frame.clone()]);
         assert!(win.inner.host_backdrop.get());
         assert!(win.inner.state.borrow().frames[0].glass_visual.is_some());
-        // Kiểm tra trực tiếp DwmSetWindowAttribute(DWMWA_USE_HOSTBACKDROPBRUSH) trả S_OK trên WS_POPUP.
         let val = BOOL(1);
-        // SAFETY: `win.hwnd()` là cửa sổ sống của bài test, `val` là BOOL 4 byte.
         let dwm_res = unsafe {
             DwmSetWindowAttribute(
                 win.hwnd(),
@@ -9268,7 +8770,6 @@ mod tests {
         };
         assert!(dwm_res.is_ok(), "DWMWA_USE_HOSTBACKDROPBRUSH phải trả S_OK: {dwm_res:?}");
 
-        // Kiểm tra thêm GaussianBlurEffect hoạt động cả với `CreateBackdropBrush` (trong cây visual).
         let src_param = CompositionEffectSourceParameter::Create(h!("source")).unwrap();
         let src_iface: IGraphicsEffectSource = src_param.cast().unwrap();
         let effect: IGraphicsEffect = GaussianBlurEffect {
@@ -9284,7 +8785,6 @@ mod tests {
         let _ = in_tree_brush.Close();
         let _ = backdrop.Close();
 
-        // Tắt kính: gỡ `glass_visual` và tắt `DWMWA_USE_HOSTBACKDROPBRUSH`.
         win.set(vec![Frame { fill: Fill::Color(Color::rgb(0x101010)), ..glass_frame }]);
         assert!(!win.inner.host_backdrop.get());
         assert!(win.inner.state.borrow().frames[0].glass_visual.is_none());
@@ -9341,7 +8841,6 @@ mod tests {
         let ui = Ui::new().unwrap();
         let win = Win::<()>::new(&ui, false, |_| {}).unwrap();
         win.origin(80, 80, 1.0);
-        // Khung lớn với dải sọc sáng bên trái và tối bên phải làm nền thử bên dưới.
         let mut kids = Vec::new();
         for i in 0..12 {
             let c = if i < 6 {
@@ -9374,7 +8873,6 @@ mod tests {
         };
         win.set(vec![bg_frame]);
 
-        // Gắn trực tiếp lớp kính dùng đúng `GaussianBlurEffect` + `CreateBackdropBrush` + bo góc lên trên.
         let comp = ui.compositor();
         let src_param = CompositionEffectSourceParameter::Create(h!("source")).unwrap();
         let src_iface: IGraphicsEffectSource = src_param.cast().unwrap();
@@ -9415,7 +8913,6 @@ mod tests {
         let end = Instant::now() + Duration::from_millis(450);
         let mut msg = MSG::default();
         while Instant::now() < end {
-            // SAFETY: Bơm hàng đợi tin để Composition dựng khung.
             unsafe {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     let _ = TranslateMessage(&msg);
@@ -9425,7 +8922,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(16));
         }
 
-        // SAFETY: Chụp đúng vùng 480x260 của cửa sổ thử này.
         let px = unsafe {
             let screen = GetDC(None);
             let mem = CreateCompatibleDC(Some(screen));
@@ -9464,7 +8960,6 @@ mod tests {
             )
             .unwrap();
         }
-        // So sánh điểm ảnh trên vùng kính bên trái (trên sọc sáng) và bên phải (trên sọc tối).
         let at = |x: usize, y: usize| {
             let i = (y * 480 + x) * 4;
             (px[i + 2], px[i + 1], px[i])
@@ -9504,13 +8999,11 @@ mod tests {
         .button("Tool", Ev::Outer);
 
         win.set(vec![at_origin(tool_btn, 84.0, 76.0)]);
-        // Inside the inner 56x56 `.hover(...)` circle: cursor must be Hand and click fires Outer.
         win.inner.handle_mouse_move(42, 28);
         assert_eq!(win.inner.state.borrow().cursor, CursorKind::Hand);
         win.inner.handle_lbutton_down(42, 28);
         assert_eq!(win.inner.handle_lbutton_up(42, 28), [Input::Do(Ev::Outer)]);
 
-        // A nested child `.button(...)` inside an outer `.button(...)` still fires Inner.
         let nested = row([Node::new(Kind::Space).size(32.0, 32.0).button("Inner", Ev::Inner)])
             .size(100.0, 60.0)
             .center()

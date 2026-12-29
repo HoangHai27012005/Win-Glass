@@ -1,10 +1,3 @@
-//! Trợ thủ quyền quản trị, một công tắc cho mọi việc Pilune cần quyền cao.
-//!
-//! Pilune chạy quyền thường. Bật công tắc thì Windows hỏi quyền một lần, `pilune-clean.exe` tự chép vào Program Files, nơi chỉ
-//! quản trị viên ghi được, rồi đăng ký một tác vụ chạy bản chép đó. Từ đó Pilune gọi tác vụ mà không bị hỏi lại, và nói chuyện
-//! với nó qua một pipe. Chương trình nào của người dùng cũng gọi được tác vụ và pipe này, nên trợ thủ chỉ nhận vài việc hẹp,
-//! không gây hại khi bị gọi bừa: báo phím tắt của Pilune, đưa cửa sổ lên trước, gửi lệnh đóng cửa sổ, dọn RAM.
-//! Buộc tắt app, xoá file và sửa mục khởi động vẫn hỏi quyền từng lần.
 use crate::{
     keys::{Keys, UiHealth, Want},
     procs,
@@ -30,29 +23,22 @@ use windows::{
     core::{Error, HSTRING},
 };
 
-/// Đổi khi giao thức hoặc trợ thủ đổi. Bản đã cài khác số này thì từ chối, Pilune nhắc bật lại công tắc để cập nhật.
 const VERSION: u8 = 3;
 const WANT: u8 = 0;
 const FRONT: u8 = 1;
 const CLOSE: u8 = 2;
 const ZONES: u8 = 3;
-/// Tin trợ thủ gửi về: mã phím, hoặc kết quả của một việc.
 const KEY: u8 = 1;
 const DONE: u8 = 2;
-/// Pilune im quá lâu thì trợ thủ trả hết phím cho Windows rồi thoát.
 const SILENCE: Duration = Duration::from_millis(1500);
 const REST: Duration = Duration::from_secs(5);
 
-/// Việc nhờ trợ thủ làm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
-    /// Gửi lệnh đóng tới cửa sổ của đúng tiến trình đó.
     Close(isize, u32),
-    /// Dọn các vùng RAM, đánh số 2 tới 8.
     Zones(Vec<u8>),
 }
 
-/// Một tin Pilune gửi sang.
 #[derive(Clone, Debug, PartialEq)]
 enum Packet {
     Want(Want),
@@ -178,7 +164,6 @@ fn shortcut(vk: u8, m: u8) -> Option<Option<Shortcut>> {
     }
     if m > 15
         || !(matches!(vk, 0x2c | 0x70..=0x87)
-            // Chỉ có Shift thì vẫn là chữ người dùng gõ, không được nhận.
             || m & 0b1011 != 0 && matches!(vk,0x20|0x23|0x24|0x2d|0x2e|b'0'..=b'9'|b'A'..=b'Z'))
     {
         return None;
@@ -222,7 +207,6 @@ fn decode(b: &[u8]) -> Option<Want> {
 fn front(id: isize) {
     let hwnd = HWND(id as _);
     let mut pid = 0;
-    // SAFETY: Chỉ đưa cửa sổ gốc đang hiện trong cùng phiên lên trước, không chờ app đích.
     unsafe {
         if GetForegroundWindow() == hwnd || !IsWindow(Some(hwnd)).as_bool()
             || !IsWindowVisible(hwnd).as_bool()
@@ -245,10 +229,8 @@ fn front(id: isize) {
     }
 }
 
-/// Tin chuột rỗng: Windows chỉ cho tiến trình vừa có thao tác nhập đổi cửa sổ ở trước.
 fn nudge() {
     let input = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
-    // SAFETY: Không di chuyển, không bấm; đúng kích thước INPUT.
     unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
 }
 
@@ -257,13 +239,11 @@ fn acl(sid: &str) -> String {
 }
 fn owner(hwnd: HWND) -> u32 {
     let mut pid = 0;
-    // SAFETY: Chỉ lấy PID, cửa sổ có thể vừa đóng.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     pid
 }
 fn session(pid: u32) -> io::Result<u32> {
     let mut id = 0;
-    // SAFETY: Windows ghi mã phiên vào biến cục bộ.
     unsafe { ProcessIdToSessionId(pid, &mut id)? };
     Ok(id)
 }
@@ -276,7 +256,6 @@ fn name(sid: &str) -> io::Result<String> {
 fn pipe(sid: &str, path: &str) -> io::Result<File> {
     let path = HSTRING::from(path);
     let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: Giữ mô tả bảo mật tới khi tạo xong pipe, File nhận quyền đóng duy nhất.
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             &HSTRING::from(acl(sid)),
@@ -312,7 +291,6 @@ pub(crate) fn higher(h: HANDLE) -> Option<bool> {
     let mut t = HANDLE::default();
     let mut buf = [0usize; 32];
     let mut len = 0;
-    // SAFETY: Token chỉ đọc, SID mức toàn vẹn nằm trong bộ đệm còn sống.
     unsafe {
         OpenProcessToken(h, TOKEN_QUERY, &mut t).ok()?;
         let _token = OwnedHandle::from_raw_handle(t.0);
@@ -335,7 +313,6 @@ struct Foreground(Option<(u32, u64, bool)>);
 impl Foreground {
     fn check(&mut self, hwnd: HWND) -> Option<bool> {
         let mut pid = 0;
-        // SAFETY: Chỉ lấy PID, cửa sổ có thể vừa đóng.
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         let process = procs::open_proc(PROCESS_QUERY_LIMITED_INFORMATION, pid)?;
         let h = HANDLE(process.as_raw_handle());
@@ -352,14 +329,12 @@ impl Foreground {
 }
 
 unsafe extern "system" fn changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
-    // SAFETY: Đánh thức chính luồng đang nghe để nó tự xem lại cửa sổ ở trước.
     let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)) };
 }
 
 struct ForegroundEvent(HWINEVENTHOOK);
 impl ForegroundEvent {
     fn listen() -> io::Result<Self> {
-        // SAFETY: Sự kiện ngoài tiến trình, gỡ trên chính luồng đăng ký.
         let hook = unsafe {
             SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
@@ -376,12 +351,10 @@ impl ForegroundEvent {
 }
 impl Drop for ForegroundEvent {
     fn drop(&mut self) {
-        // SAFETY: Hook tạo thành công và chỉ gỡ một lần.
         let _ = unsafe { UnhookWinEvent(self.0) };
     }
 }
 
-/// Phía trợ thủ. `run` làm một việc và trả về có xong không.
 pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
     if !crate::clips::is_self_elevated()
         || std::env::current_exe()? != crate::clean::checked_installed()?
@@ -389,7 +362,6 @@ pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let sid = crate::hooks::pipe::user()?;
-    // Trợ thủ của lần trước có thể còn đang thoát và giữ tên pipe.
     let path = name(&sid)?;
     let file = (0..20)
         .find_map(|_| pipe(&sid, &path).ok().or_else(|| { thread::sleep(Duration::from_millis(50)); None }))
@@ -397,7 +369,6 @@ pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
     let h = HANDLE(file.as_raw_handle());
     let start = Instant::now();
     loop {
-        // SAFETY: Pipe độc quyền, chế độ không chờ.
         match unsafe { ConnectNamedPipe(h, None) } {
             Ok(()) => break,
             Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => break,
@@ -411,19 +382,16 @@ pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
         }
     }
     let mut pid = 0;
-    // SAFETY: Lấy PID do nhân hệ điều hành cung cấp.
     unsafe { GetNamedPipeClientProcessId(h, &mut pid)? };
     if session(pid)? != session(std::process::id())? {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let _event = ForegroundEvent::listen()?;
-    // Việc chạy lần lượt ở luồng riêng, vì dọn RAM có thể mất nhiều giây mà nhịp phím thì không được chờ.
     let (jobs, queue) = mpsc::sync_channel::<Ask>(8);
     let out = file.try_clone()?;
     thread::Builder::new().name("admin-work".into()).spawn(move || {
         let mut cleaned: Option<(Instant, Vec<u8>)> = None;
         for ask in queue {
-            // Vừa dọn xong đúng các vùng đó thì coi như đã dọn, để không ai gọi dồn làm máy khựng.
             let fresh = matches!(&ask, Ask::Zones(z) if cleaned.as_ref().is_some_and(|(at, old)| old == z && at.elapsed() < REST));
             let zones = if let Ask::Zones(z) = &ask { Some(z.clone()) } else { None };
             let ok = fresh || run(ask);
@@ -436,10 +404,8 @@ pub fn serve(run: impl Fn(Ask) -> bool + Send + 'static) -> io::Result<()> {
     listen(&file, pid, &jobs)
 }
 
-/// Đọc một tin nếu có. Không dùng `File::read`: nó trả 0 cho cả pipe đang trống lẫn pipe đã đứt.
 fn poll<'a>(file: &File, buf: &'a mut [u8; 32]) -> io::Result<Option<&'a [u8]>> {
     let mut n = 0;
-    // SAFETY: Pipe ở chế độ không chờ, bộ đệm và số byte sống suốt lời gọi.
     match unsafe { ReadFile(HANDLE(file.as_raw_handle()), Some(buf), Some(&mut n), None) } {
         Ok(()) => Ok(Some(&buf[..n as usize])),
         Err(e) if e.code() == ERROR_NO_DATA.to_hresult() => Ok(None),
@@ -447,7 +413,6 @@ fn poll<'a>(file: &File, buf: &'a mut [u8; 32]) -> io::Result<Option<&'a [u8]>> 
     }
 }
 
-/// Gửi một tin về Pilune. Pipe đang đầy thì chờ một chút. Vẫn không gửi được thì thoát hẳn, vì mất một tin là hai bên lệch nhau.
 fn tell(out: &File, msg: [u8; 2]) {
     let mut out = out;
     for _ in 0..50 {
@@ -486,9 +451,7 @@ fn listen(file: &File, pid: u32, jobs: &mpsc::SyncSender<Ask>) -> io::Result<()>
         if last.elapsed() >= SILENCE {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        // SAFETY: Chỉ đọc handle hiện hành, kiểm tra lại trước mỗi lần xử lý.
         let hwnd = unsafe { GetForegroundWindow() };
-        // Bảng Alt+Tab của Pilune vừa lên trước thì vẫn giữ phím tới khi thả Alt, không thì chẳng ai biết lúc nào chọn xong.
         let ours = choosing.load(Ordering::Acquire) && owner(hwnd) == pid;
         if hwnd != current && !ours {
             keys.take();
@@ -514,7 +477,6 @@ fn listen(file: &File, pid: u32, jobs: &mpsc::SyncSender<Ask>) -> io::Result<()>
                     }
                     if let Some(code) = hot_code(hot) {
                         nudge();
-                        // SAFETY: Chỉ nhường tiêu điểm cho PID đầu kia của pipe.
                         unsafe {
                             let _ = AllowSetForegroundWindow(pid);
                         }
@@ -523,7 +485,6 @@ fn listen(file: &File, pid: u32, jobs: &mpsc::SyncSender<Ask>) -> io::Result<()>
                 },
             )?);
         }
-        // SAFETY: Bơm sự kiện foreground ngoài tiến trình, không tạo cửa sổ.
         unsafe {
             let _ = MsgWaitForMultipleObjects(None, false, 30, QS_ALLINPUT);
             let mut msg = MSG::default();
@@ -537,7 +498,6 @@ fn listen(file: &File, pid: u32, jobs: &mpsc::SyncSender<Ask>) -> io::Result<()>
     }
 }
 
-// Chỉ luồng này mở pipe, kiểm tiến trình trước khi ghi bất cứ byte nào.
 fn connect(stop: &AtomicBool) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     let expected = crate::clean::checked_installed()?;
@@ -556,7 +516,6 @@ fn connect(stop: &AtomicBool) -> io::Result<File> {
         {
             let h = HANDLE(f.as_raw_handle());
             let mut pid = 0;
-            // SAFETY: Handle còn sống, PID do Windows xác định.
             unsafe {
                 GetNamedPipeServerProcessId(h, &mut pid)?;
                 SetNamedPipeHandleState(h, Some(&PIPE_READMODE_MESSAGE), None, None)?;
@@ -577,10 +536,8 @@ fn connect(stop: &AtomicBool) -> io::Result<File> {
     Err(io::ErrorKind::TimedOut.into())
 }
 
-/// Không còn cửa sổ quản trị ở trước bao lâu thì cho trợ thủ nghỉ.
 const LINGER: Duration = Duration::from_secs(30);
 
-/// Đọc nối tiếp mã phím, luôn có sẵn một lần đọc đang chờ để `event` báo ngay khi có phím.
 struct Codes {
     file: Arc<File>,
     event: OwnedHandle,
@@ -597,7 +554,6 @@ impl Codes {
 
     fn take(&mut self) -> io::Result<Option<(u8, u8)>> {
         let h = HANDLE(self.file.as_raw_handle());
-        // SAFETY: `buf` và `ov` nằm trên heap, không đổi chỗ và sống tới khi lần đọc xong hoặc bị huỷ trong Drop.
         unsafe {
             if !self.busy {
                 if let Err(e) = ReadFile(h, Some(self.buf.as_mut_slice()), None, Some(&mut *self.ov))
@@ -627,7 +583,6 @@ impl Drop for Codes {
     fn drop(&mut self) {
         if self.busy {
             let h = HANDLE(self.file.as_raw_handle());
-            // SAFETY: Chờ lần đọc bị huỷ kết thúc hẳn rồi mới nhả bộ đệm.
             unsafe {
                 let _ = CancelIoEx(h, Some(&*self.ov));
                 let _ = GetOverlappedResult(h, &*self.ov, &mut 0, true);
@@ -637,17 +592,14 @@ impl Drop for Codes {
 }
 
 fn event() -> io::Result<OwnedHandle> {
-    // SAFETY: Sự kiện không tên, đặt lại bằng tay, OwnedHandle đóng.
     unsafe { Ok(OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None)?.0)) }
 }
 
-/// Ghi một tin. Pipe có sẵn bộ đệm nên xong ngay, chỉ chờ khi trợ thủ treo.
 fn send(file: &File, msg: &[u8]) -> io::Result<()> {
     let h = HANDLE(file.as_raw_handle());
     let event = event()?;
     let mut ov = OVERLAPPED { hEvent: HANDLE(event.as_raw_handle()), ..Default::default() };
     let mut n = 0;
-    // SAFETY: Luôn chờ lần ghi xong hoặc bị huỷ hẳn trước khi nhả `msg` và `ov`.
     unsafe {
         if let Err(e) = WriteFile(h, Some(msg), None, Some(&mut ov)) {
             if e.code() != ERROR_IO_PENDING.to_hresult() {
@@ -672,7 +624,6 @@ enum Msg {
     Ask(Ask, mpsc::Sender<bool>),
 }
 
-/// Đầu gọi trợ thủ, chép được sang luồng khác.
 #[derive(Clone)]
 pub struct Handle {
     tx: mpsc::Sender<Msg>,
@@ -681,11 +632,9 @@ pub struct Handle {
 impl Handle {
     fn send(&self, msg: Msg) {
         let _ = self.tx.send(msg);
-        // SAFETY: Luồng đã có hàng đợi tin trước khi `start` trả về; đã thoát thì Windows bỏ qua.
         let _ = unsafe { PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0)) };
     }
 
-    /// Chờ tới khi xong, nên chỉ gọi ở luồng nền. `None` là không tới được trợ thủ, bên gọi tự hỏi quyền.
     pub fn ask(&self, ask: Ask) -> Option<bool> {
         let (reply, done) = mpsc::channel();
         self.send(Msg::Ask(ask, reply));
@@ -693,7 +642,6 @@ impl Handle {
     }
 }
 
-/// Phía Pilune. Luồng này ngủ hẳn, chỉ dậy khi cửa sổ ở trước đổi hoặc có việc, và chỉ mở trợ thủ khi cần.
 pub struct Client {
     handle: Handle,
     link: Link,
@@ -702,7 +650,6 @@ pub struct Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // SAFETY: Như `Handle::send`.
         let _ = unsafe { PostThreadMessageW(self.handle.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
     }
 }
@@ -715,7 +662,6 @@ impl Client {
         self.handle.send(Msg::Want(w));
     }
 
-    /// Nhờ trợ thủ đưa cửa sổ lên trước khi app quản trị đang giữ tiêu điểm hoặc chính cửa sổ đó là của app quản trị.
     pub fn front(&self, id: isize) {
         let link = self.link.lock().unwrap().clone();
         if id > 0
@@ -726,14 +672,12 @@ impl Client {
         }
     }
 
-    /// `status` nhận `false` khi thử ba lần không mở được trợ thủ, `true` khi nối được.
     pub fn start(
         want: Want,
         health: UiHealth,
         hot: impl Fn(Hot) + Send + 'static,
         status: impl Fn(bool) + Send + 'static,
     ) -> io::Result<Self> {
-        // Pilune đã được mở bằng quyền quản trị thì tự làm được mọi việc, thêm trợ thủ chỉ làm phím bị xử lý hai lần.
         if crate::clips::is_self_elevated() {
             return Err(io::ErrorKind::Unsupported.into());
         }
@@ -753,7 +697,6 @@ impl Client {
             status,
         };
         thread::Builder::new().name("admin".into()).spawn(move || {
-            // SAFETY: Tạo hàng đợi tin trước khi báo sẵn sàng.
             let id = unsafe {
                 let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
                 GetCurrentThreadId()
@@ -776,20 +719,16 @@ struct Talk<H, S> {
     link: Link,
     stop: Arc<AtomicBool>,
     front: Foreground,
-    /// Việc chờ gửi. Lỗi giữa chừng thì bỏ hết, bên gọi thấy kênh đóng và tự hỏi quyền.
     asks: VecDeque<(Ask, mpsc::Sender<bool>)>,
-    /// Bảng Alt+Tab đang mở vì phím từ trợ thủ.
     switching: bool,
     hot: H,
     status: S,
 }
 impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
     fn high(&mut self) -> bool {
-        // SAFETY: Chỉ hỏi cửa sổ hiện hành.
         self.front.check(unsafe { GetForegroundWindow() }) == Some(true)
     }
 
-    /// Lấy tin mới. Trả `true` khi phím cần nhận đã đổi.
     fn inbox(&mut self) -> bool {
         let mut changed = false;
         while let Ok(msg) = self.rx.try_recv() {
@@ -829,7 +768,6 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
                     Ok(true) => return,
                     Ok(false) => fails = 0,
                     Err(_) => {
-                        // Đã chạy tốt một lúc rồi mới đứt thì tính lại từ đầu.
                         fails = if start.elapsed() > Duration::from_secs(10) { 1 } else { fails + 1 };
                         if fails == 3 && !self.stop.load(Ordering::Acquire) {
                             (self.status)(false);
@@ -838,9 +776,7 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
                 }
                 continue;
             }
-            // Ngủ tới khi có tin. App quản trị vẫn ở trước mà chưa nối được thì lát nữa thử lại.
             let wait = if high && self.want.any() { 10_000 } else { INFINITE };
-            // SAFETY: Luồng này sở hữu hàng đợi tin.
             if unsafe { MsgWaitForMultipleObjects(None, false, wait, QS_ALLINPUT) } == WAIT_TIMEOUT {
                 fails = 0;
             }
@@ -850,7 +786,6 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
         }
     }
 
-    /// Giao diện đang treo thì không mở trợ thủ, để mọi phím vẫn là của Windows.
     fn ui_answers(&self) -> bool {
         (0..20).any(|_| {
             self.health.heartbeat();
@@ -858,26 +793,21 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
         })
     }
 
-    /// Xử lý hàng đợi tin. Trả `true` khi được bảo dừng.
     fn pump(&self) -> bool {
         let mut msg = MSG::default();
-        // SAFETY: Chỉ lấy tin của luồng này.
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_QUIT {
                 return true;
             }
-            // SAFETY: Tin vừa lấy ra.
             unsafe { DispatchMessageW(&msg) };
         }
         false
     }
 
-    /// Nói chuyện với trợ thủ. Trả `true` khi Pilune bảo dừng, `false` khi đã hết việc đủ lâu.
     fn talk(&mut self, file: File) -> io::Result<bool> {
         let file = Arc::new(file);
         let mut read = Codes::new(file.clone())?;
         let mut waiting = VecDeque::new();
-        // Giao diện phải trả lời sau lúc nối thì mới gửi nhịp đầu tiên: nó đang treo thì không được giữ phím của Windows.
         let mut beat = if self.health.just_ponged() { 0 } else { self.health.heartbeat() };
         let start = Instant::now();
         let mut busy = start;
@@ -916,7 +846,6 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
                     *self.link.lock().unwrap() = Some(file.clone());
                 }
             }
-            // Trợ thủ khác phiên bản thì thoát ngay, nên còn nối sau hai giây mới coi là chạy được.
             if linked && !told && start.elapsed() > Duration::from_secs(2) {
                 told = true;
                 (self.status)(true);
@@ -932,14 +861,12 @@ impl<H: Fn(Hot), S: Fn(bool)> Talk<H, S> {
             } else if busy.elapsed() > LINGER {
                 return Ok(false);
             }
-            // SAFETY: Sự kiện của `read` còn sống, luồng này sở hữu hàng đợi tin.
             unsafe { MsgWaitForMultipleObjects(Some(&[HANDLE(read.event.as_raw_handle())]), false, 200, QS_ALLINPUT) };
         }
     }
 }
 
 pub fn foreground_high() -> bool {
-    // SAFETY: Chỉ hỏi handle của cửa sổ hiện hành.
     Foreground::default().check(unsafe { GetForegroundWindow() }) == Some(true)
 }
 
@@ -979,7 +906,6 @@ mod tests {
         for bad in [Packet::Front(0), Packet::Front(-1), Packet::Do(Ask::Close(0, 99)), Packet::Do(Ask::Close(9, 4))] {
             assert_eq!(Packet::parse(&bad.bytes()), None);
         }
-        // Vùng 1 không cần quyền quản trị, vùng ngoài bảng bị bỏ.
         assert_eq!(Packet::parse(&Packet::Do(Ask::Zones(vec![1, 9])).bytes()), None);
         assert_eq!(hot_code(Hot::Type('a')), None);
         assert_eq!(hot_from(255), None);
@@ -1019,7 +945,6 @@ mod tests {
         assert_eq!(read.take().unwrap(), None);
         server.write_all(&[KEY, hot_code(Hot::Clips).unwrap()]).unwrap();
         server.write_all(&[KEY, hot_code(Hot::Win).unwrap()]).unwrap();
-        // SAFETY: Sự kiện của lần đọc đang chờ.
         assert_eq!(unsafe { WaitForSingleObject(HANDLE(read.event.as_raw_handle()), 500) }, WAIT_OBJECT_0);
         assert_eq!(read.take().unwrap(), Some((KEY, hot_code(Hot::Clips).unwrap())));
         assert_eq!(read.take().unwrap(), Some((KEY, hot_code(Hot::Win).unwrap())));
@@ -1027,9 +952,7 @@ mod tests {
         server.write_all(&[9]).unwrap();
         assert!(read.take().is_err());
         assert_eq!(read.take().unwrap(), None);
-        // Bỏ giữa lúc còn lần đọc đang chờ phải huỷ sạch, không treo.
         drop(read);
-        // Việc được chuyển đi, còn nối thì chờ hết một nhịp sống, đứt thì thoát ngay.
         let (jobs, queue) = mpsc::sync_channel(1);
         send(&client, &Packet::Do(Ask::Close(5, 6)).bytes()).unwrap();
         let started = Instant::now();
@@ -1048,7 +971,6 @@ mod tests {
         let path = crate::hooks::pipe::test_name("keys-link");
         let mut server = pipe(&crate::hooks::pipe::user().unwrap(), &path).unwrap();
         let file = File::options().read(true).write(true).custom_flags(FILE_FLAG_OVERLAPPED.0).open(&path).unwrap();
-        // SAFETY: Đổi cách đọc của đầu nối vừa mở, giống `connect`.
         unsafe { SetNamedPipeHandleState(HANDLE(file.as_raw_handle()), Some(&PIPE_READMODE_MESSAGE), None, None).unwrap() };
         let want = Want { tab: true, ..Want::default() };
         let (tx, rx) = mpsc::channel();
@@ -1058,7 +980,6 @@ mod tests {
         let link = Link::default();
         let shared = link.clone();
         let client = thread::spawn(move || {
-            // SAFETY: Tạo hàng đợi tin và báo mã của chính luồng này.
             unsafe {
                 let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
                 id.send(GetCurrentThreadId()).unwrap();
@@ -1077,15 +998,11 @@ mod tests {
         });
         assert_eq!(next(), Some(Packet::Want(want)));
         assert!(link.lock().unwrap().is_some());
-        // Cấu hình mới tới ngay, không chờ hết nhịp.
         tx.send(Msg::Want(Want::default())).unwrap();
-        // SAFETY: Luồng còn chạy.
         unsafe { PostThreadMessageW(id, WM_APP, WPARAM(0), LPARAM(0)).unwrap() };
         assert_eq!(next(), Some(Packet::Want(Want::default())));
-        // Nhờ việc: gửi sang, có kết quả thì bên gọi nhận được.
         let (reply, done) = mpsc::channel();
         tx.send(Msg::Ask(Ask::Zones(vec![2]), reply)).unwrap();
-        // SAFETY: Luồng còn chạy.
         unsafe { PostThreadMessageW(id, WM_APP, WPARAM(0), LPARAM(0)).unwrap() };
         assert_eq!(next(), Some(Packet::Do(Ask::Zones(vec![2]))));
         server.write_all(&[DONE, 1]).unwrap();
@@ -1095,7 +1012,6 @@ mod tests {
         assert_eq!(hots.recv_timeout(wait), Ok(Hot::Clips));
         assert!(at.elapsed() < Duration::from_millis(100), "phím phải tới ngay");
         assert_eq!(ups.recv_timeout(wait), Ok(true));
-        // SAFETY: Luồng còn chạy.
         unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)).unwrap() };
         assert!(client.join().unwrap().unwrap());
     }

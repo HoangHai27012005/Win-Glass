@@ -1,5 +1,3 @@
-//! Số liệu mới tới lúc thẻ đang mở: trang đứng yên, chỉ con số, cột và thanh đổi.
-
 use pilune::frames;
 use pilune::view::Cx;
 use pilune_core::app::{App, Open};
@@ -21,7 +19,6 @@ fn frame(ink: &Ink, app: &App, place: &Place) -> Frame<Action> {
     }
 }
 
-/// Mở thẻ, cho số liệu mới tới, rồi kiểm tra không có gì hiện lại, biến mất hay trượt chỗ.
 fn refresh(ink: &Ink, name: &str, app: &mut App, place: Place, step: impl Fn(&mut App)) {
     app.open = Some(Open { monitor: 0, place: place.clone(), held: true });
     let old = frame(ink, app, &place);
@@ -35,7 +32,6 @@ fn refresh(ink: &Ink, name: &str, app: &mut App, place: Place, step: impl Fn(&mu
         let still = match &op {
             LayerOp::Repaint { .. } => true,
             LayerOp::Move { motion, .. } => matches!(motion, Motion::Jump | Motion::Stretch | Motion::Value | Motion::Roll),
-            // Số có thêm chữ số thì chữ số đó hiện dần.
             LayerOp::FadeIn { motion, .. } => *motion == Motion::Roll,
             _ => false,
         };

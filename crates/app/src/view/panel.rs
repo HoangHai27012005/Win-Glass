@@ -1,5 +1,3 @@
-//! Bảng chính bung ra từ viên pill và các trang con.
-
 use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WHITE};
 use pilune_core::data::{
@@ -19,7 +17,6 @@ use pilune_ui::node::{
 use super::{Cx, coding, ellipsis, single_line, tool_badge, tool_logo};
 
 pub const PANEL_W: f32 = 438.0;
-/// Trang lời đầy đủ, gồm cả hàng chấm trang.
 const LYRICS_H: f32 = 548.0;
 pub const PANEL_RAD: f32 = 30.0;
 pub(super) const HOME_HEADER_H: f32 = 74.0;
@@ -27,7 +24,6 @@ const SUB_HEADER_H: f32 = 62.0;
 pub(super) const TILE_H: f32 = 69.0;
 const SCREEN_MARGIN_H: f32 = 56.0;
 
-/// Dựng bảng chính rộng 438 px cho trang `page`.
 pub fn panel(cx: &Cx, page: Page) -> Node<Action> {
     let max_h = max_panel_h(cx);
     let content = match page {
@@ -70,7 +66,6 @@ fn max_panel_h(cx: &Cx) -> f32 {
             (m.rect.h as f32 / scale).max(0.0)
         })
         .unwrap_or(1080.0);
-    // Thanh nằm ở mép kia thì bảng dừng lại trước khi chạm nó.
     let margin = if cx.apart() { SCREEN_MARGIN_H + 48.0 } else { SCREEN_MARGIN_H };
     (logical_h - margin).clamp(160.0, logical_h.max(160.0))
 }
@@ -100,7 +95,6 @@ fn page_slug(page: Page) -> &'static str {
     }
 }
 
-/// Lớp nền, hình nền mờ (`backdrop`) và lớp phủ tối của bảng chính, dùng chung cho bảng thật và pill giả lập.
 pub(super) fn panel_layers(cx: &Cx, scale: f32) -> Vec<Node<Action>> {
     let notch = cx.notch();
     let theme = cx.theme();
@@ -123,7 +117,6 @@ pub(super) fn panel_layers(cx: &Cx, scale: f32) -> Vec<Node<Action>> {
         );
         let scrim_col = if theme.surface.rich_scrim { theme.deep } else { BLACK };
         let scrim = if notch {
-            // Phía dính mép phải đen hẳn để liền với viền máy.
             let (top, bottom) = if cx.below() { (0.62, 1.0) } else { (1.0, 0.94) };
             Fill::Fade(vec![
                 (0.0, scrim_col.alpha(top)),
@@ -149,7 +142,6 @@ pub(super) fn panel_layers(cx: &Cx, scale: f32) -> Vec<Node<Action>> {
     layers
 }
 
-/// Bọc phần ruột bảng bằng nền, góc bo và mũ phẳng phía dính mép (nếu dáng Notch).
 pub(super) fn panel_shell(
     cx: &Cx,
     content: Node<Action>,
@@ -178,7 +170,6 @@ fn panel_shell_with(
     layers.push(content);
     let rounded = stack(layers).w(Len::Px(w)).max_h(max_h).radius(rad);
     if cx.notch() {
-        // Nền vuông phía dính mép, hai góc còn lại bo theo bán kính bảng.
         let cap = Node::new(Kind::Space).w(Len::Fill(1.0)).h(Len::Px(rad)).bg(cx.theme().surface.notch);
         let edge = if cx.below() { Align::End } else { Align::Start };
         let cap = row([cap]).w(Len::Fill(1.0)).h(Len::Fill(1.0)).align(edge);
@@ -194,8 +185,6 @@ fn full_art(cx: &Cx) -> bool {
         && (cx.app.current_cover().is_some() || cx.art.is_some())
 }
 
-/// Độ đậm lớp phủ ở đầu, giữa và cuối bảng. Bìa tối thì phủ nhẹ để thấy ảnh, bìa sáng thì đủ đậm để chữ trắng luôn đọc
-/// được: chỗ sáng nhất của mỗi đoạn sau khi phủ không quá `LIMIT`.
 fn cover_scrim(pic: &pilune_core::data::Pic) -> [f32; 3] {
     const LIMIT: f32 = 92.0;
     let b = &pic.0;
@@ -207,7 +196,6 @@ fn cover_scrim(pic: &pilune_core::data::Pic) -> [f32; 3] {
         for p in px.as_chunks::<4>().0 {
             count[((u32::from(p[2]) * 54 + u32::from(p[1]) * 183 + u32::from(p[0]) * 19) >> 8) as usize] += 1;
         }
-        // Bỏ qua 2% sáng nhất: vài đốm nhỏ không làm khó đọc cả dòng chữ.
         let mut left = (px.len() / 4 / 50) as u32;
         let brightest = (0..256).rev().find(|&v| {
             let over = count[v] > left;
@@ -219,12 +207,9 @@ fn cover_scrim(pic: &pilune_core::data::Pic) -> [f32; 3] {
     [band(0, 4, 0.26), band(3, 7, 0.40), band(6, 10, 0.58)]
 }
 
-/// Lớp phủ trang lời: thấy trọn bìa, chỉ tối thêm khi bìa sáng. Câu hát cỡ lớn và đậm nên cần ít tương phản hơn dòng
-/// chữ nhỏ ở đầu trang. Bìa động có khung sáng hơn ảnh tĩnh nên mức tối thiểu cao hơn một chút.
 fn lyric_scrim(cover: [f32; 3], moving: bool, h: f32) -> Vec<(f32, Color)> {
     let least = if moving { 0.26 } else { 0.18 };
     let top = cover[0].max(least + 0.10);
-    // `cover` giữ chỗ sáng nhất dưới 92; câu hát cần dưới 115 để chữ trắng đạt 4,5:1.
     let verse = (1. - (1. - cover[1].max(cover[2])) * 115. / 92.).max(least);
     vec![(0., BLACK.alpha(top)), (130. / h, BLACK.alpha(top)), (190. / h, BLACK.alpha(verse)), (1., BLACK.alpha(verse))]
 }
@@ -246,7 +231,6 @@ fn blurred_cover(pic: &pilune_core::data::Pic) -> CoverBackdrop {
         if let Some((source, blurred)) = last && source.as_ptr() == Arc::as_ptr(&pic.0) {
             return blurred.clone();
         }
-        // Ảnh nhỏ phóng to thì vỡ hạt nên làm mềm. Đủ nét thì dùng thẳng.
         let image = if pic.0.w.min(pic.0.h) < 300 { pilune_ui::surface::album_backdrop(pic) } else { pic.clone() };
         let blurred = CoverBackdrop {
             deep: pilune_core::color::theme(&pic.0, None).deep,
@@ -267,14 +251,12 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     let full = full_art(cx);
     let fill = |n: Node<Action>| n.w(Len::Fill(1.0)).h(Len::Fill(1.0));
     if full {
-        // Chỉ nền đặc theo chiều cao bảng. Khung ngoài cắt phần ảnh thừa ở dưới.
         let backdrop = cover.map(blurred_cover);
         let deep = backdrop.as_ref().map_or(cx.theme().deep, |b| b.deep);
         let mut layers = vec![fill(space()).bg(deep).key(Key::of("home-base"), Motion::Jump)];
         let h = if cx.art.is_some_and(|a| a.portrait) {
             PANEL_W * 4. / 3.
         } else if cx.app.lyrics_open() {
-            // Trang lời không có ô nào ở dưới: bìa phủ hết bảng, cắt đều hai bên.
             LYRICS_H
         } else {
             PANEL_W
@@ -284,8 +266,6 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
             scrim = bg.scrim;
             let bg = bg.image;
             let key = Key::at("home-still", std::sync::Arc::as_ptr(&bg.0) as usize);
-            // Mép bìa vuông vẫn phải tan vào nền khi video dọc đang mờ dần vào.
-            // Cả hai nút vẽ một lần lên cùng mặt ảnh, không thêm lớp hay mặt nạ GPU.
             let whole = cx.app.lyrics_open();
             let mut still = vec![fill(space()).fill(Fill::Pic(bg))];
             if !whole {
@@ -306,7 +286,6 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
             lyric_scrim(scrim, cx.art.is_some(), h)
         } else {
             let middle = if cx.art.is_some() { 0.46 } else { (scrim[1] - 0.12).max(0.28) };
-            // Mốc 150 DIP nằm ngay dưới thanh tua. Tan hết trước mép cuối, kể cả khi trôi nhẹ.
             vec![
                 (0., BLACK.alpha(scrim[0].max(if cx.art.is_some() { 0.60 } else { 0. }))),
                 (150. / h, BLACK.alpha(scrim[0].max(scrim[1]).max(if cx.art.is_some() { 0.60 } else { 0. }))),
@@ -319,7 +298,6 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
         layers.push(space().size(PANEL_W, h).fill(Fill::Fade(stops)).key(Key::of("home-scrim"), Motion::PageBackdrop));
         return Some(fill(stack(layers)));
     }
-    // Chỉ bật quầng cố định đầu bảng khi ô Nhạc đứng đầu danh sách ô đang hiện.
     let first = cx.app.tiles().into_iter().find(|id| tile_span(cx, id).is_some());
     if !cx.app.lyrics_open() && first != Some("music") {
         return None;
@@ -327,7 +305,6 @@ fn home_art_aura(cx: &Cx) -> Option<Node<Action>> {
     const OVERFLOW: f32 = 32.0;
     let glow_top = (if cx.app.lyrics_open() { HOME_HEADER_H } else { home_header_h(cx) } - OVERFLOW).max(0.0);
     let glow_h = 71.0 + OVERFLOW * 2.0;
-    // Bìa động và ảnh mờ khác loại lớp vẽ nên phải khác khoá, không thì lớp cũ bị giữ lại.
     let (bg, key) = if let Some(art) = cx.art {
         (surface(
             pilune_ui::Surface::backdrop(art.id, art.brush.clone()).with_preview(art.preview.clone()),
@@ -364,7 +341,6 @@ fn wrap_panel(cx: &Cx, page: Page, content: Node<Action>, max_h: f32) -> Node<Ac
     }
 }
 
-/// Tách từng chữ số có `TextStyle` riêng thành nút có khoá `Motion::Roll`.
 fn digits_styled(prefix: &str, s: &str, style: TextStyle, color: Color) -> Node<Action> {
     let chars: Vec<char> = s.chars().collect();
     let len = chars.len();
@@ -374,7 +350,6 @@ fn digits_styled(prefix: &str, s: &str, style: TextStyle, color: Color) -> Node<
         .map(|(i, ch)| {
             let n = Node::new(Kind::Text(ch.to_string(), style)).color(color);
             if ch.is_ascii_digit() {
-                // Đánh chỉ số từ phải sang trái để hàng đơn vị giữ khoá khi số tăng/giảm chữ số.
                 n.key(Key::at(prefix, len - 1 - i), Motion::Roll)
             } else {
                 n
@@ -387,8 +362,6 @@ fn digits_styled(prefix: &str, s: &str, style: TextStyle, color: Color) -> Node<
 fn fmt_mmss(secs: u32) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
-
-// ---- Trang chủ ----
 
 pub(super) fn home_header_h(cx: &Cx) -> f32 {
     if cx.app.page_index() == 0 { HOME_HEADER_H } else { 54.0 }
@@ -743,7 +716,6 @@ pub(super) fn home_media(cx: &Cx, media: &Media, lyrics: bool) -> Node<Action> {
         Some(p) => pic(p, 65.0, 65.0).radius(14.0),
         None => Node::new(Kind::Space).size(65.0, 65.0).bg(TILE).radius(14.0),
     };
-    // Giữ nguyên lớp ảnh dưới video trong suốt 300 ms chuyển cảnh.
     let mut layers = vec![cover_base];
     if let Some(art) = cx.art {
         let anim = surface(
@@ -779,7 +751,6 @@ pub(super) fn home_media(cx: &Cx, media: &Media, lyrics: bool) -> Node<Action> {
         ])
         .w(Len::Px(174.0))
         .gap(8.0);
-        // Hàng cao 28 px cho dễ bấm. Phần thừa thò xuống dưới, chữ và thanh vẫn đứng đúng chỗ của hàng cao 16,25 px.
         info_kids.push(seek.h(Len::Px(SEEK_H + 1.125)).pad(0.0, 1.125, 0.0, 0.0));
     }
 
@@ -805,7 +776,6 @@ pub(super) fn home_media(cx: &Cx, media: &Media, lyrics: bool) -> Node<Action> {
         stack([cover, badge]).size(65., 65.)
     };
     let left_group = row([cover, info]).gap(14.0);
-    // `.now` cao 65 px + margin-bottom 16 px, trong đó 10 px là khoảng cách giữa các ô.
     row([left_group, space(), controls])
         .h(Len::Px(71.0))
         .gap(0.0)
@@ -814,11 +784,9 @@ pub(super) fn home_media(cx: &Cx, media: &Media, lyrics: bool) -> Node<Action> {
 
 const SEEK_H: f32 = 28.0;
 
-/// Thanh tua: bấm hay kéo tới đâu thì nhạc nhảy tới đó. Núm chỉ hiện khi chuột ở trên hoặc đang kéo.
 pub(super) fn seek_bar(cx: &Cx, media: &Media, frac: f32, remaining: Option<u32>) -> Node<Action> {
     const KNOB: f32 = 11.0;
     let line = |n: Node<Action>| row([n]).h(Len::Px(SEEK_H)).align(Align::Center);
-    // Đang kéo thì thanh bám sát chuột, còn lại thì chạy êm theo bài.
     let motion = match remaining {
         Some(ms) => Motion::Progress(ms),
         None if cx.app.seeking() => Motion::Jump,
@@ -864,14 +832,12 @@ pub(super) fn media_ctl_btn(
     }
 }
 
-/// Ô này có gì để hiện không, và có chiếm trọn một hàng không.
 pub(super) fn tile_span(cx: &Cx, id: WidgetId) -> Option<bool> {
     let app = cx.app;
     let half = |shows: bool| shows.then_some(false);
     let full = |shows: bool| shows.then_some(true);
     let timer = |kind: TimerKind, other: &str| match &app.saved.timer {
         Some(t) if t.kind == kind => Some(true),
-        // Cái đang chạy chiếm chỗ của cả hai.
         Some(_) if app.tiles().contains(&other) => None,
         _ => Some(false),
     };
@@ -881,7 +847,6 @@ pub(super) fn tile_span(cx: &Cx, id: WidgetId) -> Option<bool> {
         "agent" => full(app.agents.is_some() || !app.coding.hooks.is_empty()),
         "calendar" | "subscriptions" => Some(true),
         "project" => half(app.coding.project.is_some()),
-        // Chưa có gì khác về viết code thì hạn mức đứng riêng một hàng, đủ chỗ cho giờ làm mới.
         "quota" => (!app.quotas.is_empty()).then(|| !has_coding(cx)),
         "timer" => timer(TimerKind::Timer, "focus"),
         "focus" => timer(TimerKind::Focus, "timer"),
@@ -906,7 +871,6 @@ fn has_coding(cx: &Cx) -> bool {
         || !cx.app.shelf.is_empty()
 }
 
-/// Ghép danh sách `(mục, trọn_hàng)` thành các hàng: hai ô nửa hàng đi thành đôi, ô lẻ đôi giãn ra hết hàng.
 pub(super) fn pack_tiles<T>(
     items: impl IntoIterator<Item = (T, bool)>,
     gap: f32,
@@ -923,7 +887,6 @@ pub(super) fn pack_tiles<T>(
     col(rows).gap(gap)
 }
 
-/// Các ô theo thứ tự người dùng xếp: hai ô nửa hàng đi thành đôi, ô lẻ đôi thì giãn ra hết hàng.
 fn home_grid(cx: &Cx) -> Node<Action> {
     let shown: Vec<_> = cx.app.tiles().into_iter().filter_map(|id| Some((id, tile_span(cx, id)?))).collect();
     if shown.is_empty() {
@@ -934,10 +897,8 @@ fn home_grid(cx: &Cx) -> Node<Action> {
     pack_tiles(shown, 10.0, |id, full| tile(cx, id, full))
 }
 
-/// Nhóm kéo thả của các ô, để không lẫn với cụm và app trên thanh.
 pub(super) const TILES: u64 = 2;
 
-/// Nội dung thật của một ô đang có dữ liệu trong bảng chính (chưa gắn kéo thả, khoá hay menu phải).
 pub(super) fn tile_body(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
     let app = cx.app;
     match (id, &app.saved.timer) {
@@ -963,7 +924,6 @@ pub(super) fn tile_body(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
     }
 }
 
-/// Một ô: kéo để đổi chỗ, kéo ra ngoài để bỏ, bấm phải để mở phần tuỳ chỉnh.
 fn tile(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
     let mut body = tile_body(cx, id, full);
     if full_art(cx) && body.fill.is_some() {
@@ -976,7 +936,6 @@ fn tile(cx: &Cx, id: WidgetId, full: bool) -> Node<Action> {
         .key(Key::at("tile", id), Motion::Slide)
 }
 
-/// Ô của một tiện ích hay plugin người dùng thêm vào: cùng nội dung với cụm của nó trên thanh.
 fn tile_widget(cx: &Cx, id: WidgetId) -> Node<Action> {
     let val = match id {
         "machine" => {
@@ -1180,8 +1139,6 @@ fn tile_running_timer(cx: &Cx, timer: &Timer) -> Node<Action> {
     let base = tile_frame(ic, title, None, val, title, Action::Open(Place::Panel(page)))
         .w(Len::Fill(1.0));
 
-    // Nút "Dừng" đặt lớp trên góc phải với vùng bấm cao 28 px, chữ vẫn khớp y = 324 của `.lb .r`.
-    // Dùng ô Space hai bên thay `pad` để tránh lỗi mất 1 ULP khi `Row` một con chữ `Fit` có `pad`.
     let stop_btn = row([
         Node::new(Kind::Space).size(8.0, 1.0),
         text(t!("Dừng", "Stop"), 14.0, 500).color(MUTED),
@@ -1255,8 +1212,6 @@ fn tile_notices(cx: &Cx) -> Node<Action> {
     )
 }
 
-// ---- Phần dùng chung cho trang con ----
-
 pub(super) fn sub_header_with(title: &'static str, right: Option<Node<Action>>) -> Node<Action> {
     let back = row([icon("f-chevron-left", 16.0).color(WHITE)])
         .size(28.0, 28.0)
@@ -1297,7 +1252,6 @@ pub(super) fn sub_page(
     col([header, body]).w(Len::Px(PANEL_W))
 }
 
-/// Trang có ô nhập: ô đứng yên dưới đáy, chỉ danh sách ở trên cuộn. `newest` là dòng vừa thêm, để cuộn tới nó.
 fn page_with_input(
     slug: &'static str, header: Node<Action>, items: Vec<Node<Action>>, newest: Option<(Key, u32)>, input: Node<Action>, max_h: f32,
 ) -> Node<Action> {
@@ -1322,8 +1276,6 @@ pub(super) fn empty_state(msg: &'static str) -> Node<Action> {
 pub(super) fn short_ago(from: i64, now: i64) -> String {
     fmt::ago(from, now).trim_end_matches(t!(" trước", " ago")).to_string()
 }
-
-// ---- Trang Agent ----
 
 fn page_agents(cx: &Cx, max_h: f32) -> Node<Action> {
     let header = if !cx.app.coding.hooks.is_empty() {
@@ -1417,7 +1369,6 @@ fn agent_waiting_block(cx: &Cx, a: &Agent) -> Node<Action> {
         .pad(0.0, 0.0, 0.0, 8.0)
         .button(&a.title, Action::AgentClick(a.id.clone()));
 
-    // Phiên báo qua hook thì không có chỗ để mở.
     if !cx.app.config.t3code.enabled {
         return col([hero]).key(Key::at("agent", &a.id), Motion::Slide);
     }
@@ -1464,15 +1415,11 @@ fn agent_list_row(cx: &Cx, a: &Agent, time_str: String) -> Node<Action> {
     .button(&a.title, Action::AgentClick(a.id.clone()))
 }
 
-// ---- Trang Hạn mức AI ----
-
 fn page_quota(cx: &Cx, max_h: f32) -> Node<Action> {
     let header = sub_header(t!("Hạn mức AI", "AI usage"), None);
     let items = super::quotas(cx);
     sub_page("quota", header, items, 2.0, max_h)
 }
-
-// ---- Trang Hẹn giờ và Tập trung ----
 
 fn parse_minutes(raw: &str) -> u32 {
     raw.trim()
@@ -1678,8 +1625,6 @@ fn focus_stats(cx: &Cx, items: &mut Vec<Node<Action>>) {
     items.push(coding::week_chart(cx, &week));
 }
 
-// ---- Trang Việc cần làm ----
-
 fn page_todos(cx: &Cx, max_h: f32) -> Node<Action> {
     let open = cx.app.saved.todos.iter().filter(|t| !t.done).count();
     let right = if open > 0 { Some(tf!("{open} việc", "{open} tasks")) } else { None };
@@ -1760,8 +1705,6 @@ fn todo_row(cx: &Cx, todo: &Todo) -> Node<Action> {
         .key(Key::at("todo", todo.id), Motion::Slide)
 }
 
-// ---- Trang Thông báo ----
-
 fn page_notices(cx: &Cx, max_h: f32) -> Node<Action> {
     let right = unread(cx).map(|n| {
         let read = super::small_button(t!("Đã đọc tất cả", "Mark all read"), Action::NoticesRead);
@@ -1781,7 +1724,6 @@ fn page_notices(cx: &Cx, max_h: f32) -> Node<Action> {
     sub_page("notices", header, items, 2.0, max_h)
 }
 
-/// Tin chưa đọc có chấm màu nhấn ở góc icon, tin đã đọc thì mờ đi.
 fn notice_row(cx: &Cx, n: &Notice, now: i64) -> Node<Action> {
     let unread = cx.app.is_unread(n);
     let inner_pic = match &n.icon {
@@ -1882,9 +1824,6 @@ fn reply(cx: &Cx, id: u32, max_h: f32) -> Node<Action> {
     col(items).gap(9.).pad(18.,8.,18.,18.).max_h(max_h).scroll().w(Len::Px(PANEL_W))
 }
 
-// ---- Ô và trang Kệ file ----
-
-/// Có gì để xếp hoặc đã lưu gì rồi thì mới hiện ô này.
 fn has_layouts(cx: &Cx) -> bool {
     !cx.app.saved.layouts.is_empty() || cx.app.windows_on(cx.monitor) >= 2
 }
@@ -1935,7 +1874,6 @@ fn page_layouts(cx: &Cx, max_h: f32) -> Node<Action> {
     page_with_input("layouts", sub_header_with(t!("Bố cục cửa sổ", "Window layouts"), undo), items, None, input, max_h)
 }
 
-/// Hình nhỏ của một kiểu xếp, tỉ lệ 16:10.
 fn mini(grid: Grid) -> Node<Action> {
     const W: f32 = 54.0;
     const H: f32 = 34.0;
@@ -2175,7 +2113,6 @@ fn context(cx: &Cx, a: &Agent) -> Option<Node<Action>> {
     )
 }
 
-/// Icon của một chỗ dọn. App nào có icon thật thì không tới đây.
 fn sweep_icon(name: &str, group: usize) -> &'static str {
     match name {
         "File tạm của bạn" | "File tạm Windows" | "Your temp files" | "Windows temp files" => "k-document-text",
@@ -2346,7 +2283,6 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
                     .button(&r.name, act(Do::Toggle(r.id.clone()))),
             ];
             let expanded = s.details == r.id;
-            // Hàng không có chi tiết vẫn chừa chỗ để cột dung lượng thẳng nhau.
             cells.push(if r.top.is_empty() {
                 space().size(28., 28.)
             } else {
@@ -2364,7 +2300,6 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
             );
             if expanded {
                 for (n, p) in &r.top {
-                    // Đuôi đường dẫn mới là phần phân biệt được, đường dẫn đủ nằm trong chú thích.
                     let mut tail: Vec<_> = p.rsplitn(4, '\\').take(3).collect();
                     tail.reverse();
                     list.push(
@@ -2415,7 +2350,6 @@ fn sweep(cx: &Cx, max_h: f32) -> Node<Action> {
         }
     };
     let mut kids = vec![head, body];
-    // Không còn gì để dọn thì không bày một nút chết "Dọn 0 B".
     kids.push(if s.rows.is_empty() && !s.busy {
         space().h(Len::Px(8.))
     } else {

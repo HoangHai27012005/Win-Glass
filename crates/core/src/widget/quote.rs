@@ -1,5 +1,3 @@
-//! Tiện ích Mỗi ngày một câu: ca dao, tục ngữ Việt Nam và danh ngôn dịch sang tiếng Việt (tác giả mất trước 1950).
-
 use std::sync::OnceLock;
 
 use super::time::day_number;
@@ -9,14 +7,12 @@ use crate::data::Ms;
 use crate::msg::{Action, Effect};
 
 const RAW_QUOTES: &str = include_str!("quotes.txt");
-/// Bước nhảy nguyên tố cùng nhau với 120 để mỗi ngày đảo đều giữa ca dao, tục ngữ và danh ngôn.
 const DAY_STRIDE: usize = 37;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quote {
     pub author: String,
     pub text: String,
-    /// `true` với ca dao, tục ngữ Việt Nam.
     pub folk: bool,
 }
 
@@ -31,7 +27,6 @@ pub enum Do {
     Next,
 }
 
-/// Toàn bộ danh sách câu nói đọc một lần từ file dữ liệu nhúng sẵn.
 pub fn all() -> &'static [Quote] {
     static QUOTES: OnceLock<Vec<Quote>> = OnceLock::new();
     QUOTES.get_or_init(|| {
@@ -156,7 +151,6 @@ mod tests {
         let f_tomorrow = app_next_day.face("quote").unwrap();
         assert_ne!(f1.card, f_tomorrow.card, "sang ngày khác phải đổi câu");
 
-        // Trên thanh chỉ có tên tác giả hoặc thể loại (không hiện nguyên câu).
         let chip_text: Vec<&str> = f1
             .chip
             .iter()
@@ -168,7 +162,6 @@ mod tests {
         assert_eq!(chip_text.len(), 1);
         assert!(all().iter().any(|q| q.author == chip_text[0]));
 
-        // Nút "Câu khác" đổi câu, nút "Chép" phát Action::Copy -> Effect::Copy.
         let Some(Block::Buttons(btns)) = f1.card.iter().find(|b| matches!(b, Block::Buttons(_))) else {
             panic!("thiếu hàng nút");
         };

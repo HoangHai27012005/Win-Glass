@@ -1,15 +1,11 @@
-//! Kệ file: danh sách đường dẫn cất tạm khi thả file vào pill.
-
 use std::collections::HashSet;
 
 use crate::app::App;
 use crate::msg::{Action, Effect};
 use crate::pill::FEEDBACK_MS;
 
-/// Số file tối đa giữ trên kệ.
 pub const MAX_ITEMS: usize = 50;
 
-/// Lọc đường dẫn rỗng và trùng lặp (không phân biệt hoa thường trên Windows), giữ thứ tự đầu tiên.
 pub fn unique_paths(paths: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -26,7 +22,6 @@ pub fn unique_paths(paths: &[String]) -> Vec<String> {
     out
 }
 
-/// Đưa các đường dẫn mới lên đầu danh sách, bỏ trùng lặp và cắt tối đa [`MAX_ITEMS`]. Trả về số file hợp lệ vừa nhận.
 pub fn merge_paths(current: &mut Vec<String>, incoming: &[String]) -> usize {
     let mut clean = unique_paths(incoming);
     if clean.is_empty() {
@@ -42,7 +37,6 @@ pub fn merge_paths(current: &mut Vec<String>, incoming: &[String]) -> usize {
     added
 }
 
-/// Bỏ một đường dẫn khỏi danh sách (không phân biệt hoa thường). Trả về `true` nếu có thay đổi.
 pub fn remove_path(current: &mut Vec<String>, path: &str) -> bool {
     let key = path.trim().to_lowercase();
     let before = current.len();
@@ -50,7 +44,6 @@ pub fn remove_path(current: &mut Vec<String>, path: &str) -> bool {
     current.len() != before
 }
 
-/// Tách tên file và tên thư mục cha từ đường dẫn Windows.
 pub fn name_and_folder(path: &str) -> (String, String) {
     let trimmed = path.trim();
     let stripped = trimmed.trim_end_matches(['\\', '/']);
@@ -70,7 +63,6 @@ pub fn name_and_folder(path: &str) -> (String, String) {
     (name, folder)
 }
 
-/// Câu phản hồi trên pill sau khi thả file.
 pub fn drop_feedback(count: usize) -> String {
     crate::tf!("Đã cất {count} file", "Stored {count} files")
 }
@@ -171,21 +163,17 @@ mod tests {
     #[test]
     fn shelf_drag_drop_actions_and_widget_face() {
         let mut app = App::new(Config::default(), Saved::default());
-        // Chưa có file: tiện ích `shelf` hiện số 0.
         let face0 = app.face("shelf").expect("tiện ích ke phải có mặt");
         assert_eq!(face0.chip, vec![crate::widget::Bit::Number("0".into())]);
 
-        // Kéo file tới pill: pill chuyển sang DropFile.
         app.on(100, Msg::Do(0, Action::ShelfDrag(true)));
         assert_eq!(app.pill, Pill::DropFile);
 
-        // Thả 2 file: thoát trạng thái kéo, phát ShelfAdd, pill báo "Đã cất 2 file".
         let fx = app.on(200, Msg::Do(0, Action::ShelfDrop(vec![r"C:\a.png".into(), r"C:\b.pdf".into()])));
         assert!(!app.shelf_drag);
         assert!(fx.contains(&Effect::ShelfAdd(vec![r"C:\a.png".into(), r"C:\b.pdf".into()])));
         assert_eq!(app.pill, Pill::Said("Đã cất 2 file".into()));
 
-        // Nguồn gửi danh sách 2 file: tiện ích `shelf` hiện số 2.
         app.on(
             300,
             Msg::Event(Event::Shelf(vec![
@@ -209,7 +197,6 @@ mod tests {
         );
         assert_eq!(app.face("shelf").unwrap().chip, vec![crate::widget::Bit::Number("2".into())]);
 
-        // Mở trang Kệ file gửi ShelfRefresh; bấm mở file / mở thư mục / bỏ / bỏ hết phát đúng Effect.
         let fx_open = app.on(400, Msg::Do(0, Action::Open(Place::Panel(Page::Shelf))));
         assert!(fx_open.contains(&Effect::ShelfRefresh));
 
@@ -240,16 +227,13 @@ mod tests {
         assert_eq!(app.pill, Pill::Headset(buds.clone()));
         assert!(fx.contains(&Effect::Wake(Some(6_000))));
 
-        // Sau đúng 5 giây thì tắt.
         app.on(6_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Date);
 
-        // Trong phiên Tập trung, mức ưu tiên 5 bị lọc.
         app.on(6_100, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 25)));
         app.on(6_200, Msg::Event(Event::Headset(buds.clone())));
         assert!(matches!(app.pill, Pill::Timer(_)));
 
-        // Dừng Tập trung, nối tai nghe lại rồi bấm vào pill -> mở trang Bluetooth.
         app.on(6_300, Msg::Do(0, Action::StopTimer));
         app.on(6_400, Msg::Event(Event::Headset(buds)));
         app.on(6_500, Msg::Do(0, Action::PillClick));

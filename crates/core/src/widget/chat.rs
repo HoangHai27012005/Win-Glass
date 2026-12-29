@@ -1,6 +1,3 @@
-//! Tiện ích Tin nhắn: lọc tin gần đây của các ứng dụng nhắn tin từ danh sách thông báo `App` đang giữ.
-//! Không hỏi mạng, không lưu đĩa, không tự vẽ icon của app khác.
-
 use super::{Bit, Block, Face, Glyph, Line, Tone};
 use crate::app::App;
 use crate::data::Notice;
@@ -38,7 +35,6 @@ impl ChatApp {
     }
 }
 
-/// Nhận diện thông báo thuộc một trong 10 ứng dụng nhắn tin theo tên app, `app_id`, hoặc tên miền trong thông báo web.
 pub fn classify(n: &Notice) -> Option<ChatApp> {
     if is_browser(&n.app, &n.app_id) {
         return classify_web(&n.title).or_else(|| classify_web(&n.body));
@@ -50,7 +46,6 @@ fn classify_native(app: &str, app_id: &str) -> Option<ChatApp> {
     let app_low = app.trim().to_ascii_lowercase();
     let id_low = app_id.trim().to_ascii_lowercase();
 
-    // Kiểm tra Telegram trước Messenger vì AUMID của Telegram là `TelegramMessengerLLP...`.
     if has_word(&app_low, "telegram") || id_low.contains("telegram") {
         return Some(ChatApp::Telegram);
     }
@@ -85,7 +80,6 @@ fn classify_native(app: &str, app_id: &str) -> Option<ChatApp> {
 }
 
 fn is_line_app(app_low: &str, id_low: &str) -> bool {
-    // Tên "LINE" dễ trùng với "Linear", "Command Line", nên chỉ nhận tên khớp hẳn hoặc gói của NAVER/LINE Corp.
     app_low == "line"
         || app_low == "line desktop"
         || id_low == "line"
@@ -156,7 +150,6 @@ fn chat_face(app: &App) -> Face {
         };
     }
 
-    // Tin mới nhất đứng trước; giữ thứ tự ban đầu nếu cùng giây.
     matched.sort_by_key(|a| std::cmp::Reverse(a.1.at));
 
     let total = matched.len();
@@ -166,7 +159,6 @@ fn chat_face(app: &App) -> Face {
         None => vec![Bit::Number(total.to_string()), Bit::Text("tin".into(), Tone::Muted)],
     };
 
-    // Gom theo app theo thứ tự có tin gần nhất.
     let mut groups: Vec<(ChatApp, Vec<&Notice>)> = Vec::new();
     for (chat, notice) in matched {
         if let Some((_, list)) = groups.iter_mut().find(|(c, _)| *c == chat) {
@@ -241,7 +233,6 @@ mod tests {
             ("Viber", "Viber.Viber", "", "", Some(ChatApp::Viber)),
             ("Signal", "org.whispersystems.signal-desktop", "", "", Some(ChatApp::Signal)),
             ("LINE", "NAVER.LINEwin8_8ptj331gd3tyt!LINE", "", "", Some(ChatApp::Line)),
-            // Thông báo web của trình duyệt theo tên miền trong nội dung.
             ("Microsoft Edge", "MSEdge", "Minh Anh", "chat.zalo.me\nHẹn tối nay nhé", Some(ChatApp::Zalo)),
             ("Google Chrome", "Chrome", "web.whatsapp.com", "Nhóm gia đình: Tối nay ăn gì?", Some(ChatApp::WhatsApp)),
             ("Firefox", "Firefox", "www.messenger.com", "Lan vừa gửi một ảnh", Some(ChatApp::Messenger)),
@@ -250,7 +241,6 @@ mod tests {
             ("Microsoft Edge", "MSEdge", "discord.com", "Có tin nhắc tên bạn", Some(ChatApp::Discord)),
             ("Google Chrome", "Chrome", "web.telegram.org", "Bản dựng mới sẵn sàng", Some(ChatApp::Telegram)),
             ("Google Chrome", "Chrome", "line.me", "Chào buổi sáng", Some(ChatApp::Line)),
-            // Không được nhận nhầm app khác có chữ trùng một phần.
             ("Linear", "com.linear.app", "Issue #12", "Assigned to you", None),
             ("Steam", "Valve.Steam", "Bạn bè", "Online", None),
             ("Windows Command Line", "Microsoft.WindowsTerminal", "Done", "Build finished", None),
@@ -269,7 +259,6 @@ mod tests {
         let mut app = App::new(Config::default(), Saved::default());
         app.clock = Clock { unix: 1_798_182_300, year: 2026, month: 12, day: 25, weekday: 4, hour: 14, minute: 5 };
 
-        // Không có tin nhắn nào.
         let f0 = app.face("messages").unwrap();
         assert!(f0.card.iter().any(|b| matches!(b, Block::Note(s) if s == "Chưa có tin nào")));
 
@@ -283,11 +272,9 @@ mod tests {
         ];
 
         let f1 = app.face("messages").unwrap();
-        // Trên thanh phải có icon thật của app có tin mới nhất (Zalo) và số tin (3).
         assert_eq!(f1.chip.first(), Some(&Bit::Glyph(Glyph::Pic(zalo_icon))));
         assert!(f1.chip.iter().any(|b| matches!(b, Bit::Number(n) if n == "3")));
 
-        // Gom theo app: Zalo (2 tin) đứng trước Telegram (1 tin).
         let sections: Vec<&str> = f1
             .card
             .iter()
@@ -298,7 +285,6 @@ mod tests {
             .collect();
         assert_eq!(sections, ["Zalo", "Telegram"]);
 
-        // Bấm một tin phát ra Action::NoticeClick(id) -> mở và gỡ thông báo đó.
         let first_action = f1
             .card
             .iter()

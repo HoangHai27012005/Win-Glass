@@ -1,4 +1,3 @@
-//! OpenRouter đổi mã PKCE lấy khoá cá nhân, không cấp refresh token.
 use super::*;
 
 impl Flow<'_> {

@@ -1,4 +1,3 @@
-//! Battery Service fallback with one off-thread read batch at a time.
 use super::{
     DeviceBattery, DeviceInformationKind, DeviceKind, Duration, HSTRING, Info, Instant, prop,
 };
@@ -27,7 +26,6 @@ impl Fallback {
     pub(super) fn complete(&mut self, readings: Readings) {
         self.busy = false;
         for (id, value) in readings {
-            // Disconnected devices and devices now reporting through PnP lost their entry.
             if let Some(entry) = self.cache.get_mut(&id) {
                 *entry = (Instant::now(), value);
             }
@@ -47,7 +45,6 @@ impl Fallback {
         let missing = |d: &DeviceBattery| {
             d.percent.is_none()
                 && match d.kind {
-                    // XInput only knows four levels, so a paired gamepad still asks for its percentage.
                     DeviceKind::Gamepad => !d.id.starts_with("pad:"),
                     DeviceKind::Mouse
                     | DeviceKind::Keyboard

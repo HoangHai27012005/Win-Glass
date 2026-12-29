@@ -1,4 +1,3 @@
-//! Trang lời. Chỉ dựng vùng nhìn và vài câu đệm ở hai mép.
 use super::panel::{HOME_HEADER_H, home_media};
 use super::{Cx, ellipsis, icon_button, small_button};
 use pilune_core::color::{MUTED, WHITE};
@@ -19,7 +18,6 @@ pub(super) fn animating(cx: &Cx) -> bool {
 }
 
 fn header(cx: &Cx, w: f32) -> Node<Action> {
-    // Là một trang của pill thì vuốt sang trang khác, không cần nút quay lại.
     let back = cx
         .app
         .lyrics_from_media()
@@ -119,8 +117,6 @@ fn verses(cx: &Cx, lyr: &Lyrics, pos: u64, id: u64, w: f32, h: f32) -> Node<Acti
     let style = TextStyle { lines: 12, line: 1.26, ..TextStyle::new(24., 700) };
     let mut items = Vec::new();
     let mut top = if lyr.plain { 0. } else { h * 0.37 };
-    // Đo từ mốc giữa ra hai phía, không đo hay tạo lớp cho 500 câu mỗi lần đổi.
-    // Không phụ thuộc ký tự chấm của phông. Mỗi chấm tự sáng trong một phần ba đoạn dạo.
     let dots = |key: Key, start: u64, end: u64, current: bool| {
         let span = end.saturating_sub(start);
         row((0..3).map(|i| {
@@ -203,7 +199,6 @@ fn verses(cx: &Cx, lyr: &Lyrics, pos: u64, id: u64, w: f32, h: f32) -> Node<Acti
         } else {
             (0.77 - i.abs_diff(focus) as f32 * 0.115).max(0.24)
         };
-        // Đừng đưa lớp đệm về đúng 0. Khi đó lớp bị coi là rỗng và phải vẽ lại lúc đi vào.
         n = n.opacity((alpha * edge).max(0.001));
         if animated && !lyr.plain {
             n = n.zoom(if selected { 1. } else { 0.95 }, height * 0.5);

@@ -1,5 +1,3 @@
-//! PR, CI và số đóng góp trên GitHub, qua lệnh `gh` người dùng đã đăng nhập.
-
 use std::cmp::Reverse;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -20,9 +18,7 @@ const GH_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_SECS: u64 = 300;
 const MAX_BACKOFF_SECS: u64 = 1_800;
 const LOOK_STALE: Duration = Duration::from_secs(60);
-/// Kiểm tra hẹn chạy mỗi 30 giây trên nhịp 2 giây chung.
 const CHECK_TICKS: u32 = 15;
-/// Giữ 27 tuần (189 ngày) để luôn đủ 26 tuần đầy đủ tính từ thứ hai.
 const MAX_CONTRIB_DAYS: usize = 27 * 7;
 
 const QUERY: &str = "\
@@ -85,7 +81,6 @@ impl GitHubSource {
         Self { state: Some(state), _poll: Some(poll) }
     }
 
-    /// Thẻ GitHub vừa mở hoặc đóng.
     pub fn look(&self, open: bool) {
         if open && let Some(state) = &self.state {
             maybe_fetch(&Arc::downgrade(state), true);
@@ -93,7 +88,6 @@ impl GitHubSource {
     }
 }
 
-/// Mở cửa sổ dòng lệnh chạy `gh auth login`: người dùng đăng nhập trên trình duyệt, xong thì đọc lại ngay.
 impl GitHubSource {
     pub fn login(&self) {
         let Some(state) = &self.state else { return };
@@ -187,7 +181,6 @@ fn apply_outcome(st: &mut State, outcome: FetchOutcome) -> Option<(Emit, GitHub)
         }
     };
 
-    // Chỉ gửi khi trạng thái hoặc dữ liệu hiển thị thay đổi.
     if st.last_sent.as_ref().is_some_and(|prev| same_visible(prev, &next)) {
         return None;
     }
@@ -268,8 +261,6 @@ fn is_auth_error(msg: &str) -> bool {
     .any(|p| low.contains(p))
 }
 
-// ---- Đọc JSON GraphQL ----
-
 fn parse_graphql(json: &str, now: Unix) -> FetchOutcome {
     let Ok(root) = serde_json::from_str::<Value>(json) else {
         return FetchOutcome::Unreadable;
@@ -305,7 +296,6 @@ fn parse_graphql(json: &str, now: Unix) -> FetchOutcome {
     FetchOutcome::Ok(GitHub { state: GitHubState::Ok, read_at: now, reviews, mine, days, last_day })
 }
 
-// GitHub trả ngày lịch chứ không phải mốc UTC. Không dịch ngày theo giờ chạy gh.
 fn contribution_days<'a>(entries: impl Iterator<Item = &'a Value>) -> (Vec<u32>, Option<i64>) {
     use pilune_core::widget::time::{date_of, day_number};
     let mut dated = Vec::new();

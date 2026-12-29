@@ -7,7 +7,7 @@ use pilune_core::data::{Bitmap, Clock, Pic, Quota, QuotaKind, QuotaSource, Quota
 use pilune_core::fmt;
 use pilune_core::quota;
 
-const NOW: Unix = 1_798_095_900; // 14:05, thứ 5, 24/12/2026 (UTC+7)
+const NOW: Unix = 1_798_095_900;
 const GB: u64 = 1 << 30;
 const MB: u64 = 1 << 20;
 const KB: u64 = 1 << 10;
@@ -28,8 +28,6 @@ fn contrast_with_white(c: Color) -> f64 {
 fn max_channel_diff(a: Color, b: Color) -> u8 {
     a.r.abs_diff(b.r).max(a.g.abs_diff(b.g)).max(a.b.abs_diff(b.b))
 }
-
-// ---- Cấu hình ----
 
 #[test]
 fn config_defaults_and_empty_file() {
@@ -64,12 +62,10 @@ fn config_unknown_keys_and_syntax_errors_report_the_line() {
     let err_val = config::parse(bad_val).unwrap_err();
     assert!(err_val.contains("dòng 2"), "thiếu số dòng giá trị sai: {err_val}");
 
-    // Khoá hợp lệ ở mục trên nhưng lạ ở mục dưới vẫn phải chỉ đúng dòng.
     let dup = "[pill]\nshape = \"floating\"\n[ram]\nshape = \"floating\"\n";
     let err_dup = config::parse(dup).unwrap_err();
     assert!(err_dup.contains("dòng 4"), "chỉ nhầm dòng: {err_dup}");
 
-    // BOM đầu file vẫn đọc bình thường.
     assert_eq!(config::parse("\u{feff}[pill]\nopen_by = \"click\"\n").unwrap().pill.open_by, OpenBy::Click);
 }
 
@@ -93,7 +89,6 @@ auto = false
     assert!(edited.starts_with("# Ghi chú đầu file\n[pill]\n# Dáng pill\nshape = \"notch\" # ghi chú cuối dòng\nkhoa_rieng = \"giu-nguyen\"\n\n[apps]\n# Danh sách app ghim\n"));
     assert!(edited.contains("# giữ luôn"));
     assert!(edited.ends_with("\n[ram]\nauto = false\n"));
-    // Chỉ thay phần ung_dung.ghim, các phần khác nguyên vẹn.
     let no_unknown = edited.replace("khoa_rieng = \"giu-nguyen\"\n", "");
     let parsed = config::parse(&no_unknown).unwrap();
     assert_eq!(parsed.apps.pinned, Some(vec!["vscode".into(), "terminal".into()]));
@@ -107,7 +102,6 @@ fn config_edit_adds_missing_sections_and_leaves_broken_files() {
     let parsed = config::parse(&added).unwrap();
     assert_eq!(parsed.apps.pinned, Some(vec!["edge".into()]));
 
-    // Bảng viết gọn trên một dòng vẫn sửa được.
     let put = |section: &str| Edit::Put(section.into(), "place".into(), config::Value::Text("Huế".into()));
     for (src, section) in [("weather = { place = \"Vinh\" }\n", "weather"), ("plugin = { coin = { place = \"a\" } }\n", "plugin.coin")] {
         let out = config::edit(src, &put(section)).unwrap();
@@ -134,8 +128,6 @@ fn config_edit_adds_missing_sections_and_leaves_broken_files() {
 
     assert!(config::edit("[pill\nshape = ", &Edit::AutoClean(true)).is_err());
 }
-
-// ---- Màu từ hình nền ----
 
 #[test]
 fn color_from_six_paintings_and_contrast() {
@@ -183,7 +175,6 @@ fn color_from_gray_and_empty_images() {
     assert!(contrast_with_white(empty.top) >= 4.5);
     assert!(contrast_with_white(empty.deep) >= 4.5);
 
-    // Kiểm tra tương phản chữ trắng trên cả vòng tông màu (ảnh lớn hơn 32×18 để kiểm tra thu nhỏ).
     let hues = [(255, 40, 40), (255, 220, 40), (40, 220, 40), (40, 220, 220), (40, 80, 255), (220, 40, 220)];
     for (r, g, b) in hues {
         let mut big = Vec::with_capacity(64 * 36 * 4);
@@ -195,8 +186,6 @@ fn color_from_gray_and_empty_images() {
         assert!(contrast_with_white(t.deep) >= 4.5);
     }
 }
-
-// ---- Đọc kết quả công cụ AI ----
 
 #[test]
 fn quota_claude_cases() {
@@ -217,23 +206,18 @@ fn quota_claude_cases() {
     assert_eq!(w7.used, 23);
     assert_eq!(w7.resets_at, Some(NOW + 327_300));
 
-    // Thiếu một cửa sổ
     let qs = quota::claude(include_str!("fixtures/claude-partial.json"), NOW).unwrap();
     assert_eq!(qs[0].windows.len(), 1);
     assert_eq!(qs[0].windows[0].kind, QuotaKind::Week);
     assert_eq!(qs[0].windows[0].used, 19);
 
-    // Chưa đăng nhập
     assert_eq!(quota::claude(include_str!("fixtures/claude-signed-out.json"), NOW), Err(QuotaState::NotSignedIn));
 
-    // JSON cụt
     assert_eq!(quota::claude("{\"type\":\"control_response\",\"response\":{\"sub", NOW), Err(QuotaState::Unreadable));
 
-    // Có thêm trường lạ
     let extra = include_str!("fixtures/claude-full.json").replace("\"rate_limits_available\":true", "\"rate_limits_available\":true,\"truong_moi\":{\"a\":[1,2,3]}");
     assert!(quota::claude(&extra, NOW).is_ok());
 
-    // Chuỗi 5 MB không panic (rác, hợp lệ và lồng nhau sâu)
     let big_bad = "x".repeat(5 * 1024 * 1024);
     assert_eq!(quota::claude(&big_bad, NOW), Err(QuotaState::Unreadable));
     let big_nested = "[".repeat(5 * 1024 * 1024);
@@ -305,7 +289,6 @@ fn quota_antigravity_splits_gemini_from_claude_gpt() {
     assert_eq!(q.source, QuotaSource::Tool);
     assert_eq!(q.state, QuotaState::Ok);
     assert_eq!(q.read_at, NOW);
-    // Nhóm Claude và GPT có hạn mức riêng, không được lẫn vào hai khoảng của Gemini.
     assert_eq!(q.windows.len(), 4);
     assert_eq!(q.windows.iter().find(|w| w.kind == QuotaKind::ClaudeGptWeek).unwrap().used, 90);
     assert_eq!(q.windows.iter().find(|w| w.kind == QuotaKind::ClaudeGptFiveHours).unwrap().used, 0);
@@ -453,7 +436,6 @@ fn quota_account_hint_and_merge_multi_accounts() {
         read_at: NOW + 60,
     };
 
-    // Chuyển từ alice sang bob vẫn giữ alice ở trạng thái Stale kèm số liệu cũ.
     let merged = quota::merge_tool_accounts(std::slice::from_ref(&acc_a), Tool::Antigravity, vec![acc_b.clone()], None);
     assert_eq!(merged.len(), 2);
     assert_eq!(merged[0].account, "bob@example.com");
@@ -462,7 +444,6 @@ fn quota_account_hint_and_merge_multi_accounts() {
     assert_eq!(merged[1].state, QuotaState::Stale);
     assert_eq!(merged[1].windows[0].used, 20);
 
-    // Khi CLI không trả email nhưng lệch resets_at và plan so với slot active -> tự tạo nhãn mới.
     let anon_c = Quota {
         tool: Tool::Antigravity,
         account: String::new(),
@@ -478,14 +459,11 @@ fn quota_account_hint_and_merge_multi_accounts() {
     assert_ne!(merged2[0].account, "bob@example.com");
     assert_ne!(merged2[0].account, "alice@example.com");
 
-    // effective_used trả 0% khi đã qua mốc reset.
     let expired = QuotaWindow { kind: QuotaKind::FiveHours, used: 90, resets_at: Some(NOW - 1) };
     assert_eq!(quota::effective_used(&expired, NOW), 0);
     let active = QuotaWindow { kind: QuotaKind::FiveHours, used: 42, resets_at: Some(NOW + 100) };
     assert_eq!(quota::effective_used(&active, NOW), 42);
 }
-
-// ---- Tên hiển thị agent ----
 
 #[test]
 fn agents_display_tools_and_models() {
@@ -503,8 +481,6 @@ fn agents_display_tools_and_models() {
     assert_eq!(agents::display("opencode_1", "claude-sonnet-4"), (Tool::OpenCode, "Sonnet".into()));
     assert_eq!(agents::display("other", ""), (Tool::Other, "Other".into()));
 }
-
-// ---- Định dạng tiếng Việt ----
 
 #[test]
 fn fmt_until_and_ago() {
@@ -531,9 +507,7 @@ fn fmt_reset_bytes_weekday_date_greeting() {
     assert_eq!(fmt::reset(&c, NOW + 4_200), "15:15");
     assert_eq!(fmt::reset(&c, NOW + 327_300), "09:00 thứ 2");
     assert_eq!(fmt::reset(&c, NOW + 545_700), "21:40 thứ 4");
-    // Chủ nhật (thứ 5 + 3 ngày = CN)
     assert_eq!(fmt::reset(&c, NOW + 3 * 86_400 - 5 * 3_600 - 5 * 60), "09:00 chủ nhật");
-    // Lệch giây giữa phút vẫn tính đúng phút làm mới.
     let c_mid = Clock { unix: NOW + 42, ..c };
     assert_eq!(fmt::reset(&c_mid, NOW + 4_200), "15:15");
 

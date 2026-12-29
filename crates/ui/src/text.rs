@@ -1,5 +1,3 @@
-//! Đo và dựng chữ bằng DirectWrite với phông Hanken Grotesk nhúng sẵn.
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -106,7 +104,6 @@ impl TextCache {
     fn find_mut(&mut self, s: &str, style: StyleKey, dw_max_w: f32) -> Option<&mut CachedShape> {
         let tick = self.next_tick();
         let entries = self.shapes.get_mut(s)?;
-        // Khớp chính xác max_w hoặc một dòng chưa cắt mà vẫn lọt gọn trong max_w mới.
         let idx = entries.iter().position(|e| {
             e.style == style
                 && (e.dw_max_w.to_bits() == dw_max_w.to_bits()
@@ -150,16 +147,13 @@ impl TextCache {
 
 thread_local! {
     static TEXT_CACHE: RefCell<TextCache> = RefCell::new(TextCache::new());
-    /// Độ lệch độ đậm chữ (-100, 0, +100) áp cho mọi chữ trên luồng này.
     static WEIGHT_SHIFT: Cell<i32> = const { Cell::new(0) };
 }
 
-/// Đặt độ dịch độ đậm chữ (-100 cho Mảnh, 0 cho Thường, +100 cho Đậm).
 pub fn set_weight_shift(delta: i32) {
     WEIGHT_SHIFT.with(|w| w.set(delta));
 }
 
-/// Bỏ bố cục của văn bản riêng tư khi đóng trình soạn.
 pub fn forget_text(text:&str) {
     TEXT_CACHE.with(|c|{
         let mut cache=c.borrow_mut();
@@ -167,7 +161,6 @@ pub fn forget_text(text:&str) {
     });
 }
 
-/// Dung lượng phía Rust, không kể bộ nhớ nội bộ của DirectWrite.
 pub fn cache_bytes() -> usize {
     TEXT_CACHE.with_borrow(|c| {
         c.formats.capacity() * size_of::<(FormatKey, IDWriteTextFormat3)>()
@@ -180,7 +173,6 @@ pub fn weight_shift() -> i32 {
     WEIGHT_SHIFT.with(Cell::get)
 }
 
-/// Áp độ dịch độ đậm chữ và chặn trong khoảng 300 tới 800.
 pub fn effective_weight(weight: u32) -> u32 {
     let delta = weight_shift();
     if delta == 0 {
@@ -190,7 +182,6 @@ pub fn effective_weight(weight: u32) -> u32 {
     }
 }
 
-/// Bỏ các bố cục chữ không dùng tới suốt `age`, trả về số bố cục đã bỏ. Mỗi cái giữ chừng 37 KB.
 pub(crate) fn forget_unused(age: Duration) -> usize {
     TEXT_CACHE.with(|c| {
         let mut cache = c.borrow_mut();
@@ -204,7 +195,6 @@ pub(crate) fn forget_unused(age: Duration) -> usize {
     })
 }
 
-/// Dải Unicode khớp `@font-face` tiếng Việt trong `docs/mockup/index.html`.
 const VIETNAMESE_RANGES: &[DWRITE_UNICODE_RANGE] = &[
     DWRITE_UNICODE_RANGE { first: 0x0102, last: 0x0103 },
     DWRITE_UNICODE_RANGE { first: 0x0110, last: 0x0111 },
@@ -233,20 +223,15 @@ struct TextEngine {
     fallback: IDWriteFontFallback,
     tabular_typography: IDWriteTypography,
     rendering_params: IDWriteRenderingParams,
-    /// Chiều cao và đường chân chữ tự nhiên của Hanken Grotesk trên mỗi 1 em.
     natural_height_em: f32,
     natural_baseline_em: f32,
 }
 
-// SAFETY: IDWriteFactory6 tạo bằng DWRITE_FACTORY_TYPE_SHARED và mọi đối tượng giữ trong TextEngine
-// đều bất biến sau khởi tạo nên chia sẻ an toàn giữa các luồng trong OnceLock.
 unsafe impl Send for TextEngine {}
-// SAFETY: Như trên, chỉ đọc đồng thời các COM interface an toàn luồng của DirectWrite.
 unsafe impl Sync for TextEngine {}
 
 static ENGINE: OnceLock<TextEngine> = OnceLock::new();
 
-/// Kết quả dựng một đoạn chữ để đo bố cục và vẽ.
 pub struct ShapedText {
     pub layout: IDWriteTextLayout,
     pub width: f32,
@@ -261,7 +246,6 @@ fn build_font_collection(
     bytes: &'static [u8],
 ) -> windows::core::Result<IDWriteFontCollection2> {
     let base: IDWriteFactory = factory.cast()?;
-    // SAFETY: `bytes` sống suốt tiến trình ('static); ownerObject = None để DirectWrite tự quản lý bản sao.
     let font_file = unsafe {
         loader.CreateInMemoryFontFileReference(
             &base,
@@ -271,7 +255,6 @@ fn build_font_collection(
         )?
     };
     let f5: IDWriteFactory5 = factory.cast()?;
-    // SAFETY: Tạo font set từ một font file hợp lệ vừa nạp.
     unsafe {
         let builder = f5.CreateFontSetBuilder()?;
         builder.AddFontFile(&font_file)?;
@@ -281,10 +264,8 @@ fn build_font_collection(
 }
 
 fn init_engine() -> windows::core::Result<TextEngine> {
-    // SAFETY: Tạo IDWriteFactory6 dùng chung (an toàn nhiều luồng).
     let factory: IDWriteFactory6 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
     let f5: IDWriteFactory5 = factory.cast()?;
-    // SAFETY: Tạo và đăng ký InMemoryFontFileLoader; loader sống mãi trong OnceLock.
     let loader = unsafe {
         let l = f5.CreateInMemoryFontFileLoader()?;
         factory.RegisterFontFileLoader(&l)?;
@@ -296,7 +277,6 @@ fn init_engine() -> windows::core::Result<TextEngine> {
     let vietnamese_collection: IDWriteFontCollection =
         build_font_collection(&factory, &loader, HANKEN_VIETNAMESE_TTF)?.cast()?;
 
-    // SAFETY: Chuỗi dự phòng: Hanken Việt -> Hanken Latin -> Segoe UI Variable / Segoe UI -> hệ thống (emoji, CJK, Ả Rập).
     let fallback = unsafe {
         let fb = factory.CreateFontFallbackBuilder()?;
         let hanken = [HANKEN_FAMILY.as_ptr()];
@@ -323,7 +303,6 @@ fn init_engine() -> windows::core::Result<TextEngine> {
         fb.CreateFontFallback()?
     };
 
-    // SAFETY: Bật chữ số rộng đều (`tnum`) cho đồng hồ và số liệu.
     let tabular_typography = unsafe {
         let typo = factory.CreateTypography()?;
         typo.AddFontFeature(DWRITE_FONT_FEATURE {
@@ -333,7 +312,6 @@ fn init_engine() -> windows::core::Result<TextEngine> {
         typo
     };
 
-    // SAFETY: Tham số vẽ chữ thang xám tăng độ nét cho chữ trắng trên nền tối.
     let rendering_params: IDWriteRenderingParams = unsafe {
         let f3: IDWriteFactory3 = factory.cast()?;
         let p3 = f3.CreateCustomRenderingParams(
@@ -348,7 +326,6 @@ fn init_engine() -> windows::core::Result<TextEngine> {
         p3.cast()?
     };
 
-    // SAFETY: Đo chiều cao và đường chân chữ tự nhiên của Hanken Grotesk bằng layout mẫu trên factory hợp lệ.
     let (natural_height_em, natural_baseline_em) = unsafe {
         let axes = [DWRITE_FONT_AXIS_VALUE {
             axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
@@ -403,7 +380,6 @@ fn engine() -> windows::core::Result<&'static TextEngine> {
     Ok(ENGINE.get().expect("TextEngine vừa được khởi tạo"))
 }
 
-/// Ghép dấu rời vào chữ.
 pub(crate) fn joined(s: &str) -> String {
     String::from_utf16_lossy(&to_nfc_utf16(s, false))
 }
@@ -421,7 +397,6 @@ fn to_nfc_utf16(s: &str, single_line: bool) -> Vec<u16> {
     if src.is_empty() {
         return src;
     }
-    // SAFETY: Ước lượng độ dài bộ đệm đầu ra cho chuẩn hoá NFC.
     let est = unsafe { NormalizeString(NormalizationC, &src, None) };
     if est <= 0 {
         return src;
@@ -429,7 +404,6 @@ fn to_nfc_utf16(s: &str, single_line: bool) -> Vec<u16> {
     let mut cap = est as usize + 8;
     for _ in 0..4 {
         let mut dst = vec![0u16; cap];
-        // SAFETY: `src` và `dst` là lát cắt UTF-16 hợp lệ trên bộ nhớ cục bộ.
         let written = unsafe { NormalizeString(NormalizationC, &src, Some(&mut dst)) };
         if written > 0 {
             dst.truncate(written as usize);
@@ -461,7 +435,6 @@ fn make_format(
     let nat_b = style.size * eng.natural_baseline_em;
     let baseline = (nat_b + (line_h - nat_h) * 0.5).clamp(0.0, line_h);
 
-    // SAFETY: Tạo TextFormat3 với phông Hanken Grotesk, chiều cao dòng đều khớp CSS và chuỗi font dự phòng.
     let format3 = unsafe {
         let fmt = eng.factory.CreateTextFormat(
             HANKEN_FAMILY,
@@ -508,7 +481,6 @@ fn make_layout(
 ) -> windows::core::Result<IDWriteTextLayout> {
     #[cfg(feature = "measure")]
     let _span = crate::measure::span("DirectWrite");
-    // SAFETY: Tạo IDWriteTextLayout hợp lệ từ format3 đã cấu hình và áp trục weight/tnum/letter-spacing.
     unsafe {
         let layout = eng
             .factory
@@ -558,7 +530,6 @@ fn make_layout(
 
 fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
     let mut m = DWRITE_TEXT_METRICS::default();
-    // SAFETY: `layout` hợp lệ và `m` là vùng ghi hợp lệ.
     unsafe {
         let _ = layout.GetMetrics(&mut m);
     }
@@ -568,7 +539,6 @@ fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
 fn line_metrics(layout: &IDWriteTextLayout, expected: u32) -> Vec<DWRITE_LINE_METRICS> {
     let mut buf = vec![DWRITE_LINE_METRICS::default(); expected.max(1) as usize];
     let mut actual = 0u32;
-    // SAFETY: `layout` hợp lệ; nếu buf chưa đủ thì cấp phát lại theo `actual`.
     unsafe {
         if layout.GetLineMetrics(Some(&mut buf), &mut actual).is_err() && actual > 0 {
             buf.resize(actual as usize, DWRITE_LINE_METRICS::default());
@@ -581,14 +551,12 @@ fn line_metrics(layout: &IDWriteTextLayout, expected: u32) -> Vec<DWRITE_LINE_ME
 
 fn snap_utf16_boundary(utf16: &[u16], mut idx: usize) -> usize {
     idx = idx.min(utf16.len());
-    // Tránh cắt giữa cặp surrogate UTF-16.
     while idx > 0 && utf16.get(idx).is_some_and(|c| (0xDC00..=0xDFFF).contains(c)) {
         idx -= 1;
     }
     idx
 }
 
-/// Dựng bố cục DirectWrite cho chuỗi với `style` trong giới hạn ngang `max_w` (dùng bộ nhớ đệm).
 pub fn shape(s: &str, style: TextStyle, max_w: f32) -> windows::core::Result<ShapedText> {
     let style = TextStyle { weight: effective_weight(style.weight), ..style };
     let dw_max_w = if max_w.is_finite() {
@@ -640,7 +608,6 @@ pub fn shape(s: &str, style: TextStyle, max_w: f32) -> windows::core::Result<Sha
     Ok(shaped)
 }
 
-/// Đo nhanh `(width, height)` từ bộ nhớ đệm mà không cần nhân bản `IDWriteTextLayout`.
 pub(crate) fn measure(s: &str, style: TextStyle, max_w: f32) -> windows::core::Result<(f32, f32)> {
     let style = TextStyle { weight: effective_weight(style.weight), ..style };
     let dw_max_w = if max_w.is_finite() {
@@ -687,7 +654,6 @@ pub(crate) fn measure(s: &str, style: TextStyle, max_w: f32) -> windows::core::R
     Ok(out)
 }
 
-/// Toạ độ ngang (DIP) của con trỏ tại vị trí ký tự `char_idx` (tính theo `char`).
 pub(crate) fn caret_x(s: &str, style: TextStyle, max_w: f32, char_idx: usize) -> f32 {
     caret_xy(s, style, max_w, char_idx).0
 }
@@ -704,7 +670,6 @@ pub(crate) fn caret_xy(s: &str, style: TextStyle, max_w: f32, char_idx: usize) -
     let mut px = 0.0f32;
     let mut py = 0.0f32;
     let mut hm = DWRITE_HIT_TEST_METRICS::default();
-    // SAFETY: `shaped.layout` hợp lệ; các con trỏ đầu ra trỏ tới biến cục bộ hợp lệ.
     let ok = unsafe {
         shaped
             .layout
@@ -714,7 +679,6 @@ pub(crate) fn caret_xy(s: &str, style: TextStyle, max_w: f32, char_idx: usize) -
     if ok { (px, py) } else { (shaped.width, 0.0) }
 }
 
-/// Đo từng ký tự của một dòng chữ: trả về `(x, width)` cho từng `char` trong `s`.
 pub(crate) fn char_slots(s: &str, style: TextStyle, max_w: f32) -> Vec<(f32, f32)> {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Vec::with_capacity(chars.len());
@@ -727,7 +691,6 @@ pub(crate) fn char_slots(s: &str, style: TextStyle, max_w: f32) -> Vec<(f32, f32
     out
 }
 
-/// Tìm chỉ số `char` gần nhất với hoành độ `x` (DIP) trong ô gõ một dòng.
 pub(crate) fn char_index_at_x(s: &str, style: TextStyle, max_w: f32, x: f32) -> usize {
     if s.is_empty() || x <= 0.0 {
         return 0;
@@ -819,7 +782,6 @@ fn shape_uncached(
         });
     }
 
-    // Nhiều dòng có giới hạn: nếu vượt quá `style.lines` thì cắt cuối dòng cuối bằng dấu ba chấm.
     if style.lines > 0 && m.lineCount > style.lines {
         trimmed = true;
         let lines = line_metrics(&layout, m.lineCount);
@@ -831,7 +793,6 @@ fn shape_uncached(
         let mut best = lo;
 
         while lo <= hi {
-            // `mid` không được lùi theo chỗ cắt, nếu không thì gặp emoji là khoảng tìm không hẹp lại nữa.
             let mid = lo + (hi - lo) / 2;
             let mut trimmed_end = snap_utf16_boundary(&utf16, mid);
             while trimmed_end > prefix && utf16[trimmed_end - 1] == b' ' as u16 {
@@ -839,7 +800,7 @@ fn shape_uncached(
             }
             let mut cand = Vec::with_capacity(trimmed_end + 1);
             cand.extend_from_slice(&utf16[..trimmed_end]);
-            cand.push(0x2026); // '…'
+            cand.push(0x2026);
             let test = make_layout(eng, &cand, &format3, &axes, style, dw_max_w)?;
             let tm = metrics(&test);
             if tm.lineCount <= style.lines && tm.width <= dw_max_w + 0.5 {
@@ -884,7 +845,6 @@ mod tests {
 
     #[test]
     fn long_text_with_emoji_is_cut_without_hanging() {
-        // Mọi cách xếp lệch của cặp surrogate, để chỗ cắt rơi vào giữa một emoji.
         for pad in 0..6 {
             for text in ["🚀".repeat(80), "tên 🚀 ".repeat(40)] {
                 let (send, done) = std::sync::mpsc::channel();

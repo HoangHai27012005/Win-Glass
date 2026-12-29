@@ -1,6 +1,4 @@
-﻿# Đóng gói bản release Pilune thành một file cài đặt duy nhất: dist\Pilune-Setup.exe
-# Cách dùng: powershell -File tools\package.ps1
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $root = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
@@ -10,7 +8,6 @@ $oldExe = $env:PILUNE_EXE
 $oldClean = $env:PILUNE_CLEAN_EXE
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
-    # Không để đường dẫn máy dựng, có tên người dùng Windows, nằm trong file chạy.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
     $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=pilune", "--remap-path-prefix=$(rustc --print sysroot)=rust") -join [char]0x1f
 
@@ -40,14 +37,20 @@ try {
     $outDir = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     $out = Join-Path $outDir 'Pilune-Setup.exe'
+    $outAlias = Join-Path $outDir 'Win-Glass-Setup.exe'
     Copy-Item -Force $setupExe $out
+    Copy-Item -Force $out $outAlias
 
     $info = Get-Item $out
+    if ($info.Length -le 1048576) {
+        throw "Gói cài đặt quá nhỏ ($($info.Length) byte), pilune_bundle có thể chưa nhúng binary"
+    }
     $mb = [Math]::Round($info.Length / 1MB, 2)
     $sha = (Get-FileHash -Path $out -Algorithm SHA256).Hash
 
     Write-Host ''
-    Write-Host "File:    $out"
+    Write-Host "File 1:  $out"
+    Write-Host "File 2:  $outAlias"
     Write-Host "Cỡ file: $mb MB ($($info.Length) byte)"
     Write-Host "SHA-256: $sha"
 } finally {

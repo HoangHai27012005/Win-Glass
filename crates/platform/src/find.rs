@@ -1,5 +1,3 @@
-//! Tìm file: chỉ mục tìm kiếm của Windows, `git ls-files` của từng repo, và danh sách mở gần đây.
-
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -39,13 +37,11 @@ const REPO_LIMIT: usize = 8;
 const FIND_LIMIT: usize = 6;
 const RECENT_LIMIT: usize = 8;
 const RECENT_SCAN_CAP: usize = 96;
-// Giữ danh mục khi gõ liên tiếp, cùng thời hạn 15 giây với icon của Start.
 const FIND_IDLE: Duration = Duration::from_secs(15);
 const GIT_LS_TIMEOUT: Duration = crate::repos::git_timeout(3);
 const NET_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
 const FILETIME_UNIX_DIFF_SECS: u64 = 11_644_473_600;
 
-/// `DBGUID_DEFAULT` theo `<oledbguid.h>` của Windows SDK.
 const DBGUID_DEFAULT: GUID = GUID::from_u128(0xc8b521fb_5cf3_11ce_ade5_00aa0044773d);
 const SEARCH_CONN_STR: &str =
     "Provider=Search.CollatorDSO;Extended Properties='Application=Windows';";
@@ -120,7 +116,6 @@ impl Finder {
             .expect("không tạo được luồng tìm file"));
     }
 
-    /// Tìm ở luồng riêng, gửi `Event::Files` cùng số `seq`. Có lần tìm mới thì bỏ lần đang chạy.
     pub fn find(&self, seq: u32, query: String, repos: Vec<Repo>) {
         let ticket = self.shared.latest_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let mut p = self.shared.pending.lock().unwrap();
@@ -133,7 +128,6 @@ impl Finder {
         self.wake(&mut p);
     }
 
-    /// Đọc danh sách mở gần đây của Windows, gửi `Event::Recent`.
     pub fn recent(&self, repos: Vec<Repo>) {
         let mut p = self.shared.pending.lock().unwrap();
         p.recent = Some(repos);
@@ -177,14 +171,11 @@ fn worker_loop(shared: &Shared, emit: &Emit, idle: Duration) {
                 return;
             }
             if p.find.is_none() && p.recent.is_none() {
-                // Cùng khoá với wake để lệnh tới đúng hạn luôn có người nhận.
-                // Chỉ giữ thứ tự file gần đây. Thả danh mục Git và OLE DB trên luồng này.
                 p.backend = backend;
                 p.recent_map = recent_map;
                 p.worker = None;
                 return;
             }
-            // Ưu tiên tìm file hơn đọc gần đây để phản hồi gõ phím nhanh nhất.
             if let Some(req) = p.find.take() {
                 (Some(req), None)
             } else {
@@ -253,10 +244,7 @@ fn run_search(
     merge_and_rank(index_hits, repo_hits, recent_map, trimmed)
 }
 
-// ---- Chỉ mục Windows Search qua OLE DB (Search.CollatorDSO) ----
-
 struct OleDbSearch {
-    // Giữ sống kết nối dữ liệu trong suốt vòng đời phiên tạo lệnh.
     _db_init: IDBInitialize,
     create_cmd: IDBCreateCommand,
 }
@@ -264,7 +252,6 @@ struct OleDbSearch {
 impl OleDbSearch {
     fn open() -> windows::core::Result<Self> {
         let init_str = HSTRING::from(SEARCH_CONN_STR);
-        // SAFETY: COM STA đã khởi tạo trên luồng tìm file; mọi con trỏ giao diện tuân theo chuẩn OLE DB.
         unsafe {
             let data_init: IDataInitialize =
                 CoCreateInstance(&MSDAINITIALIZE, None, CLSCTX_INPROC_SERVER)?;
@@ -297,7 +284,6 @@ impl OleDbSearch {
         stale: &dyn Fn() -> bool,
     ) -> windows::core::Result<Vec<FileHit>> {
         let sql_w = HSTRING::from(sql);
-        // SAFETY: Thực thi câu lệnh đọc trên Search.CollatorDSO với bộ đệm ClientOwned cố định và giải phóng đủ Accessor/Row.
         unsafe {
             let cmd_unk = self.create_cmd.CreateCommand(None, &ICommandText::IID)?;
             let cmd: ICommandText = cmd_unk.cast()?;
@@ -333,7 +319,6 @@ impl OleDbSearch {
                 let want = (INDEX_LIMIT - out.len()) as isize;
                 let mut obtained = 0usize;
                 let mut rows_ptr = row_handles.as_mut_ptr();
-                // Gọi thẳng vtable vì binding `GetNextRows` của crate windows ghép độ dài lát cắt vào `cRows`.
                 let hr = (Interface::vtable(&rowset).GetNextRows)(
                     rowset.as_raw(),
                     0,
@@ -377,7 +362,6 @@ struct AccessorGuard<'a> {
 
 impl Drop for AccessorGuard<'_> {
     fn drop(&mut self) {
-        // SAFETY: `handle` được tạo bởi `CreateAccessor` trên cùng `accessor`.
         unsafe {
             let _ = self.accessor.ReleaseAccessor(self.handle, None);
         }
@@ -391,7 +375,6 @@ struct RowsGuard<'a> {
 
 impl Drop for RowsGuard<'_> {
     fn drop(&mut self) {
-        // SAFETY: `handles` là các HROW do `GetNextRows` trả về trên cùng `rowset`.
         unsafe {
             let _ = self.rowset.ReleaseRows(
                 self.handles.len(),
@@ -546,7 +529,6 @@ fn query_windows_index(
     match conn.query(&sql, repos, stale) {
         Ok(hits) => hits,
         Err(_) => {
-            // Dịch vụ tìm kiếm có thể vừa khởi động lại; thử mở lại một lần.
             *ole_db = OleDbSearch::open().ok();
             ole_db
                 .as_ref()
@@ -556,7 +538,6 @@ fn query_windows_index(
     }
 }
 
-/// Thoát ký tự đặc biệt trong mẫu `LIKE` của Windows Search SQL (`'`, `[`, `%`, `_`).
 fn escape_like(query: &str) -> String {
     let mut out = String::with_capacity(query.len() + 8);
     for c in query.chars() {
@@ -612,8 +593,6 @@ fn build_search_sql(query: &str) -> String {
     )
 }
 
-// ---- `git ls-files` cho 8 repo đầu, nhớ tới khi `.git/index` đổi ----
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct IndexStamp {
     modified: Option<SystemTime>,
@@ -622,8 +601,6 @@ struct IndexStamp {
 
 struct CachedRepo {
     stamp: IndexStamp,
-    // Hai dãy cùng thứ tự, phân cách bằng NUL như git ls-files -z.
-    // Chỉ hai vùng nhớ cho cả kho thay vì ba String cho từng file.
     paths: String,
     bare_names: String,
 }
@@ -693,7 +670,6 @@ fn search_repo_files(
             continue;
         }
         let key = norm_key(&repo.path);
-        // Repo chưa có `.git/index` thì chưa có file nào được git theo dõi.
         let Some(stamp) = index_stamp(repo_path) else {
             continue;
         };
@@ -711,7 +687,6 @@ fn search_repo_files(
         let Some(entry) = cache.get(&key) else {
             continue;
         };
-        // Chỉ lấy tối đa 12 file khớp tốt nhất mỗi repo rồi mới đọc mtime trên đĩa.
         let mut matched = Vec::new();
         let paths = entry.paths.split_terminator('\0');
         for (rel, folded) in paths.zip(entry.bare_names.split_terminator('\0')) {
@@ -721,7 +696,6 @@ fn search_repo_files(
             }
         }
         matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.len().cmp(&b.2.len())));
-        // File đã xoá mà git còn theo dõi thì vẫn có trong danh sách, nên phải xem trên đĩa.
         let on_disk = matched.into_iter().filter_map(|(_, rel, name)| {
             let full = repo_path.join(rel);
             let meta = fs::metadata(&full).ok().filter(fs::Metadata::is_file)?;
@@ -799,7 +773,6 @@ fn merge_and_rank(
         let key = norm_key(&hit.path);
         let bare_name = bare(&hit.name);
         let score = match_bare(&bare_name, &ways).unwrap_or(0);
-        // Nếu cả tên từ chỉ mục cũng không khớp sau khi bỏ dấu, vẫn giữ mức 1 nếu Windows Search trả về.
         let recent_ts = recent_map.get(&key).copied();
         let is_recent = recent_ts.is_some();
         if let Some(ts) = recent_ts {
@@ -832,10 +805,7 @@ fn merge_and_rank(
     ranked.into_iter().map(|(_, _, h)| h).collect()
 }
 
-// ---- Danh sách mở gần đây của Windows (`FOLDERID_Recent`) ----
-
 fn recent_folder() -> Option<PathBuf> {
-    // SAFETY: SHGetKnownFolderPath cấp phát chuỗi UTF-16 qua COM task allocator, giải phóng ngay bằng CoTaskMemFree.
     let known = unsafe {
         SHGetKnownFolderPath(&FOLDERID_Recent, KF_FLAG_DEFAULT, None)
             .ok()
@@ -877,7 +847,6 @@ fn read_recent_in(dir: &Path, repos: &[Repo]) -> Vec<FileHit> {
         .collect();
     links.sort_by_key(|a| std::cmp::Reverse(a.0));
 
-    // SAFETY: COM STA đã khởi tạo; tạo một thể hiện ShellLink để tái sử dụng cho mọi shortcut trong thư mục Recent.
     let Ok(link) = (unsafe { CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) }) else {
         return Vec::new();
     };
@@ -926,12 +895,10 @@ fn read_recent_in(dir: &Path, repos: &[Repo]) -> Vec<FileHit> {
     out
 }
 
-/// Đọc đường dẫn đích từ `.lnk` mà không gọi hộp thoại hay dò mạng của Shell.
 fn resolve_lnk_target(link: &IShellLinkW, persist: &IPersistFile, lnk_path: &Path) -> Option<String> {
     let lnk_w = HSTRING::from(lnk_path.as_os_str());
     let mut buf = [0u16; 1024];
     let mut fd = WIN32_FIND_DATAW::default();
-    // SAFETY: `link` và `persist` là COM hợp lệ trên luồng STA hiện tại; chỉ gọi Load + GetPath, không gọi Resolve.
     unsafe {
         persist.Load(&lnk_w, STGM_READ).ok()?;
         let got = link
@@ -958,7 +925,6 @@ fn resolve_lnk_target(link: &IShellLinkW, persist: &IPersistFile, lnk_path: &Pat
 
 fn expand_env(s: &str) -> Option<String> {
     let wide = HSTRING::from(s);
-    // SAFETY: Đo kích thước rồi mở rộng biến môi trường vào bộ đệm đúng độ dài.
     unsafe {
         let need = ExpandEnvironmentStringsW(&wide, None);
         if need == 0 {
@@ -997,7 +963,6 @@ fn is_existing_file_fast(path: &Path, dead_net_roots: &mut HashSet<String>) -> b
     }
 }
 
-/// Trả về gốc chia sẻ/ổ mạng nếu đường dẫn nằm trên UNC hoặc ổ ánh xạ `DRIVE_REMOTE`.
 fn network_root(path: &str) -> Option<String> {
     if let Some(rest) = path.strip_prefix(r"\\") {
         let mut parts = rest.split('\\').filter(|p| !p.is_empty());
@@ -1009,7 +974,6 @@ fn network_root(path: &str) -> Option<String> {
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         let root_str = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
         let root_w = HSTRING::from(root_str.as_str());
-        // SAFETY: `root_w` là chuỗi gốc ổ đĩa kết thúc NUL hợp lệ.
         let kind = unsafe { GetDriveTypeW(PCWSTR(root_w.as_ptr())) };
         if kind == DRIVE_REMOTE {
             return Some(root_str);
@@ -1017,8 +981,6 @@ fn network_root(path: &str) -> Option<String> {
     }
     None
 }
-
-// ---- Tiện ích chung: tên thư mục/dự án và phân loại file ----
 
 fn is_local_windows_path(s: &str) -> bool {
     let b = s.as_bytes();
@@ -1042,7 +1004,6 @@ fn norm_key(path: &str) -> String {
     }
 }
 
-/// Ưu tiên tên dự án nếu file nằm trong một repo đã biết (so khớp theo ranh giới thư mục, chọn repo sâu nhất).
 fn repo_folder_name(path: &Path, repos: &[Repo]) -> String {
     let target = norm_key(&path.to_string_lossy());
     let mut best: Option<(usize, &str)> = None;
@@ -1122,7 +1083,6 @@ mod tests {
         let _com = ComGuard::init();
         let target_w = HSTRING::from(target.as_os_str());
         let lnk_w = HSTRING::from(lnk.as_os_str());
-        // SAFETY: COM STA đã khởi tạo; tạo ShellLink tạm rồi lưu ra thư mục tạm của bài test.
         unsafe {
             let link: IShellLinkW =
                 CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).expect("tạo ShellLink");
@@ -1228,7 +1188,6 @@ mod tests {
             })),
         );
 
-        // Chờ lần tìm 1 thật sự bắt đầu chạy rồi mới gửi lần tìm 2 đè lên.
         finder.find(1, "old-scan".into(), vec![]);
         started_rx
             .recv_timeout(Duration::from_secs(1))
@@ -1268,19 +1227,16 @@ mod tests {
         let in_repo = nested.join("start.rs");
         fs::write(&in_repo, "fn main() {}\n").unwrap();
 
-        // Thư mục cùng tiền tố nhưng không thuộc repo.
         let sibling = tmp.0.join("pilune-demo-other");
         fs::create_dir_all(&sibling).unwrap();
         let in_sibling = sibling.join("notes.md");
         fs::write(&in_sibling, "# ghi chu\n").unwrap();
 
-        // Thư mục thường ngoài repo.
         let docs = tmp.0.join("TaiLieu");
         fs::create_dir_all(&docs).unwrap();
         let outside = docs.join("picture.png");
         fs::write(&outside, b"png").unwrap();
 
-        // File đã xoá và thư mục: phải bị bỏ qua.
         let gone = docs.join("deleted.txt");
         fs::write(&gone, "bye").unwrap();
 
@@ -1294,7 +1250,6 @@ mod tests {
         fs::remove_file(&gone).unwrap();
 
         let repos = vec![Repo {
-            // Như lúc quét repo, dùng tên dài để khớp với đường dẫn Shell trả về.
             path: strip_verbatim(&repo_dir.canonicalize().unwrap().to_string_lossy()),
             name: "pilune-demo".into(),
             branch: "main".into(),
@@ -1353,13 +1308,11 @@ mod tests {
         let first = search_repo_files(&repos, "bao cao", &mut cache, &|| false);
         assert_eq!(first.len(), 2, "phải tìm được tên tiếng Việt bằng core::search::bare");
 
-        // File mở gần đây phải xếp trên khi gộp kết quả.
         let mut recent_map = HashMap::new();
         recent_map.insert(norm_key(&repo_dir.join("Báo cáo hai.md").to_string_lossy()), 999);
         let ranked = merge_and_rank(Vec::new(), first, &recent_map, "bao cao");
         assert_eq!(ranked[0].name, "Báo cáo hai.md");
 
-        // Thêm file mới vào index: cache phải tự cập nhật khi `.git/index` đổi.
         let before = index_stamp(&repo_dir).unwrap();
         fs::write(repo_dir.join("Báo cáo ba.md"), "# 3\r\n").unwrap();
         run_git(&["-c", "core.autocrlf=false", "add", "."]);
@@ -1386,7 +1339,6 @@ mod tests {
         let rec_start = Instant::now();
         let rec = recent_folder().map(|d| read_recent_in(&d, &[])).unwrap_or_default();
         let rec_ms = rec_start.elapsed().as_millis();
-        // Chỉ in số lượng và thời gian, tuyệt đối không in tên file hay đường dẫn.
         println!(
             "do-tim: san_sang={}, mo={}ms, tim_tu={}ms({}), tim_ngan={}ms({}), gan_day={}ms({})",
             ole_db.is_some(),

@@ -13,7 +13,6 @@ unsafe extern "system" fn sink(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         FORWARDED.fetch_add(1, Ordering::Relaxed);
         return LRESULT(37);
     }
-    // SAFETY: Chuyển nguyên tham số cửa sổ riêng.
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
@@ -24,8 +23,6 @@ unsafe extern "system" fn receiver(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             LRESULT(isize::from(std::mem::take(&mut st.dirty)))
         });
     }
-    // Không chạy các nhánh tìm taskbar, đặt vị trí hay khởi động lại Explorer.
-    // SAFETY: Chỉ chuyển tin đồng bộ từ luồng thử.
     unsafe {
         if matches!(m, WM_COPYDATA | appbar::ASK_BUSY) {
             wnd_proc(h, m, w, l)
@@ -36,7 +33,6 @@ unsafe extern "system" fn receiver(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 }
 
 fn serve(tx: mpsc::Sender<usize>) {
-    // SAFETY: Hai cửa sổ chỉ nhận tin, cùng luồng, đích tồn tại đến khi kết thúc phép đo.
     unsafe {
         let create = |name, proc: windows::Win32::UI::WindowsAndMessaging::WNDPROC| {
             let wc = WNDCLASSW {
@@ -110,7 +106,6 @@ fn cycles() {
     let h = HWND(rx.recv().unwrap() as _);
     let read = || {
         let mut n = 0;
-        // SAFETY: Handle luồng còn hiệu lực đến join.
         unsafe { QueryThreadCycleTime(HANDLE(join.as_raw_handle()), &mut n).unwrap() };
         n
     };
@@ -134,10 +129,8 @@ fn cycles() {
         samples.sort_unstable();
         eprintln!("{label}: {} {samples:?}", samples[3]);
     };
-    // SAFETY: Gửi đồng bộ, bộ đệm còn sống đến khi cửa sổ riêng trả lời.
     let send = |m, w, l| {
         assert_eq!(
-            // SAFETY: Bộ đệm sống suốt lời gọi đồng bộ.
             unsafe { SendMessageW(h, m, Some(WPARAM(w)), Some(l)) }.0,
             37
         )
@@ -161,10 +154,9 @@ fn cycles() {
         true,
     );
     let mut ask = [0; 64];
-    ask[40] = 4; // ABM_GETSTATE
+    ask[40] = 4;
     measure("appbar", &|| copy(0, &ask), false);
     let mut icon = [0u8; 964];
-    // SAFETY: Mượn icon hệ thống, không huỷ.
     let raw = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap() };
     for (i, n) in [
         0x34753423u32,
@@ -182,12 +174,11 @@ fn cycles() {
         icon[i * 4..i * 4 + 4].copy_from_slice(&n.to_le_bytes());
     }
     icon[32] = b'A';
-    // SAFETY: Tin thử chỉ lấy cờ thay đổi trên luồng nhận, không truyền con trỏ.
     let dirty = || unsafe { SendMessageW(h, WM_USER + 1, None, None) }.0 != 0;
     copy(1, &icon);
     assert!(dirty());
     icon[4] = 1;
-    icon[296] = b'B'; // szInfo
+    icon[296] = b'B';
     for (label, flags) in [("tip", 4), ("balloon", 16), ("icon", 6)] {
         icon[20] = flags;
         measure(label, &|| copy(1, &icon), true);
@@ -204,7 +195,6 @@ fn cycles() {
         copy(1, &icon);
         assert!(dirty());
     }
-    // SAFETY: Dừng vòng tin riêng, không gửi con trỏ.
     unsafe { PostMessageW(Some(h), WM_QUIT, WPARAM(0), LPARAM(0)).unwrap() };
     join.join().unwrap();
 }
@@ -215,11 +205,9 @@ fn dc_lives_only_on_the_reader_thread() {
     let thread = thread::Builder::new()
         .name("read-icons".into())
         .spawn(|| {
-            // SAFETY: Mượn icon hệ thống, không huỷ.
             let icon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap() };
             hicon_to_bitmap(icon, 20).unwrap();
             let dc = ICON_DC.with_borrow(|dc| dc.0);
-            // SAFETY: Chỉ tra bitmap mặc định của DC trên luồng sở hữu.
             assert!(!unsafe { GetCurrentObject(dc, OBJ_BITMAP) }.is_invalid());
             hicon_to_bitmap(icon, 20).unwrap();
             assert_eq!(ICON_DC.with_borrow(|dc| dc.0), dc);
@@ -227,6 +215,5 @@ fn dc_lives_only_on_the_reader_thread() {
         })
         .unwrap();
     let dc = HDC(thread.join().unwrap() as _);
-    // SAFETY: Chỉ tra bitmap. GetObjectType vẫn có thể trả OBJ_DC sau DeleteDC.
     assert!(unsafe { GetCurrentObject(dc, OBJ_BITMAP) }.is_invalid());
 }

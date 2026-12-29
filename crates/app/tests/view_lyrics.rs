@@ -1,4 +1,3 @@
-//! Ảnh mẫu chỉ dùng lời tự viết. Đặt PILUNE_OUT để xuất PNG.
 use pilune::{view, view::Cx};
 use pilune_core::{
     lyrics::{LyricDo as Do, parse_lrc, parse_plain, track_key},
@@ -342,7 +341,6 @@ fn lyrics_on_light_and_dark_wallpapers() {
     }
 }
 
-// Dùng cùng bìa neo trên, trang lời phủ kín chiều cao. Chỉ dịch hai phần nội dung như lúc kéo trong Win.
 fn compare_pages(ink: &Ink, tone: &str, a: Node<Action>, b: Node<Action>) {
     fn shift(l: &mut Laid, dx: f32) {
         l.rect.x += dx;
@@ -352,7 +350,6 @@ fn compare_pages(ink: &Ink, tone: &str, a: Node<Action>, b: Node<Action>) {
     let check = |n: &Node<Action>, tall: f32| {
         let l = layout(ink, n, w, 900.);
         let tree = layer::extract(Key::of("panel"), n, &l);
-        // Trên trang chính, toạ độ ô nhạc tính từ đầu vùng cuộn, dưới hàng tiêu đề.
         let rect = |name| {
             let find = |key| tree.layers.iter().find(|s| s.key == key).unwrap();
             let layer = find(Key::at(name, 9));
@@ -410,7 +407,6 @@ fn lyrics_swipe_both_ways_with_scrolling_and_shared_art() {
     app.config.pill.tiles = ["music", "timer", "focus", "calendar", "notifications", "todos"].map(String::from).into();
     app.config.music.album_background = pilune_core::config::AlbumBackground::WholePanel;
     let m = app.media.as_ref().unwrap();
-    // Một nguồn Composition đổi độ sáng thay cho bộ giải mã và luồng nhạc thật.
     let comp = ui.compositor();
     let sprite = comp.CreateSpriteVisual().unwrap();
     let mut size = sprite.Size().unwrap();

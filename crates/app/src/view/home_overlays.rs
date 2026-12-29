@@ -1,5 +1,3 @@
-//! Full-screen Home overlays: Folder modal, Widget picker sheet, and Home settings sheet.
-
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, WARN, WHITE};
 use pilune_core::data::{Installed, Quota, QuotaKind, QuotaState, QuotaWindow, Tool, WallTab};
 use pilune_core::fmt;
@@ -28,7 +26,6 @@ const FOLDER_COLS: usize = 4;
 const FOLDER_ICON_SZ: f32 = 56.0;
 const FOLDER_CELL_GAP: f32 = 12.0;
 
-/// Returns `true` when `place` occupies the full monitor inside the `pop` window.
 pub fn is_fullscreen_place(p: &Place) -> bool {
     matches!(
         p,
@@ -64,7 +61,6 @@ pub(super) fn make_frame(id: Key, rect: RectF, fill: Fill, radius: f32, shadow: 
 pub(super) fn backdrop(_cx: &Cx, key_name: &'static str, screen_w: f32, screen_h: f32) -> Frame<Action> {
     let mut hit = row([]).size(screen_w, screen_h).on(Gesture::Click, Action::Dismiss);
     hit.label = Some(t!("Đóng", "Close").into());
-    // Scrim backdrop uses flat alpha tint instead of stacking another full-screen HostBackdropBrush.
     make_frame(
         Key::of(key_name),
         RectF { x: 0.0, y: 0.0, w: screen_w, h: screen_h },
@@ -102,7 +98,7 @@ fn app_display_name<'a>(cx: &Cx<'a>, id: &'a str) -> &'a str {
 
 pub(super) fn pill_switch(cx: &Cx, on: bool, fg: Color) -> Node<Action> {
     let track = if on { cx.theme().accent } else { fg.alpha(0.18) };
-    let knob = if on { WHITE } else { fg.alpha(0.92) };
+    let knob = if on { ink_on(cx.theme().accent) } else { fg.alpha(0.92) };
     let pad_l = if on { 19.0 } else { 3.0 };
     stack([
         blank(40.0, 24.0).bg(track).radius(12.0),
@@ -181,7 +177,6 @@ fn widget_detail_action(kind: HomeWidgetKind) -> Option<Action> {
     }
 }
 
-/// Right-click / long-press glass context menu for Home screen items and empty desktop space.
 pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
     let mut dismiss_hit = row([])
         .size(screen_w, screen_h)
@@ -304,10 +299,15 @@ pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Act
             rows.push(sep());
             rows.push(item("f-folder", t!("Chọn để gộp thư mục", "Select to group folder"), Action::Home(Do::SelectAndEdit(id.clone()))));
             rows.push(item("f-arrow-up", t!("Đưa lên trước", "Move earlier"), Action::Home(Do::MoveItemOrder(id.clone(), -1))));
+            rows.push(item("f-arrow-down", t!("Đưa ra sau", "Move later"), Action::Home(Do::MoveItemOrder(id.clone(), 1))));
             if cur_page > 0 {
                 rows.push(item("f-chevron-left", t!("Chuyển trang trước", "Move to previous page"), Action::Home(Do::MoveItemPage(id.clone(), -1))));
             }
-            rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(id.clone(), 1))));
+            if cur_page + 1 >= page_count {
+                rows.push(item("f-add", t!("Chuyển sang trang mới", "Move to new page"), Action::Home(Do::MoveItemPage(id.clone(), 1))));
+            } else {
+                rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(id.clone(), 1))));
+            }
             rows.push(sep());
             rows.push(danger_item("f-subtract", t!("Gỡ khỏi Màn hình chính", "Remove from Home"), Action::Home(Do::RemoveItem(id.clone()))));
             rows.push(danger_item("f-delete", t!("Gỡ cài đặt", "Uninstall"), Action::AppVerb(id.clone(), Verb::Uninstall)));
@@ -329,7 +329,7 @@ pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Act
             );
             rows.push(sep());
             rows.push(item("f-folder-open", t!("Mở thư mục", "Open folder"), Action::Home(Do::OpenFolder(fid.clone()))));
-            rows.push(item("f-info", t!("Đổi tên", "Rename"), Action::Home(Do::OpenFolderRename(fid.clone()))));
+            rows.push(item("f-text-t", t!("Đổi tên", "Rename"), Action::Home(Do::OpenFolderRename(fid.clone()))));
             rows.push(item("f-add", t!("Thêm ứng dụng", "Add apps"), Action::Home(Do::OpenFolderAdd(fid.clone()))));
             rows.push(item(
                 "f-scale-fill",
@@ -344,7 +344,11 @@ pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Act
             if cur_page > 0 {
                 rows.push(item("f-chevron-left", t!("Chuyển trang trước", "Move to previous page"), Action::Home(Do::MoveItemPage(fid.clone(), -1))));
             }
-            rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(fid.clone(), 1))));
+            if cur_page + 1 >= page_count {
+                rows.push(item("f-add", t!("Chuyển sang trang mới", "Move to new page"), Action::Home(Do::MoveItemPage(fid.clone(), 1))));
+            } else {
+                rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(fid.clone(), 1))));
+            }
             rows.push(sep());
             rows.push(danger_item("f-delete", t!("Xóa thư mục", "Delete folder"), Action::Home(Do::RemoveItem(fid.clone()))));
         }
@@ -369,7 +373,11 @@ pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Act
             if cur_page > 0 {
                 rows.push(item("f-chevron-left", t!("Chuyển trang trước", "Move to previous page"), Action::Home(Do::MoveItemPage(id.clone(), -1))));
             }
-            rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(id.clone(), 1))));
+            if cur_page + 1 >= page_count {
+                rows.push(item("f-add", t!("Chuyển sang trang mới", "Move to new page"), Action::Home(Do::MoveItemPage(id.clone(), 1))));
+            } else {
+                rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(id.clone(), 1))));
+            }
             rows.push(sep());
             rows.push(item("f-puzzle-piece", t!("Thêm tiện ích khác", "Add more widgets"), Action::Open(Place::WidgetPicker)));
             rows.push(item("f-layer", t!("Chỉnh sửa màn hình", "Edit Home screen"), Action::Home(Do::ToggleEdit(true))));
@@ -411,8 +419,6 @@ pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Act
     vec![dim, card]
 }
 
-// ---- Folder Overlay ----
-
 fn folder_rename_type(s: String) -> Action {
     Action::Home(Do::FolderRenameType(s))
 }
@@ -432,15 +438,26 @@ fn folder_pick_type(s: String) -> Action {
     Action::Home(Do::FolderAddSearch(s))
 }
 
-fn folder_pick_submit(_: String) -> Action {
-    Action::Home(Do::FolderAddSearch(String::new()))
+fn folder_pick_submit(s: String) -> Action {
+    Action::Home(Do::FolderAddSearch(s))
+}
+
+fn widget_picker_type(s: String) -> Action {
+    Action::Home(Do::WidgetPickerType(s))
+}
+
+fn widget_picker_submit(s: String) -> Action {
+    Action::Home(Do::WidgetPickerType(s))
+}
+
+fn widget_picker_nav(_: Nav) -> Option<Action> {
+    None
 }
 
 fn folder_pick_nav(_: Nav) -> Option<Action> {
     None
 }
 
-/// Full-screen dimmed backdrop + centered glass folder card.
 pub fn folder_overlay(cx: &Cx, folder_id: &str, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
     let Some((_, folder_name, _, app_ids)) = HomeState::find_folder(&cx.app.config.home, folder_id) else {
         return vec![backdrop(cx, "folder-backdrop", screen_w, screen_h)];
@@ -497,15 +514,20 @@ pub fn folder_overlay(cx: &Cx, folder_id: &str, screen_w: f32, screen_h: f32) ->
             .button(t!("Hủy đổi tên", "Cancel rename"), Action::Home(Do::FolderRenameCancel));
         row([input_box, save, cancel]).w(Len::Px(inner_w)).h(Len::Px(40.0)).gap(8.0).align(Align::Center)
     } else {
-        let title_btn = row([ellipsis(folder_name, 20.0, 600).color(WHITE).max_w(inner_w - 200.0)])
+        let mut title_kids = vec![ellipsis(folder_name, 20.0, 600).color(WHITE).max_w(inner_w - 220.0)];
+        if !locked {
+            title_kids.push(icon("f-text-t", 14.0).color(MUTED));
+        }
+        let title_btn = row(title_kids)
             .h(Len::Px(36.0))
+            .gap(6.0)
             .pad(8.0, 0.0, 8.0, 0.0)
             .radius(10.0)
             .hover(WHITE.alpha(0.08))
             .align(Align::Center)
             .button(t!("Đổi tên thư mục", "Rename folder"), Action::Home(Do::FolderRenameStart));
         let mut right_items = Vec::new();
-        if app_ids.len() == 1 && !locked {
+        if !app_ids.is_empty() && !locked {
             let unwrap_btn = row([text(t!("Bung ra", "Unwrap"), 12.5, 600).color(MUTED)])
                 .h(Len::Px(32.0))
                 .pad(12.0, 0.0, 12.0, 0.0)
@@ -778,14 +800,12 @@ fn folder_add_body(
     col([search_bar, blank(1.0, 10.0), list_node, blank(1.0, 10.0), actions]).w(Len::Px(inner_w))
 }
 
-// ---- Widget Picker Sheet ----
-
 fn widget_icon(kind: HomeWidgetKind) -> &'static str {
     match kind {
-        HomeWidgetKind::ClockLarge => "f-history",
-        HomeWidgetKind::WeatherCard => "f-globe",
+        HomeWidgetKind::ClockLarge => "f-clock",
+        HomeWidgetKind::WeatherCard => "f-weather-partly-cloudy-day",
         HomeWidgetKind::MusicCard => "f-play",
-        HomeWidgetKind::NotesCard => "f-copy",
+        HomeWidgetKind::NotesCard => "f-document",
         HomeWidgetKind::SystemCard => "f-desktop-pulse",
         HomeWidgetKind::FocusCard => "f-timer",
         HomeWidgetKind::CalendarCard => "f-calendar-ltr",
@@ -924,19 +944,22 @@ fn widget_live_preview(cx: &Cx, kind: HomeWidgetKind) -> String {
     }
 }
 
-/// Full-screen dim backdrop + centered glass widget picker grouped by [`WidgetCategory::ALL`].
 pub fn widget_picker(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
     let (safe_top, safe_bottom) = safe_bounds(cx);
     let sheet_w = 880.0_f32.min((screen_w - 48.0).max(320.0));
-    let sheet_h = 620.0_f32.min((screen_h - safe_top - safe_bottom - 48.0).max(320.0));
+    let sheet_h = 680.0_f32.min((screen_h - safe_top - safe_bottom - 40.0).max(320.0));
     let pad_x = 24.0;
     let pad_y = 20.0;
     let inner_w = sheet_w - 2.0 * pad_x;
     let locked = cx.app.config.home.lock_layout;
     let head_h = 56.0;
+    let home = &cx.app.home;
+    let q = search::bare(&home.picker_query);
+    let active_cat = home.picker_cat;
+    let accent = cx.theme().accent;
 
     let page_count = cx.app.config.home.pages.len().max(1);
-    let cur_page = cx.app.home.page.min(page_count - 1);
+    let cur_page = home.page.min(page_count - 1);
     let subtitle = tf!(
         "Trang {}/{} · Tự đặt vào trang còn chỗ nếu trang hiện tại đầy",
         "Page {}/{} · Places on a page with space if full",
@@ -959,16 +982,92 @@ pub fn widget_picker(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>
     .gap(10.0)
     .align(Align::Center);
 
-    let cols = if inner_w >= 560.0 { 2 } else { 1 };
+    let search_input = Node::new(Kind::Input {
+        hint: t!("Tìm tiện ích...", "Search widgets...").into(),
+        style: TextStyle::new(13.5, 500),
+        make: widget_picker_submit,
+        live: Some(Live {
+            value: home.picker_query.clone(),
+            turn: home.picker_refill as u32,
+            typed: widget_picker_type,
+            nav: widget_picker_nav,
+        }),
+        secret: false,
+    })
+    .color(WHITE)
+    .key(Key::of("widget-picker-input"), Motion::Slide)
+    .grow()
+    .h(Len::Px(34.0))
+    .align(Align::Center);
+
+    let mut search_kids = vec![icon("f-search", 15.0).color(MUTED), search_input];
+    if !home.picker_query.is_empty() {
+        search_kids.push(
+            row([icon("f-dismiss", 13.0).color(WHITE)])
+                .size(28.0, 28.0)
+                .center()
+                .radius(14.0)
+                .hover(WHITE.alpha(0.16))
+                .button(t!("Xóa tìm kiếm", "Clear search"), Action::Home(Do::WidgetPickerClear)),
+        );
+    }
+    let search_box = stack([
+        blank(inner_w, 36.0).bg(WHITE.alpha(0.08)).radius(12.0),
+        border_overlay(inner_w, 36.0, 12.0, WHITE.alpha(0.12)),
+        row(search_kids).size(inner_w, 36.0).gap(8.0).pad(12.0, 0.0, 6.0, 0.0).align(Align::Center),
+    ])
+    .size(inner_w, 36.0);
+
+    let mut cat_pills = Vec::with_capacity(WidgetCategory::ALL.len() + 1);
+    let all_on = active_cat.is_none();
+    cat_pills.push(
+        row([text(t!("Tất cả", "All"), 12.0, 600).color(if all_on { ink_on(accent) } else { WHITE })])
+            .h(Len::Px(30.0))
+            .pad(11.0, 0.0, 11.0, 0.0)
+            .bg(if all_on { accent } else { WHITE.alpha(0.08) })
+            .hover(if all_on { accent.alpha(0.86) } else { WHITE.alpha(0.16) })
+            .radius(15.0)
+            .center()
+            .button(t!("Tất cả danh mục", "All categories"), Action::Home(Do::WidgetPickerCat(None))),
+    );
+    for cat in WidgetCategory::ALL {
+        let on = active_cat == Some(cat);
+        cat_pills.push(
+            row([text(cat.name(), 12.0, 600).color(if on { ink_on(accent) } else { WHITE })])
+                .h(Len::Px(30.0))
+                .pad(11.0, 0.0, 11.0, 0.0)
+                .bg(if on { accent } else { WHITE.alpha(0.08) })
+                .hover(if on { accent.alpha(0.86) } else { WHITE.alpha(0.16) })
+                .radius(15.0)
+                .center()
+                .button(cat.name(), Action::Home(Do::WidgetPickerCat(Some(cat)))),
+        );
+    }
+    let cat_row = row(cat_pills).w(Len::Px(inner_w)).h(Len::Px(30.0)).gap(6.0).align(Align::Center);
+    let filter_bar = col([search_box, cat_row]).w(Len::Px(inner_w)).gap(8.0);
+    let filter_h = 74.0;
+
+    let cols = if inner_w >= 680.0 { 2 } else { 1 };
     let card_gap = 12.0;
     let tile_w = ((inner_w - (cols as f32 - 1.0) * card_gap) / cols as f32).floor();
 
     let mut sections = Vec::new();
     for cat in WidgetCategory::ALL {
+        if active_cat.is_some() && active_cat != Some(cat) {
+            continue;
+        }
+        let cat_bare = search::bare(cat.name());
         let kinds: Vec<HomeWidgetKind> = HomeWidgetKind::ALL
             .iter()
             .copied()
             .filter(|k| k.category() == cat)
+            .filter(|k| {
+                q.is_empty()
+                    || search::bare(k.name()).contains(&q)
+                    || search::bare(k.summary()).contains(&q)
+                    || cat_bare.contains(&q)
+                    || search::bare(k.size_tag()).contains(&q)
+            })
             .collect();
         if kinds.is_empty() {
             continue;
@@ -1001,15 +1100,35 @@ pub fn widget_picker(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>
         sections.push(col([sec_head, col(grid_rows).gap(card_gap)]).w(Len::Px(inner_w)));
     }
 
-    let scroll_h = (sheet_h - 2.0 * pad_y - head_h - 14.0).max(140.0);
-    let body = col(sections)
-        .w(Len::Px(inner_w))
-        .gap(18.0)
+    let scroll_h = (sheet_h - 2.0 * pad_y - head_h - 12.0 - filter_h - 12.0).max(120.0);
+    let body = if sections.is_empty() {
+        let clear_btn = row([text(t!("Xóa bộ lọc", "Clear filter"), 13.0, 600).color(ink_on(accent))])
+            .h(Len::Px(34.0))
+            .pad(16.0, 0.0, 16.0, 0.0)
+            .bg(accent)
+            .hover(accent.alpha(0.86))
+            .radius(17.0)
+            .center()
+            .button(t!("Xóa bộ lọc", "Clear filter"), Action::Home(Do::WidgetPickerClear));
+        col([
+            icon("f-search", 26.0).color(MUTED),
+            text(t!("Không tìm thấy tiện ích phù hợp", "No matching widgets found"), 14.0, 500).color(MUTED),
+            blank(1.0, 4.0),
+            clear_btn,
+        ])
         .size(inner_w, scroll_h)
-        .key(Key::of("widget-picker-scroll"), Motion::Slide)
-        .scroll();
+        .gap(8.0)
+        .center()
+    } else {
+        col(sections)
+            .w(Len::Px(inner_w))
+            .gap(18.0)
+            .size(inner_w, scroll_h)
+            .key(Key::of("widget-picker-scroll"), Motion::Slide)
+            .scroll()
+    };
 
-    let content = col([head, blank(1.0, 14.0), body])
+    let content = col([head, blank(1.0, 12.0), filter_bar, blank(1.0, 12.0), body])
         .w(Len::Px(sheet_w))
         .h(Len::Px(sheet_h))
         .pad(pad_x, pad_y, pad_x, pad_y);
@@ -1073,8 +1192,23 @@ fn widget_picker_card(cx: &Cx, kind: HomeWidgetKind, w: f32, locked: bool) -> No
             .button(tf!("Thêm tiện ích {}", "Add widget {}", kind.name()), Action::Home(Do::AddWidget(kind)))
     };
 
+    let mut title_row = vec![ellipsis(kind.name(), 14.0, 600).color(WHITE).grow()];
+    if !on_page
+        && let Some(other_idx) = pilune_core::home::widget_other_page(&cx.app.config.home, cur_page, cols, rows, kind)
+    {
+        title_row.push(
+            row([text(tf!("Trang {}", "Page {}", other_idx + 1), 11.0, 600).color(MUTED)])
+                .h(Len::Px(20.0))
+                .pad(7.0, 0.0, 7.0, 0.0)
+                .bg(WHITE.alpha(0.09))
+                .radius(6.0)
+                .center(),
+        );
+    }
+    title_row.push(size_pill);
+
     let info = col([
-        row([ellipsis(kind.name(), 14.0, 600).color(WHITE).grow(), size_pill]).gap(8.0).align(Align::Center),
+        row(title_row).gap(6.0).align(Align::Center),
         blank(1.0, 3.0),
         ellipsis(kind.summary(), 12.0, 500).color(MUTED),
         blank(1.0, 3.0),
@@ -1095,9 +1229,6 @@ fn widget_picker_card(cx: &Cx, kind: HomeWidgetKind, w: f32, locked: bool) -> No
     .size(w, card_h)
 }
 
-// ---- Home Settings Sheet ----
-
-/// Full-screen dim backdrop + bottom-anchored centered glass sheet with the 8 Home settings rows.
 pub fn home_settings_sheet(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
     let cfg = &cx.app.config.home;
     let (safe_top, safe_bottom) = safe_bounds(cx);
@@ -1139,7 +1270,7 @@ pub fn home_settings_sheet(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<A
         ),
         settings_toggle_row(
             cx,
-            t!("Không hiển thị văn bản", "Don't show text"),
+            t!("Ẩn tên biểu tượng", "Hide icon labels"),
             cfg.hide_labels,
             inner_w,
             Action::Home(Do::ToggleHideLabels(!cfg.hide_labels)),
@@ -1166,7 +1297,7 @@ pub fn home_settings_sheet(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<A
             Action::Home(Do::ToggleHideDesktopIcons(!cfg.hide_desktop_icons)),
         ),
         settings_chevron_row(
-            t!("Thêm", "More"),
+            t!("Cài đặt chung & Thanh", "General & Bar settings"),
             inner_w,
             Action::Settings(settings::Do::Open(settings::Tab::Hello)),
         ),
@@ -1246,8 +1377,6 @@ fn settings_chevron_row(label: &str, w: f32, action: Action) -> Node<Action> {
     .button(label, action)
 }
 
-// ---- Local AI Quota Overlay ----
-
 fn quota_label_type(s: String) -> Action {
     Action::Home(Do::QuotaType(s))
 }
@@ -1274,7 +1403,6 @@ fn quota_provider_label(tool: Tool) -> &'static str {
     }
 }
 
-/// Full-screen dimmed backdrop + centered Liquid Glass sheet for single-provider multi-account AI quota.
 pub fn home_quota_sheet(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
     let (safe_top, safe_bottom) = safe_bounds(cx);
     let sheet_w = 520.0_f32.min((screen_w - 48.0).max(280.0));
@@ -1312,7 +1440,6 @@ pub fn home_quota_sheet(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Acti
     .gap(8.0)
     .align(Align::Center);
 
-    // Dải tab chọn nền tảng (mỗi lần chỉ hiển thị 1 nền tảng).
     let tab_gap = 6.0;
     let tabs: Vec<Node<Action>> = Tool::PROVIDERS
         .into_iter()
@@ -1342,7 +1469,6 @@ pub fn home_quota_sheet(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Acti
         .gap(tab_gap)
         .align(Align::Center);
 
-    // Thanh công cụ tài khoản / ô nhập tên slot tài khoản.
     let toolbar = if let Some(target) = cx.app.home.quota_renaming.as_deref() {
         let hint = if target == "+new" {
             t!("Tên slot tài khoản (ví dụ: Chính, Công việc…)", "Account label (e.g. Main, Work…)")

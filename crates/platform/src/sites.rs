@@ -1,5 +1,3 @@
-//! Theo dõi server: hỏi từng địa chỉ mỗi phút.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -17,7 +15,6 @@ use crate::worker::{PollHandle, Worker};
 const INTERVAL: Duration = Duration::from_secs(60);
 const TIMEOUT: Duration = Duration::from_secs(10);
 const HISTORY_MAX: usize = 16;
-/// Nhịp `Worker::every(1)` chạy mỗi 2 giây; khoảng trống từ 4 giây trở lên nghĩa là máy vừa hết khoá hoặc ngủ dậy.
 const RESUME_GAP: Duration = Duration::from_secs(4);
 
 pub struct Sites {
@@ -32,7 +29,6 @@ impl Drop for Sites {
 }
 
 impl Sites {
-    /// Danh sách trống thì không tạo luồng hay nhịp nào, chỉ gửi `Event::Sites(vec![])` một lần.
     pub fn start(worker: &Worker, list: Vec<SiteConfig>, emit: Emit) -> Self {
         let dead = Arc::new(AtomicBool::new(false));
         if list.is_empty() {
@@ -77,7 +73,6 @@ impl Sites {
                 if dead.load(Ordering::Acquire) {
                     return;
                 }
-                // Chỉ hỏi trạng thái mạng Windows khi mọi địa chỉ đều hỏng cùng lúc.
                 let online = !results.iter().all(Option::is_none) || windows_online();
                 let snapshot = {
                     let mut tr = state.lock().unwrap();
@@ -228,26 +223,21 @@ mod tests {
         assert_eq!(tr.sites[0].history, [Some(45)]);
         assert_eq!(tr.sites[0].down, None);
 
-        // Hỏng lần đầu: chưa đặt `down`.
         assert!(tr.record(&[None], 160, true));
         assert_eq!(tr.sites[0].history, [Some(45), None]);
         assert_eq!(tr.sites[0].down, None);
 
-        // Hỏng lần thứ hai liên tiếp: đặt `down` bằng giờ lần hỏng đầu.
         assert!(tr.record(&[None], 220, true));
         assert_eq!(tr.sites[0].history, [Some(45), None, None]);
         assert_eq!(tr.sites[0].down, Some(160));
 
-        // Hỏng tiếp vẫn giữ mốc hỏng đầu.
         assert!(tr.record(&[None], 280, true));
         assert_eq!(tr.sites[0].down, Some(160));
 
-        // Sống lại: xoá `down`.
         assert!(tr.record(&[Some(32)], 340, true));
         assert_eq!(tr.sites[0].down, None);
         assert_eq!(tr.sites[0].history.last(), Some(&Some(32)));
 
-        // Giới hạn 16 lần gần nhất.
         for i in 0..20u32 {
             tr.record(&[Some(10 + i)], 400 + i64::from(i) * 60, true);
         }
@@ -272,7 +262,6 @@ mod tests {
         assert!(s.should_probe(t0, w0));
         s.mark_probed(t0);
         assert!(!s.should_probe(t0 + Duration::from_secs(2), w0 + Duration::from_secs(2)));
-        // Hết khoá sau 8 giây (chưa đủ 60 giây) vẫn phải hỏi lại ngay.
         assert!(s.should_probe(t0 + Duration::from_secs(10), w0 + Duration::from_secs(10)));
     }
 

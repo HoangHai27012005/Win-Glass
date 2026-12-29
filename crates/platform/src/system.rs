@@ -1,4 +1,3 @@
-//! Lệnh hệ thống và yêu cầu giữ máy thức.
 use pilune_core::t;
 use pilune_core::msg::Sys;
 use std::sync::Mutex;
@@ -17,7 +16,6 @@ use windows::Win32::{
 };
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
 
-/// Người dùng có tiếng Việt trong danh sách ngôn ngữ của Windows, kể cả khi Windows hiện tiếng Anh.
 pub fn speaks_vietnamese() -> bool {
     windows::System::UserProfile::GlobalizationPreferences::Languages()
         .is_ok_and(|list| list.into_iter().any(|tag| tag.to_string_lossy().starts_with("vi")))
@@ -33,7 +31,6 @@ fn launch(target: &str, admin: bool) -> Result<()> {
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: Chuỗi còn sống đến khi Shell nhận lệnh, không yêu cầu trả handle.
     unsafe { ShellExecuteExW(&mut info) }
 }
 
@@ -50,7 +47,6 @@ pub fn open_url(url: &str) -> Result<()> {
 
 pub fn run(what: Sys) -> Result<()> {
     let target = match what {
-        // SAFETY: Chỉ thực hiện khi nhận lệnh trực tiếp, không truyền con trỏ.
         Sys::Lock => return unsafe { LockWorkStation() },
         Sys::Sleep => return sleep(),
         Sys::Restart | Sys::ShutDown => return power_action(what),
@@ -97,7 +93,6 @@ fn clipboard() -> Result<()> {
         key(VK_V, KEYEVENTF_KEYUP),
         key(VK_LWIN, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY),
     ];
-    // SAFETY: Mảng INPUT chứa đúng các bản ghi bàn phím, nhả cả hai phím nếu gửi dở.
     unsafe {
         let n = SendInput(&keys, size_of::<INPUT>() as _);
         if n == 4 {
@@ -113,7 +108,6 @@ fn clipboard() -> Result<()> {
 
 fn sleep() -> Result<()> {
     let mut caps = SYSTEM_POWER_CAPABILITIES::default();
-    // SAFETY: Windows fills a writable structure of the required size.
     if unsafe { GetPwrCapabilities(&mut caps) } == 0 {
         return Err(Error::from_thread());
     }
@@ -135,8 +129,6 @@ fn request_sleep(
 }
 
 fn modern_standby() -> Result<()> {
-    // Screen Off starts a Modern Standby session. Windows controls entry into low power.
-    // SAFETY: The desktop belongs to this session. Both message arguments are scalar.
     unsafe {
         let desktop = GetDesktopWindow();
         SetLastError(ERROR_SUCCESS);
@@ -172,7 +164,6 @@ fn power_action(what: Sys) -> Result<()> {
     let mut privileges = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
     let mut old = TOKEN_PRIVILEGES::default();
     let mut size = 0;
-    // SAFETY: Token của chính tiến trình. Lưu và phục hồi quyền cũ trước khi đóng.
     unsafe {
         LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut privileges.Privileges[0].Luid)?;
         privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
@@ -232,7 +223,6 @@ fn update_request(
 }
 
 fn clear_request(raw: usize) {
-    // SAFETY: Chỉ lấy handle khỏi REQUEST một lần dưới khoá.
     unsafe {
         let h = HANDLE(raw as _);
         let _ = PowerClearRequest(h, PowerRequestDisplayRequired);
@@ -242,7 +232,6 @@ fn clear_request(raw: usize) {
 }
 
 fn create_request() -> Option<usize> {
-    // SAFETY: Windows sao chép lý do khi tạo. Nếu thiếu một yêu cầu thì đóng handle ngay.
     unsafe {
         let mut reason = crate::icons::encode_wide_nul(t!("Pilune đang giữ máy thức", "Pilune is keeping this PC awake"));
         let context = REASON_CONTEXT {

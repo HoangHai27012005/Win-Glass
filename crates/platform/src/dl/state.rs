@@ -1,5 +1,3 @@
-//! Lưu trạng thái `.pilune-part.json`, chia phần tải và kiểm tra chỗ trống ổ đĩa.
-
 use pilune_core::t;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -12,7 +10,6 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
@@ -28,8 +25,6 @@ use windows::core::PCWSTR;
 pub const PART_EXT: &str = ".pilune-part";
 pub const STATE_EXT: &str = ".pilune-part.json";
 pub const STATE_VERSION: u8 = 1;
-
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileId {
@@ -51,16 +46,12 @@ pub struct RegisteredDownload {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub start: u64,
-    /// Biên trên không bao gồm (`[start, end)`).
     pub end: u64,
-    /// Vị trí byte tiếp theo cần tải (`start <= cursor <= end`).
     pub cursor: u64,
-    /// CRC32 (IEEE) của các byte đã ghi trong `[start, cursor)` để xác minh khi tải tiếp.
     #[serde(default)]
     pub crc32: Option<u32>,
 }
 
-/// Cập nhật CRC32 chuẩn IEEE 802.3 cho một đoạn byte liên tiếp.
 pub fn crc32_update(crc: u32, data: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
         let mut table = [0; 256];
@@ -86,7 +77,6 @@ pub fn crc32_update(crc: u32, data: &[u8]) -> u32 {
 
 pub fn file_id_of(file: &File) -> io::Result<FileId> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: Handle `file` đang mở hợp lệ và `info` đúng cấu trúc đầu ra.
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
         .map_err(io::Error::from)?;
     Ok(FileId {
@@ -100,7 +90,6 @@ fn is_reparse_meta(m: &fs::Metadata) -> bool {
     m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
-/// Mở hoặc tạo mới file `.pilune-part` không đi theo liên kết, khoá không chia sẻ ghi/xoá và giữ quyền `DELETE`.
 pub fn open_part_no_follow(path: &Path, create_new: bool) -> io::Result<(File, FileId)> {
     let mut opts = OpenOptions::new();
     opts.access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0)
@@ -121,7 +110,6 @@ pub fn open_part_no_follow(path: &Path, create_new: bool) -> io::Result<(File, F
     Ok((file, id))
 }
 
-/// Mở file `.pilune-part` không đi theo liên kết và xác minh đúng danh tính `(volume, file_index)` đã đăng ký.
 pub fn open_verified_part(path: &Path, expected: FileId) -> io::Result<File> {
     let (file, id) = open_part_no_follow(path, false)?;
     if id != expected {
@@ -172,7 +160,6 @@ pub fn delete_by_handle(file: &File) -> io::Result<()> {
             FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
         ),
     };
-    // SAFETY: Handle đang mở quyền `DELETE`; `info` sống suốt lời gọi `SetFileInformationByHandle`.
     unsafe {
         SetFileInformationByHandle(
             HANDLE(file.as_raw_handle()),
@@ -184,7 +171,6 @@ pub fn delete_by_handle(file: &File) -> io::Result<()> {
     }
 }
 
-/// Chỉ xoá tệp bằng handle khi tệp không phải liên kết và khớp chính xác danh tính đã lưu.
 pub fn delete_verified_path(path: &Path, expected: FileId) -> io::Result<bool> {
     let f = match OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0 | DELETE.0)
@@ -402,7 +388,6 @@ pub fn free_disk_space(dir: &Path) -> io::Result<u64> {
     }
     let wide: Vec<u16> = probe.as_os_str().encode_wide().chain([0]).collect();
     let mut free_avail = 0u64;
-    // SAFETY: `wide` kết thúc bằng NUL và `free_avail` là vùng ghi 8 byte hợp lệ.
     unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free_avail), None, None) }
         .map_err(|e| io::Error::other(e.to_string()))?;
     Ok(free_avail)
@@ -437,7 +422,6 @@ pub fn initial_segments(total: u64, conns: usize, min_chunk: u64) -> Vec<Segment
     out
 }
 
-/// Chia đôi phần còn lại lớn nhất nếu đủ `>= 2 * min_steal`, trả về chỉ số phần mới.
 pub fn steal_from(segments: &mut Vec<Segment>, min_steal: u64) -> Option<usize> {
     let min_steal = min_steal.max(1);
     let (best_idx, best_rem) = segments
@@ -493,7 +477,6 @@ mod tests {
             assert_eq!(w[0].end, w[1].start);
         }
 
-        // Phần 0 tải xong, phần 2 còn nhiều nhất -> chia đôi phần 2.
         segs[0].cursor = segs[0].end;
         segs[1].cursor = segs[1].start + 100_000;
         segs[3].cursor = segs[3].start + 50_000;

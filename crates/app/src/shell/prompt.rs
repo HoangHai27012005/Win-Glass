@@ -1,4 +1,3 @@
-//! Chỉ tồn tại khi người dùng mở Nhắc lời.
 use super::{Item, Queue};
 use pilune_core::{
     color::{BLACK, Color, WHITE},
@@ -292,7 +291,6 @@ impl Prompt {
         self.turn = self.turn.wrapping_add(1);
     }
     fn timer(&self, on: bool) {
-        // SAFETY: Cửa sổ riêng còn sống, không truyền callback.
         unsafe {
             if on {
                 SetTimer(Some(self.win.hwnd()), 9876, 125, None);
@@ -312,7 +310,6 @@ impl Prompt {
             return Ok(());
         }
         if self.book.voice {
-            // SAFETY: COM đã khởi tạo trên luồng giao diện, chỉ đọc đỉnh âm lượng.
             unsafe {
                 let devices: IMMDeviceEnumerator =
                     CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -418,7 +415,6 @@ impl Prompt {
                     self.timer(false);
                 } else {
                     if let Some(m) = &r.meter {
-                        // SAFETY: Interface thuộc luồng hiện tại, thả ngay khi dừng.
                         if unsafe { m.GetPeakValue() }.unwrap_or_default() > 0.018 {
                             r.last_sound = Instant::now();
                         }
@@ -463,7 +459,6 @@ impl Prompt {
         true
     }
     fn draw(&mut self) {
-        // SAFETY: Chỉ thay đổi cửa sổ Nhắc lời của tiến trình.
         if unsafe {
             SetWindowDisplayAffinity(
                 self.win.hwnd(),
@@ -665,7 +660,6 @@ mod tests {
                 let mut b = a;
                 let mut k = a;
                 let mut u = a;
-                // SAFETY: Đo tiến trình thử hiện tại, bốn vùng ghi độc lập.
                 unsafe {
                     GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u).unwrap();
                 }
@@ -678,7 +672,6 @@ mod tests {
             for _ in 0..24 {
                 std::thread::sleep(Duration::from_millis(125));
                 tick();
-                // SAFETY: Chỉ xử lý tin của luồng thử, không chạm cửa sổ của người dùng.
                 unsafe {
                     let mut msg = MSG::default();
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {

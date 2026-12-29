@@ -1,4 +1,3 @@
-//! Chạy đúng file pilune-clean.exe, ở mức quyền thường, trên cửa sổ ẩn của riêng bài thử.
 use std::process::{Command, ExitStatus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
@@ -6,7 +5,6 @@ use windows::core::w;
 fn helper(args: &[&str]) -> ExitStatus {
     Command::new(env!("CARGO_BIN_EXE_pilune-clean"))
         .args(args)
-        // File yêu cầu quyền quản trị; dòng này cho nó chạy ở quyền thường, không hiện hộp hỏi.
         .env("__COMPAT_LAYER", "RunAsInvoker")
         .status()
         .unwrap()
@@ -14,7 +12,6 @@ fn helper(args: &[&str]) -> ExitStatus {
 
 #[test]
 fn close_reaches_the_window() {
-    // SAFETY: Cửa sổ ẩn của luồng này, sống tới khi nhận WM_CLOSE hoặc bị huỷ ở cuối.
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOACTIVATE,
@@ -74,7 +71,6 @@ fn helper_denied_on_private_desktop() {
     let mut name: Vec<_> = format!("PilunePhim{}\0", std::process::id())
         .encode_utf16()
         .collect();
-    // SAFETY: Chỉ chạy bản thử trên desktop riêng, không đổi desktop hiển thị.
     unsafe {
         let desk = CreateDesktopW(
             windows::core::PCWSTR(name.as_ptr()),

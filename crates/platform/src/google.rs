@@ -1,5 +1,3 @@
-//! Đăng nhập Google bằng tài khoản dịch vụ: đọc khoá PEM PKCS#8, ký JWT RS256 bằng CNG, đổi lấy access token và giữ trong RAM.
-
 use pilune_core::{t, tf};
 use std::fmt;
 use std::fs;
@@ -18,9 +16,7 @@ use windows::Win32::Security::Cryptography::{
 
 use crate::http::{self, Redirects};
 
-/// Địa chỉ đổi JWT lấy token của Google. Không đọc hay tin `token_uri` trong file JSON người dùng dán.
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-/// Giới hạn Credential Manager của Windows (`CRED_MAX_CREDENTIAL_BLOB_SIZE`).
 pub const CRED_MAX_BYTES: usize = 2_560;
 
 const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -64,8 +60,6 @@ impl CachedToken {
     }
 }
 
-/// Nhận nội dung JSON của tài khoản dịch vụ Google hoặc đường dẫn tới file JSON, rút gọn còn đúng
-/// `client_email` và `private_key` để vừa giới hạn 2.560 byte của Windows Credential Manager.
 pub fn prepare_secret(input: &str) -> Result<String, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -100,7 +94,6 @@ pub fn prepare_secret(input: &str) -> Result<String, String> {
     Ok(compact)
 }
 
-/// Đọc và kiểm tra `client_email` cùng `private_key` dạng PEM PKCS#8 từ chuỗi JSON (bỏ qua mọi trường khác).
 pub fn parse_service_account(raw: &str) -> Result<ServiceAccount, String> {
     let parsed: ServiceAccount =
         serde_json::from_str(raw.trim()).map_err(|_| t!("khoá JSON không hợp lệ, thiếu client_email hoặc private_key", "JSON key missing client_email or private_key").to_string())?;
@@ -117,7 +110,6 @@ pub fn parse_service_account(raw: &str) -> Result<ServiceAccount, String> {
     Ok(ServiceAccount { client_email: email, private_key: key })
 }
 
-/// Ký JWT RS256 cho tài khoản dịch vụ Google bằng Windows CNG.
 pub fn sign_jwt(account: &ServiceAccount, scopes: &[String], now_unix: i64) -> Result<String, String> {
     if scopes.is_empty() {
         return Err(t!("thiếu quyền Google", "Missing Google scope").into());
@@ -136,7 +128,6 @@ pub fn sign_jwt(account: &ServiceAccount, scopes: &[String], now_unix: i64) -> R
     Ok(format!("{signing_input}.{}", base64url_encode(&sig)))
 }
 
-/// Lấy access token từ bộ nhớ RAM nếu còn hạn trên 5 phút, hoặc ký JWT mới và đổi ở `oauth2.googleapis.com`.
 pub fn access_token(
     raw_secret: &str,
     scopes: &[String],
@@ -198,13 +189,10 @@ fn exchange_at(url: &str, jwt: &str, sig: u64) -> Result<(String, CachedToken), 
     Ok((token, cached))
 }
 
-// ---- Ký RS256 bằng Windows CNG ----
-
 struct AlgGuard(BCRYPT_ALG_HANDLE);
 impl Drop for AlgGuard {
     fn drop(&mut self) {
         if !self.0.0.is_null() {
-            // SAFETY: Handle thuật toán CNG hợp lệ và chỉ đóng một lần tại Drop.
             let _ = unsafe { BCryptCloseAlgorithmProvider(self.0, 0) };
         }
     }
@@ -214,7 +202,6 @@ struct KeyGuard(BCRYPT_KEY_HANDLE);
 impl Drop for KeyGuard {
     fn drop(&mut self) {
         if !self.0.0.is_null() {
-            // SAFETY: Handle khoá CNG hợp lệ và chỉ huỷ một lần tại Drop.
             let _ = unsafe { BCryptDestroyKey(self.0) };
         }
     }
@@ -222,7 +209,6 @@ impl Drop for KeyGuard {
 
 pub(crate) fn sha256(input: &[u8]) -> Option<[u8; 32]> {
     let mut digest = [0u8; 32];
-    // SAFETY: `BCRYPT_SHA256_ALG_HANDLE` là handle chuẩn của Windows 10+; `digest` dài đúng 32 byte cho SHA-256.
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, input, &mut digest) }.is_ok().then_some(digest)
 }
 
@@ -231,7 +217,6 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
     let mut blob = pem_to_bcrypt_rsa_private(pem)?;
 
     let mut alg_raw = BCRYPT_ALG_HANDLE::default();
-    // SAFETY: Mở provider thuật toán RSA của CNG vào biến cục bộ, tự đóng qua `AlgGuard`.
     let alg_st = unsafe {
         BCryptOpenAlgorithmProvider(&mut alg_raw, BCRYPT_RSA_ALGORITHM, None, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0))
     };
@@ -242,7 +227,6 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
     let alg = AlgGuard(alg_raw);
 
     let mut key_raw = BCRYPT_KEY_HANDLE::default();
-    // SAFETY: `alg.0` hợp lệ và `blob` đúng định dạng `BCRYPT_RSAPRIVATE_BLOB`; handle khoá được giải phóng bởi `KeyGuard`.
     let import_st = unsafe { BCryptImportKeyPair(alg.0, None, BCRYPT_RSAPRIVATE_BLOB, &mut key_raw, &blob, 0) };
     blob.fill(0);
     if !import_st.is_ok() {
@@ -252,7 +236,6 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
 
     let pad = BCRYPT_PKCS1_PADDING_INFO { pszAlgId: BCRYPT_SHA256_ALGORITHM };
     let mut sig_len = 0u32;
-    // SAFETY: Truy vấn kích thước chữ ký RSA PKCS#1 SHA-256 với `pad` còn sống suốt lời gọi.
     let sz_st = unsafe {
         BCryptSignHash(key.0, Some((&raw const pad).cast()), &digest, None, &mut sig_len, BCRYPT_PAD_PKCS1)
     };
@@ -261,7 +244,6 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
     }
 
     let mut sig = vec![0u8; sig_len as usize];
-    // SAFETY: `sig` đủ `sig_len` byte và mọi tham số đều còn sống trong suốt lời gọi ký đồng bộ.
     let sign_st = unsafe {
         BCryptSignHash(
             key.0,
@@ -278,8 +260,6 @@ fn sign_rs256(pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
     sig.truncate(sig_len as usize);
     Ok(sig)
 }
-
-// ---- Giải mã PEM PKCS#8 và dựng BCRYPT_RSAPRIVATE_BLOB ----
 
 fn pem_to_bcrypt_rsa_private(pem: &str) -> Result<Vec<u8>, String> {
     let (der, is_pkcs8) = decode_pem(pem)?;
@@ -307,7 +287,6 @@ fn pem_to_bcrypt_rsa_private(pem: &str) -> Result<Vec<u8>, String> {
     let bit_len = u32::try_from(n.len().saturating_mul(8))
         .map_err(|_| t!("khoá RSA không hợp lệ", "Invalid RSA key").to_string())?;
     let mut blob = Vec::with_capacity(24 + e.len() + n.len() + p.len() + q.len());
-    // Định dạng BCRYPT_RSAKEY_BLOB (Magic, BitLength, cbPublicExp, cbModulus, cbPrime1, cbPrime2) rồi e, n, p, q.
     for word in [
         BCRYPT_RSAPRIVATE_MAGIC.0,
         bit_len,
@@ -529,7 +508,6 @@ pub(crate) fn test_generate_rsa_pem(bits: u32) -> (String, Vec<u8>) {
         out
     }
 
-    // SAFETY: Tạo cặp khoá RSA tạm bằng CNG cho kiểm thử và giải phóng mọi handle trước khi trả về.
     unsafe {
         let mut alg = BCRYPT_ALG_HANDLE::default();
         assert!(BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_RSA_ALGORITHM, None, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0)).is_ok());
@@ -626,7 +604,6 @@ pub(crate) mod tests {
     }
 
     fn verify_rs256(pub_blob: &[u8], signing_input: &[u8], sig: &[u8]) -> bool {
-        // SAFETY: Xác minh chữ ký RS256 bằng CNG từ public key blob hợp lệ và giải phóng mọi handle.
         unsafe {
             let mut digest = [0u8; 32];
             if !BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, signing_input, &mut digest).is_ok() {
@@ -744,7 +721,6 @@ pub(crate) mod tests {
         assert_eq!(parsed.as_object().unwrap().len(), 2);
         assert_eq!(parsed["client_email"], "bot@demo-project.iam.gserviceaccount.com");
 
-        // Dán đường dẫn tới file (kể cả có ngoặc kép khi Copy as path) -> đọc file một lần và cất nội dung rút gọn.
         let path = std::env::temp_dir().join(format!("pilune-sa-{}.json", std::process::id()));
         std::fs::write(&path, &full_json).unwrap();
         let quoted = format!("\"{}\"", path.display());
@@ -752,12 +728,10 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(from_file, compact);
 
-        // Đường dẫn không tồn tại -> báo lỗi không lộ đường dẫn người dùng.
         let bad_path = r"C:\Users\secret-user-name\missing-key.json";
         let err = prepare_secret(bad_path).unwrap_err();
         assert!(!err.contains("secret-user-name"), "lỗi không được lộ đường dẫn: {err}");
 
-        // Khoá quá dài cho Credential Manager (> 2.560 byte) -> báo lỗi rõ.
         let (pem_4096, _) = test_generate_rsa_pem(4096);
         let big_json = serde_json::json!({
             "client_email": "bot@demo.iam.gserviceaccount.com",
@@ -797,16 +771,11 @@ pub(crate) mod tests {
         let (tok, cached) = exchange_at(&url, "a.b.c", 42).unwrap();
         assert_eq!(tok, "ya29.fresh_tok");
         assert_eq!(cached.fresh(42, Instant::now()), Some("ya29.fresh_tok"));
-        // Trước hạn 6 phút -> vẫn dùng token trong RAM.
         assert_eq!(cached.fresh(42, cached.expires_at - Duration::from_secs(6 * 60)), Some("ya29.fresh_tok"));
-        // Trước hạn 4 phút -> hết hạn bộ nhớ đệm (phải đổi mới trước hạn 5 phút).
         assert_eq!(cached.fresh(42, cached.expires_at - Duration::from_secs(4 * 60)), None);
-        // Đổi khoá (sig khác) -> bỏ token cũ.
         assert_eq!(cached.fresh(99, Instant::now()), None);
-        // Debug không bao giờ lộ token.
         assert!(!format!("{cached:?}").contains("ya29.fresh_tok"));
 
-        // Lỗi 400 từ máy chủ token -> thông báo ngắn, không lộ JWT hay URL.
         let err = exchange_at(&url, "secret.jwt.token", 42).unwrap_err();
         assert!(!err.contains("secret.jwt.token") && !err.contains("http://"), "{err}");
     }

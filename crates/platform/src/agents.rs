@@ -1,5 +1,3 @@
-//! Trạng thái agent đọc từ cơ sở dữ liệu của T3 Code, chỉ đọc.
-
 use crate::worker::{PollHandle, Worker};
 use pilune_core::{
     agents::display,
@@ -41,7 +39,6 @@ impl T3 {
                 return;
             }
             let rows = reader.read(&db);
-            // Nếu SQLite đang bận, thử lại ở nhịp kế tiếp.
             if let Err(rusqlite::Error::SqliteFailure(e, _)) = &rows
                 && matches!(
                     e.code,
@@ -64,7 +61,6 @@ impl T3 {
             return;
         };
         let uri = HSTRING::from(uri);
-        // SAFETY: URI UTF-16 còn sống suốt lời gọi, hai thành phần đã được kiểm tra.
         unsafe {
             ShellExecuteW(
                 None,
@@ -78,8 +74,6 @@ impl T3 {
     }
 }
 
-/// Kho của T3 đổi liên tục khi có agent chạy, mỗi lần đọc mất hàng chục mili giây.
-/// Danh sách không đổi thì giãn dần tới ba nhịp, đổi thì đọc lại ngay nhịp sau.
 #[derive(Default)]
 struct Pace {
     skip: u32,
@@ -99,7 +93,6 @@ impl Pace {
     }
 }
 
-/// Trả về `true` khi danh sách khác lần trước.
 fn publish(previous: &mut Option<Option<Vec<Agent>>>, rows: Option<Vec<Agent>>, emit: &Emit) -> bool {
     let changed = previous.as_ref() != Some(&rows);
     if changed {
@@ -127,7 +120,6 @@ fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
-/// Dùng lại lược đồ khi T3 ghi liên tục. Không giữ giao dịch giữa hai nhịp.
 #[derive(Default)]
 struct Reader(Option<(Connection, std::time::Instant)>);
 
@@ -138,8 +130,6 @@ impl Reader {
             _ => {
                 let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
                 db.busy_timeout(Duration::from_millis(50))?;
-                // Đủ giữ các trang chỉ mục và lượt mới nhất khi T3 đang ghi liên tục.
-                // Nhịp đầu tiên không có thay đổi sẽ trả cả kết nối lẫn bộ đệm.
                 db.pragma_update(None, "cache_size", -1024)?;
                 (db, std::time::Instant::now())
             }
@@ -151,7 +141,6 @@ impl Reader {
 }
 
 fn query(db: &Connection) -> rusqlite::Result<Vec<Agent>> {
-    // Dấu + giữ thứ tự kết quả nhưng cho SQLite chọn chỉ mục các phiên chưa lưu trữ.
     let mut stmt = db.prepare_cached("
     WITH pending AS (
         SELECT thread_id,kind,created_at,
@@ -195,7 +184,6 @@ fn query(db: &Connection) -> rusqlite::Result<Vec<Agent>> {
     })?
     .collect()
 }
-
 
 fn session_db() -> Option<Connection> {
     let path = env::home_dir()?.join(".t3/userdata/statev2.sqlite");
@@ -265,7 +253,6 @@ fn unchanged_agents_are_read_less_often_and_a_change_resets_the_pace() {
     pace.read(true);
     assert!(pace.due(), "vừa đổi thì đọc lại ngay nhịp sau");
 }
-
 
 #[test]
 #[ignore]

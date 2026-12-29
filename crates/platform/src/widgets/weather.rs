@@ -1,5 +1,3 @@
-//! Nguồn Open-Meteo dùng chung cho thời tiết, không khí và mặt trời.
-
 use pilune_core::{t, tf};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -62,7 +60,6 @@ impl Drop for BusyGuard {
     }
 }
 
-/// Lịch thử lại khi mọi yêu cầu đều hỏng: 1, 2, 4, 8… phút (tối đa bằng khoảng thường), thành công thì về khoảng thường.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Retry {
     normal: Unix,
@@ -300,7 +297,6 @@ fn fetch_weather(cfg: &WeatherConfig, prev: Option<WeatherReport>) -> (Option<We
     combine_weather(cfg, prev, fc_res, air_res)
 }
 
-/// Số đo không khí cũ còn được giữ bao lâu khi chỉ nguồn này lỗi.
 const AIR_KEEP: Unix = 3 * 3600;
 
 fn combine_weather(
@@ -333,14 +329,12 @@ fn combine_weather(
                 read_at: now,
                 stale: false,
                 forecast: Some(fc),
-                // Số cũ chỉ còn dùng được trong vài giờ, không đóng dấu mới cho nó mãi.
                 air: prev.and_then(|p| p.air).filter(|a| a.hourly.first().is_some_and(|h| now - h.0 < AIR_KEEP)),
             }),
             None,
             true,
         ),
         (Err(_), Ok(air)) => match prev {
-            // Dự báo vẫn là bản cũ nên giữ giờ đọc cũ và thử lại sớm.
             Some(old) if old.forecast.is_some() => {
                 (Some(WeatherReport { air: Some(air), stale: true, ..old }), None, false)
             }
@@ -817,7 +811,6 @@ mod tests {
             t += delay;
         }
 
-        // Thành công: quay lại khoảng thường và lần lỗi sau bắt đầu lại từ 60s.
         r.ok(t);
         assert!(!r.due(t + 899));
         assert!(r.due(t + 900));

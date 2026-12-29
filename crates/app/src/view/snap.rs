@@ -1,6 +1,3 @@
-//! Dựng lớp phủ chụp màn hình: nền tối, vùng sáng đang chọn, kích thước vùng, kính lúp từ `picker.rs`
-//! và thanh công cụ vẽ chú thích ngay dưới vùng chọn.
-
 use pilune_core::{t, tf};
 use std::collections::HashMap;
 
@@ -23,7 +20,6 @@ const SURFACE: Color = Color::rgb(0x232329);
 const HOVER: Color = WHITE.alpha(0.14);
 const ACTIVE_BG: Color = WHITE.alpha(0.2);
 
-/// Các nút trên thanh công cụ vẽ chú thích.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarCmd {
     Tool(ToolKind),
@@ -38,7 +34,6 @@ pub enum ToolbarCmd {
     Cancel,
 }
 
-/// Vùng bấm của thanh công cụ theo toạ độ màn hình ảo (pixel thật).
 pub struct ToolbarHit {
     pub rect: Rect,
     pub tree: HitTree<ToolbarCmd>,
@@ -60,7 +55,6 @@ impl ToolbarHit {
     }
 }
 
-/// Nhãn kích thước vùng đang chọn, ví dụ `640 × 360`.
 pub fn size_badge(w: i32, h: i32) -> Node<Action> {
     row([text(format!("{w} × {h}"), 13.0, 600).color(WHITE)])
         .h(Len::Px(26.0))
@@ -71,7 +65,6 @@ pub fn size_badge(w: i32, h: i32) -> Node<Action> {
         .key(Key::of("snap-size"), Motion::Jump)
 }
 
-/// Dải hướng dẫn ngắn ở mép trên trong lúc chọn vùng.
 pub fn hint_badge() -> Node<Action> {
     row([
         text(t!("Kéo chọn vùng", "Drag to select"), 13.0, 600).color(WHITE),
@@ -102,7 +95,6 @@ fn divider() -> Node<ToolbarCmd> {
     Node::new(Kind::Space).size(1.0, 20.0).bg(WHITE.alpha(0.14))
 }
 
-/// Thanh công cụ nổi ngay dưới vùng chọn: bảy công cụ vẽ, hoàn tác/làm lại, nút xuất, sáu màu và ba nét.
 pub fn toolbar(editor: &Editor, accent: Color, hovered: Option<ToolbarCmd>) -> Node<ToolbarCmd> {
     let icon_btn = |name: &'static str, label: &str, cmd: ToolbarCmd, active: bool, enabled: bool| {
         let bg = if active {
@@ -146,7 +138,6 @@ pub fn toolbar(editor: &Editor, accent: Color, hovered: Option<ToolbarCmd>) -> N
             .button(label, cmd)
     };
 
-    // Hàng trên: 7 công cụ vẽ | Hoàn tác / Làm lại | Chép, Lưu, Lấy chữ, Ghim, Thôi.
     let mut top: Vec<Node<ToolbarCmd>> = ToolKind::ALL
         .into_iter()
         .map(|t| icon_btn(tool_icon(t), t.name(), ToolbarCmd::Tool(t), editor.tool == t, true))
@@ -161,7 +152,6 @@ pub fn toolbar(editor: &Editor, accent: Color, hovered: Option<ToolbarCmd>) -> N
     top.push(pill_btn("f-pin", t!("Ghim", "Pin"), ToolbarCmd::Pin, false));
     top.push(icon_btn("f-dismiss", t!("Thôi (Esc)", "Cancel (Esc)"), ToolbarCmd::Cancel, false, true));
 
-    // Hàng dưới: 6 màu | 3 cỡ nét | tên công cụ đang chọn.
     let mut bottom: Vec<Node<ToolbarCmd>> = PALETTE
         .iter()
         .enumerate()
@@ -220,7 +210,6 @@ pub fn toolbar(editor: &Editor, accent: Color, hovered: Option<ToolbarCmd>) -> N
     .key(Key::of("snap-toolbar"), Motion::Jump)
 }
 
-/// Dựng chữ tiếng Việt bằng DirectWrite (`pilune-ui`) thành ảnh BGRA nhân sẵn alpha để ghép lên ảnh xuất.
 pub fn stamp_text(ink: &Ink, content: &str, size: f32, color: Color) -> Option<Bitmap> {
     if content.is_empty() {
         return None;
@@ -234,13 +223,11 @@ pub fn stamp_text(ink: &Ink, content: &str, size: f32, color: Color) -> Option<B
     Some(paint(ink, &node, &laid, 1.0))
 }
 
-/// Xuất ảnh vùng chọn đã vẽ trọn vẹn mọi chú thích và xoá dữ liệu gốc ở vùng làm mờ.
 pub fn render_export(base: &Bitmap, editor: &Editor, ink: &Ink) -> Bitmap {
     let all = editor.all_annotations();
     render_annotated(base, &all, |s, sz, c| stamp_text(ink, s, sz, c))
 }
 
-/// Phủ ảnh BGRA nhân sẵn alpha (`src`, đầu ra của `pilune_ui::paint`) lên ảnh nền BGRA đục (`dst`).
 pub fn alpha_blit(dst: &mut Bitmap, src: &Bitmap, dst_x: i32, dst_y: i32) {
     let dw = dst.w as i32;
     let dh = dst.h as i32;
@@ -284,7 +271,6 @@ pub fn alpha_blit(dst: &mut Bitmap, src: &Bitmap, dst_x: i32, dst_y: i32) {
     }
 }
 
-/// Chép ảnh BGRA đục (`src`) vào `dst` tại `(dst_x, dst_y)`.
 fn copy_opaque(dst: &mut Bitmap, src: &Bitmap, dst_x: i32, dst_y: i32) {
     let dw = dst.w as i32;
     let dh = dst.h as i32;
@@ -308,7 +294,6 @@ fn copy_opaque(dst: &mut Bitmap, src: &Bitmap, dst_x: i32, dst_y: i32) {
     }
 }
 
-/// Tô tối vùng nằm ngoài `lit` (nếu có) với độ phủ ~45%, làm vùng chọn nổi bật lên.
 fn dim_outside(bmp: &mut Bitmap, view: Rect, lit: Option<Rect>) {
     let w = bmp.w as i32;
     let h = bmp.h as i32;
@@ -344,7 +329,6 @@ fn dim_outside(bmp: &mut Bitmap, view: Rect, lit: Option<Rect>) {
     }
 }
 
-/// Vẽ viền mảnh màu nhấn quanh hình chữ nhật chọn (toạ độ trong `view`).
 fn stroke_rect(bmp: &mut Bitmap, view: Rect, rect: Rect, color: Color, thickness: i32) {
     let bw = bmp.w as i32;
     let bh = bmp.h as i32;
@@ -379,7 +363,6 @@ fn render_node<A>(ink: &Ink, node: &Node<A>, scale: f32) -> Bitmap {
     paint(ink, node, &laid, scale)
 }
 
-/// Kết xuất khung lớp phủ khi đang chọn vùng.
 pub fn compose_selection(
     shots: &[MonitorShot],
     sel: &SelectionState,
@@ -411,7 +394,6 @@ pub fn compose_selection(
             let hy = (18.0 * scale).round() as i32;
             alpha_blit(&mut bmp, &hint, hx, hy);
 
-            // Kính lúp dùng lại trực tiếp `view::picker::loupe` và `picker::middle`.
             let area = sample_loupe(shots, cx, cy, picker::SIDE);
             let loupe_node = picker_view::loupe(&area, picker::middle(&area));
             let loupe_bmp = render_node(ink, &loupe_node, scale);
@@ -435,8 +417,6 @@ pub fn compose_selection(
     bmp
 }
 
-/// Kết xuất khung lớp phủ khi đã chọn xong vùng và đang vẽ: vùng ảnh có chú thích trực tiếp,
-/// nhãn kích thước và thanh công cụ nổi ngay dưới vùng chọn.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_editing(
     shots: &[MonitorShot],
@@ -454,7 +434,6 @@ pub fn compose_editing(
     dim_outside(&mut bmp, view, Some(region));
     copy_opaque(&mut bmp, annotated, region.x - view.x, region.y - view.y);
 
-    // Nếu đang gõ chữ, hiện con trỏ nháy mảnh cuối chuỗi để người dùng biết chỗ đang nhập.
     if let Some(t) = &editor.typing {
         let w_px = stamp_text(ink, &t.content, t.size, t.color).map_or(0, |b| b.w as i32);
         let cx = region.x - view.x + t.x.round() as i32 + w_px + 2;
@@ -483,7 +462,6 @@ pub fn compose_editing(
         let th = tb_bmp.h as i32;
         let gap = (10.0 * scale).round() as i32;
 
-        // Căn giữa ngay dưới vùng chọn; sát đáy màn hình thì lật lên trên hoặc đặt trong mép dưới.
         let center_x = region.x - view.x + (region.w - tw) / 2;
         let tx = center_x.clamp(pad, (view.w - tw - pad).max(pad));
         let below_y = region.y - view.y + region.h + gap;

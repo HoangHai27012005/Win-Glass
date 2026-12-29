@@ -28,11 +28,9 @@ fn main() -> ExitCode {
         };
     }
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    // Tiến trình đo của thẻ Máy tính: phải rẽ trước khi dựng bất cứ thứ gì.
     if has("--probe") {
         return machine::probe();
     }
-    // Tiến trình phụ giải mã bìa album động bằng IMFMediaEngine: phải rẽ sớm để không nạp giao diện.
     if has(artwork::WORKER_ARG) {
         return artwork::run_worker();
     }
@@ -40,7 +38,6 @@ fn main() -> ExitCode {
         taskbar::keep_places();
         return ExitCode::SUCCESS;
     }
-    // Claude Code, Codex hoặc Antigravity gọi để báo trạng thái.
     if let Some(at) = args.iter().position(|a| a == "--hook") {
         return hooks::relay(args.get(at + 1).map_or("", String::as_str));
     }
@@ -48,10 +45,9 @@ fn main() -> ExitCode {
         return install::uninstall_cli(has("--silent"));
     }
     if has("--restore") {
+        let done = taskbar::restore();
         pilune_platform::procs::restore_quiet_windows();
         pilune_platform::desktop_icons::restore();
-        let done = taskbar::restore();
-        // Sau khi thanh đã dừng, để nó không tắt lại banner.
         pilune_platform::banners::restore();
         return done;
     }

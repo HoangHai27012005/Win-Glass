@@ -1,5 +1,3 @@
-//! Thư viện hình nền: tranh của Cleveland Museum of Art, ảnh từ Wallhaven, và thư mục của người dùng.
-
 use pilune_core::t;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::ffi::OsStringExt;
@@ -24,8 +22,6 @@ const SHOW_BIG: usize = 12;
 const FETCH_AT_ONCE: usize = 6;
 const WH_LIMIT_PER_MIN: usize = 45;
 
-/// 24 tranh CC0 chọn sẵn của Cleveland Museum: mã, số hiệu (thư mục ảnh trên máy chủ), tên tiếng Việt, tác giả và năm.
-/// Biết trước hết nên mở thẻ là có tên ngay, chỉ phải tải ảnh nhỏ. 6 bức đầu là ảnh mẫu trong THIRD-PARTY-NOTICES.md.
 const CURATED_ART: [(u32, &str, (&str, &str), &str); 24] = [
     (93014, "1917.1335", label("Núi Schroon sau cơn bão", "Schroon Mountain after a storm"), "Thomas Cole, 1838"),
     (125234, "1947.196", label("Thủy triều xuống ở Pourville", "Low tide at Pourville"), "Claude Monet, 1882"),
@@ -68,13 +64,11 @@ struct Inner {
     shown: Vec<(Entry, Option<Pic>)>, current: Vec<Option<String>>, busy: Option<String>,
     undo: HashMap<String, PathBuf>, known: HashMap<String, Entry>, art_cursor: usize,
     pools: [Vec<Entry>; 4], wh_hits: VecDeque<Instant>, last_emitted: Option<Walls>,
-    /// Số lần đổi ảnh của từng màn. Ảnh tải chậm mà người dùng đã chọn ảnh khác thì bỏ.
     turns: HashMap<MonitorId, u64>,
 }
 
 struct Shared {
     local: PathBuf, folder: String, decode: fn(&Path, (u32, u32)) -> Option<Pic>, emit: Emit,
-    /// `None` là đọc hình nền hiện tại, `Some(path)` là đặt hình nền mới.
     wall_io: WallIoFn, fetch: FetchFn, dead: AtomicBool, st: Mutex<Inner>,
 }
 
@@ -82,7 +76,6 @@ pub struct WallLibrary { shared: Arc<Shared> }
 impl Drop for WallLibrary { fn drop(&mut self) { self.shared.dead.store(true, Ordering::Release); } }
 
 impl WallLibrary {
-    /// `local` là thư mục dữ liệu của Pilune, `folder` là thư mục ảnh của người dùng (trống là thư mục Ảnh của Windows).
     pub fn start(_worker: &Worker, local: &Path, folder: String, screens: &[Screen], decode: fn(&Path, (u32, u32)) -> Option<Pic>, emit: Emit) -> Self {
         Self::build(local, folder, screens, decode, emit, Arc::new(os_wall_io), Arc::new(fetch_ok))
     }
@@ -93,7 +86,6 @@ impl WallLibrary {
         Self { shared: Arc::new(Shared { local: local.to_path_buf(), folder, decode, emit, wall_io, fetch, dead: AtomicBool::new(false), st: Mutex::new(inner) }) }
     }
 
-    /// Mở hộp thoại chọn ảnh. `None` là đặt cho mọi màn hình.
     pub fn pick(&self, monitor: Option<MonitorId>) {
         let s = self.shared.clone();
         worker::aside(move || {
@@ -109,7 +101,6 @@ impl WallLibrary {
         st.current.resize(screens.len(), None);
     }
 
-    /// Nhóm đang mở trong thẻ, `None` là thẻ đã đóng.
     pub fn look(&self, ask: Option<WallAsk>) {
         let mut st = self.shared.st.lock().unwrap();
         st.seq = st.seq.wrapping_add(1);
@@ -125,7 +116,6 @@ impl WallLibrary {
         }
     }
 
-    /// `None` là mọi màn hình.
     pub fn set(&self, monitor: Option<MonitorId>, id: String) {
         let (s, turns) = (self.shared.clone(), next_turns(&self.shared, monitor));
         worker::aside(move || {
@@ -135,7 +125,6 @@ impl WallLibrary {
             });
             match entry {
                 Some(e) => apply_all(&s, turns, &e),
-                // Không còn biết ảnh này (cấu hình vừa đổi): gửi lại trạng thái thật để ô ảnh thôi báo đang tải.
                 None => { let mut st = s.st.lock().unwrap(); st.last_emitted = None; emit_now(&s, &mut st); }
             }
         });
@@ -176,7 +165,6 @@ fn undo_one(s: &Shared, monitor: MonitorId) {
     emit_now(s, &mut st);
 }
 
-/// Bắt đầu một lượt đổi ảnh mới, mọi lượt đang dở trên các màn hình đó thôi.
 fn next_turns(s: &Shared, monitor: Option<MonitorId>) -> Vec<(MonitorId, u64)> {
     let mut st = s.st.lock().unwrap();
     let all = st.screens.len();
@@ -214,13 +202,11 @@ fn load_tab(s: &Shared, ask: WallAsk, seq: u64) {
     let count = if ask.big { SHOW_BIG } else { SHOW_COUNT };
     let entries = fetch_tab(s, tab, count, &HashSet::new(), false, None);
     if !show(s, tab, seq, &entries, &os_paths) && tab != WallTab::Mine {
-        // Mất mạng: không ảnh nhỏ nào tới thì hiện những ảnh đã tải trước đây.
         show(s, tab, seq, &cached_disk_entries(&cache, tab, &HashSet::new(), count), &os_paths);
     }
     if tab != WallTab::Mine && !s.dead.load(Ordering::Acquire) { prune(s); }
 }
 
-/// Dọn ảnh đã tải. Hỏi lại ảnh đang dùng ngay lúc dọn, vì người dùng có thể vừa đổi trong lúc ảnh nhỏ đang tải.
 fn prune(s: &Shared) {
     let (screens, mut keep) = { let st = s.st.lock().unwrap(); (st.screens.clone(), st.undo.values().cloned().collect::<HashSet<_>>()) };
     keep.extend(screens.iter().filter_map(|sc| (s.wall_io)(sc, None)));
@@ -229,11 +215,9 @@ fn prune(s: &Shared) {
 
 fn fetch_ok(url: &str, limit: usize, timeout: Duration) -> io::Result<Vec<u8>> {
     let r = http::get(url, limit, timeout)?;
-    // Trang báo lỗi của máy chủ không phải là ảnh, không được lưu lại.
     if (200..300).contains(&r.status) { Ok(r.body) } else { Err(io::Error::other(r.status.to_string())) }
 }
 
-/// Hiện tên trước rồi ảnh nhỏ tới đâu hiện tới đó. Trả về có ảnh nhỏ nào tới không.
 fn show(s: &Shared, tab: WallTab, seq: u64, entries: &[Entry], os_paths: &[Option<PathBuf>]) -> bool {
     {
         let mut st = s.st.lock().unwrap();
@@ -250,7 +234,6 @@ fn show(s: &Shared, tab: WallTab, seq: u64, entries: &[Entry], os_paths: &[Optio
         loop {
             let idx = next.fetch_add(1, Ordering::Relaxed);
             let Some(entry) = entries.get(idx) else { return };
-            // Hỏng một ảnh thì sang ảnh kế tiếp.
             let _ = (|| {
                 if stale(s, seq) { return None; }
                 let path = resolve_file(s, entry, false)?;
@@ -293,7 +276,6 @@ fn resolve_file(s: &Shared, entry: &Entry, full: bool) -> Option<PathBuf> {
 fn apply_entry(s: &Shared, monitor: MonitorId, turn: u64, entry: &Entry) {
     { let mut st = s.st.lock().unwrap(); st.busy = Some(entry.id.clone()); emit_now(s, &mut st); }
     if let Some(path) = resolve_file(s, entry, true) {
-        // Kiểm tra giải mã được rồi mới đặt.
         if (s.decode)(&path, (64, 64)).is_none() {
             if matches!(entry.src, Source::Remote { .. }) { let _ = fs::remove_file(&path); }
         } else if let Some((screen, need_undo)) = {
@@ -413,7 +395,6 @@ fn parse_wallhaven(bytes: &[u8]) -> Vec<Entry> {
     let Ok(root) = serde_json::from_slice::<Value>(bytes) else { return Vec::new() };
     root.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|v| {
         let (id, path, w, h) = (v.get("id")?.as_str()?.trim(), http_str(v.get("path")?)?, json_u32(v.get("dimension_x")?)?, json_u32(v.get("dimension_y")?)?);
-        // Mã ảnh thành tên file, nên chỉ nhận chữ và số.
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) || w <= h || h == 0 { return None; }
         let thumb = v.get("thumbs").and_then(|t| t.get("large").or_else(|| t.get("small")).or_else(|| t.get("original"))).and_then(http_str).unwrap_or(path);
         let title = path.rsplit('/').next().and_then(|f| f.split('.').next()).unwrap_or(id).to_string();
@@ -421,7 +402,6 @@ fn parse_wallhaven(bytes: &[u8]) -> Vec<Entry> {
     }).collect()
 }
 
-/// Cắt giữa đúng tỉ lệ 16:9 và đưa về đúng 340×192.
 fn crop_thumb(src: &Pic) -> Pic {
     let (b, (tw, th)) = (&src.0, THUMB);
     let out_len = (tw * th * 4) as usize;
@@ -456,12 +436,10 @@ fn scan_mine(dir: &Path) -> Vec<Entry> {
     found.into_iter().map(|(_, p)| Entry { id: p.to_string_lossy().into_owned(), title: file_stem(&p), by: String::new(), src: Source::Local(p) }).collect()
 }
 
-/// Hộp chọn file của Windows. Gọi ở luồng nền.
 fn pick_file() -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
     use windows::core::w;
     let _com = ComGuard::init();
-    // SAFETY: COM đã khởi tạo trên luồng này, các chuỗi là hằng, PWSTR được trả lại bằng CoTaskMemFree.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
         let _ = dialog.SetTitle(t!(w!("Chọn hình nền"), w!("Choose wallpaper")));
@@ -510,7 +488,6 @@ fn match_path_id(path: &Path, cache_dir: &Path, known: &HashMap<String, Entry>) 
 
 fn resolve_mine_dir(folder: &str) -> Option<PathBuf> {
     if !folder.trim().is_empty() { return Some(PathBuf::from(folder.trim())); }
-    // SAFETY: `SHGetKnownFolderPath` cấp phát chuỗi UTF-16 qua CoTaskMem, giải phóng ngay sau khi sao chép.
     unsafe {
         let ptr = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok()?;
         let path = OsString::from_wide(ptr.as_wide());
@@ -547,7 +524,6 @@ fn save_undo(path: &Path, map: &HashMap<String, PathBuf>) {
 fn os_wall_io(screen: &Screen, set: Option<&Path>) -> Option<PathBuf> {
     ensure_dpi_aware();
     let _com = ComGuard::init();
-    // SAFETY: Tạo IDesktopWallpaper trên luồng đã khởi tạo COM; mọi PWSTR đều giải phóng bằng CoTaskMemFree.
     unsafe {
         let wp: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).ok()?;
         let mut mon: Option<Vec<u16>> = None;
@@ -562,7 +538,6 @@ fn os_wall_io(screen: &Screen, set: Option<&Path>) -> Option<PathBuf> {
                 if mon.is_some() { break; }
             }
         }
-        // Không nhận ra màn nào thì thôi: để trống mã màn là đổi hình nền của mọi màn cùng lúc.
         if mon.is_none() && count > 1 { return None; }
         let id = mon.as_deref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
         match set {
@@ -691,11 +666,9 @@ mod tests {
         assert!(names.list.iter().all(|w| w.thumb.is_none()));
         assert!(drain(&rx).unwrap().list.iter().all(|w| w.thumb.is_some()));
 
-        // Mất mạng, chưa lưu bức nào cỡ lớn.
         online.store(false, Ordering::SeqCst);
         lib.look(Some(WallTab::Art.into()));
         assert_eq!(drain(&rx).unwrap().state, WallsState::Offline);
-        // Mất mạng, đã từng đặt một bức.
         fs::write(tmp.0.join("wallpapers/art-93014.jpg"), b"img").unwrap();
         lib.look(Some(WallTab::Art.into()));
         let saved = drain(&rx).unwrap();
@@ -724,7 +697,6 @@ mod tests {
         let _ = drain(&rx);
         assert_eq!(*set.lock().unwrap(), ["art-125234"]);
 
-        // Ảnh không còn biết tới: vẫn phải có tin trả lời để ô ảnh thôi báo đang tải.
         lib.set(Some(0), "wh-missing".into());
         assert_eq!(drain(&rx).unwrap().busy, None);
     }

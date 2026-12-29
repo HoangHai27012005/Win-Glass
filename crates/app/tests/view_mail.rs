@@ -1,7 +1,3 @@
-//! Dựng ảnh các tiện ích Đợt 5 Việc 3: Thư, Tin nhắn, Mỗi ngày một câu, và nhóm Thư trong Cài đặt.
-//!
-//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì ảnh PNG được ghi vào đó để soi bằng mắt.
-
 use pilune::view::{self, Cluster, Cx};
 use pilune_core::app::App;
 use pilune_core::data::{Clock, Notice};
@@ -14,7 +10,6 @@ use pilune_core::widget::{Data, Do, intern};
 use pilune_ui::node::{Kind, Node};
 use pilune_ui::{Ink, Laid, layout, paint, sample_pic, save_png};
 
-/// 14:05, thứ 6, 25/12/2026 (giờ Việt Nam).
 const NOW: i64 = 1_798_182_300;
 
 fn base_app(ink: &Ink) -> App {
@@ -86,7 +81,6 @@ fn invalid_legacy_mailbox_never_promises_retry_or_locks_a_bad_address() {
 fn mail_widget_states_and_settings_draw_cleanly() {
     let ink = Ink::new().unwrap();
 
-    // 1. Thư chưa cài.
     let app_empty = base_app(&ink);
     let cx0 = Cx::new(&app_empty, 0, &ink);
     let laid = look("card-mail-not-set-up", &ink, &view::card(&cx0, &Card::Widget(intern("mail"))));
@@ -94,7 +88,6 @@ fn mail_widget_states_and_settings_draw_cleanly() {
     let chip = look("chip-mail-not-set-up", &ink, &view::cluster(&cx0, Cluster::Widget(intern("mail"))));
     assert!(chip.rect.w > 40.0);
 
-    // 2. Thư hết thư mới.
     let mut app_zero = base_app(&ink);
     app_zero.config.mail.accounts = vec!["an@gmail.com".into()];
     app_zero.on(
@@ -119,7 +112,6 @@ fn mail_widget_states_and_settings_draw_cleanly() {
     let chip = look("chip-mail-no-mail", &ink, &view::cluster(&cx1, Cluster::Widget(intern("mail"))));
     assert!(chip.rect.w > 40.0);
 
-    // 3. Thư có nhiều hòm và có thư chưa đọc.
     let mut app_unread = base_app(&ink);
     app_unread.config.mail.accounts = vec!["an@gmail.com".into(), "an@congty.vn imap.congty.vn".into()];
     app_unread.on(
@@ -194,7 +186,6 @@ fn mail_widget_states_and_settings_draw_cleanly() {
     let chip = look("chip-mail-with-mail", &ink, &view::cluster(&cx2, Cluster::Widget(intern("mail"))));
     assert!(chip.rect.w > 40.0);
 
-    // 4. Nhóm Thư trong Cài đặt (trang Lịch và thời tiết) + bước thêm + lỗi Outlook + trang Riêng tư.
     app_unread.config.bar.right.push("mail".into());
     let s_clock = Settings { tab: Tab::Clock, ..Settings::default() };
     let f = pilune::frames::settings(&Cx::new(&app_unread, 0, &ink), &s_clock);
@@ -291,7 +282,6 @@ fn mail_steps(ink: &Ink, app: &mut App) {
 fn chat_widget_draws_empty_and_grouped_messages() {
     let ink = Ink::new().unwrap();
 
-    // Trống: ghi "Chưa có tin nào".
     let mut app_empty = base_app(&ink);
     app_empty.notices.clear();
     let cx0 = Cx::new(&app_empty, 0, &ink);
@@ -299,7 +289,6 @@ fn chat_widget_draws_empty_and_grouped_messages() {
     assert_eq!(laid.rect.w, 380.0);
     look("chip-chat-empty", &ink, &view::cluster(&cx0, Cluster::Widget(intern("messages"))));
 
-    // Có tin từ nhiều app chat (kèm icon thật mẫu từ bộ ảnh mẫu của test).
     let mut app = base_app(&ink);
     let discord_pic = sample_pic(&ink, "i-app-discord");
     let edge_pic = sample_pic(&ink, "i-app-edge");
@@ -344,7 +333,6 @@ fn chat_widget_draws_empty_and_grouped_messages() {
             body: "Nhóm gia đình: Cuối tuần về quê nhé".into(),
             at: NOW - 70 * 60,
         },
-        // Không phải app nhắn tin -> phải bị lọc bỏ.
         Notice {
             toast: Default::default(),
             id: 14,
@@ -368,14 +356,12 @@ fn quote_widget_draws_folk_and_author_cards_and_chips() {
     let ink = Ink::new().unwrap();
     let mut app = base_app(&ink);
 
-    // Câu của ngày hôm nay.
     let cx0 = Cx::new(&app, 0, &ink);
     let laid0 = look("card-quotes-today", &ink, &view::card(&cx0, &Card::Widget(intern("quote"))));
     assert_eq!(laid0.rect.w, 380.0);
     let chip0 = look("chip-quotes-today", &ink, &view::cluster(&cx0, Cluster::Widget(intern("quote"))));
     assert!(chip0.rect.w > 40.0);
 
-    // Chuyển qua các câu cho tới khi có cả mẫu ca dao và mẫu danh ngôn có tên tác giả để soi bằng mắt.
     let mut saw_folk = false;
     let mut saw_author = false;
     for step in 0..quote::all().len() {

@@ -1,7 +1,3 @@
-//! Dựng ảnh mọi thẻ và cụm của các tiện ích mạng để soi bố cục bằng mắt.
-//!
-//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì ảnh được ghi vào đó.
-
 use std::collections::BTreeMap;
 
 use pilune::view::{self, Cluster, Cx};
@@ -44,7 +40,6 @@ fn sample_online(ink: &Ink) -> App {
     app.config.weather.latitude = 21.0245;
     app.config.weather.longitude = 105.8412;
 
-    // 14:00 ngày 24/12/2026 GMT+7 (NOW = 14:05 = 1_798_095_900).
     let base = sample::NOW - 5 * 60;
     let midnight = sample::NOW - (14 * 3_600 + 5 * 60);
     let temps_24: [f32; 24] = [
@@ -237,7 +232,6 @@ fn online_widget_cards_and_chips_fit_cleanly() {
     let ink = Ink::new().unwrap();
     let mut app = sample_online(&ink);
 
-    // Thời tiết: 3 trang con + cụm trên thanh.
     for (tab, suffix) in [(0, "now"), (1, "hourly"), (2, "seven-days")] {
         app.widgets.tab.insert("weather", tab);
         let cx = Cx::new(&app, 0, &ink);
@@ -249,7 +243,6 @@ fn online_widget_cards_and_chips_fit_cleanly() {
         }
     }
 
-    // Không khí, mặt trời, tỷ giá, tin tức.
     for (id, file) in [
         ("air_quality", "air"),
         ("sun", "sun"),
@@ -263,7 +256,6 @@ fn online_widget_cards_and_chips_fit_cleanly() {
         assert!(chip.rect.w > 40.0, "{id}");
     }
 
-    // Trạng thái chưa chọn thành phố và có kết quả tìm kiếm.
     app.config.weather.place.clear();
     app.widgets.online.city_hits = vec![
         CityHit { name: "Hà Nội".into(), region: "Hà Nội".into(), country: "Việt Nam".into(), lat: 21.0245, lon: 105.8412 },

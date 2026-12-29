@@ -1,5 +1,3 @@
-//! Nguồn tỷ giá tiền tệ từ jsDelivr (`@fawazahmed0/currency-api`).
-
 use pilune_core::{t, tf};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -202,7 +200,6 @@ fn fetch_aside(shared: &Arc<Shared>) {
                     .collect(),
             };
 
-            // Gửi ngay bản mới nhất để thanh và thẻ hiện nhanh, rồi mới tải các ngày còn thiếu.
             let initial = build_report(&by_date);
             save_json(&s.cache_path, &initial);
             {
@@ -259,7 +256,6 @@ fn get_ok(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Chỉ nhận mã chữ và số dài 1 tới 10 ký tự để tránh ghép chuỗi lạ vào URL.
 pub fn sanitize_code(raw: &str, fallback: &str) -> String {
     let s = raw.trim().to_ascii_lowercase();
     if !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -269,7 +265,6 @@ pub fn sanitize_code(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// Chia 30 ngày kết thúc tại `latest_iso` (`YYYY-MM-DD`) thành 10 mốc tăng dần.
 pub fn history_dates(latest_iso: &str) -> Vec<String> {
     let Some(end_day) = parse_iso_day(latest_iso) else {
         return vec![latest_iso.to_string()];

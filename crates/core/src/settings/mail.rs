@@ -1,4 +1,3 @@
-//! Trình thêm hòm thư. Giữ bản nhập khi kiểm tra thất bại, bỏ khi rời trang.
 use super::{Ask, Effect, Settings};
 use crate::config::MailConfig;
 use crate::data::Secret;

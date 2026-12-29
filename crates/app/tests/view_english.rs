@@ -1,4 +1,3 @@
-//! Cờ ngôn ngữ dùng chung cả tiến trình, nên mọi cảnh tiếng Anh nằm trong một bài riêng.
 use pilune::view::{self, Cx, settings};
 use pilune_core::lang;
 use pilune_core::msg::{Action, Card, ControlPage, Msg, Page};

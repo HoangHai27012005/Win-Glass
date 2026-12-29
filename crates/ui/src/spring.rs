@@ -1,6 +1,3 @@
-//! Năm lò xo chuẩn mục 4.5, quy đổi `Period = T / (2π)` cho `Windows.UI.Composition`,
-//! và theo dõi vận tốc giải tích để giữ đà khi đổi hướng giữa chừng.
-
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -12,11 +9,9 @@ use windows::UI::Composition::{
 };
 
 thread_local! {
-    /// Cấu hình chuyển động hiện tại trên luồng giao diện: `(êm, hệ số chu kỳ)`.
     static TUNE: Cell<(bool, f32)> = const { Cell::new((false, 1.0)) };
 }
 
-/// Đặt kiểu chuyển động (`smooth = true` là độ tắt 1,0 không nảy quá đích) và hệ số chu kỳ.
 pub fn set_tune(smooth: bool, period_scale: f32) {
     let scale = if period_scale.is_finite() && period_scale > 0.0 {
         period_scale
@@ -73,8 +68,6 @@ impl Spring {
         self.params_with(tune())
     }
 
-    /// Quy đổi chu kỳ `T` (theo `motion.js`: `omega = 2*pi/T`) sang `Period` của
-    /// `Windows.UI.Composition` (`Period = T / (2*pi)`).
     pub fn composition_period(self) -> TimeSpan {
         let (period_secs, _) = self.params();
         let tau_secs = f64::from(period_secs) / std::f64::consts::TAU;
@@ -137,7 +130,6 @@ impl Spring {
         Ok(anim)
     }
 
-    /// Đánh giá nghiệm giải tích `(x(t), v(t))` của lò xo tuyến tính có vận tốc đầu `v0`.
     pub fn sample(self, x0: f32, v0: f32, target: f32, dt_secs: f32) -> (f32, f32) {
         self.sample_with(tune(), x0, v0, target, dt_secs)
     }
@@ -159,7 +151,6 @@ impl Spring {
         let t = dt_secs;
 
         if zeta >= 1.0 - 1e-4 {
-            // Tắt dần tới hạn: y(t) = (A + B*t) * e^(-w*t)
             let a = y0;
             let b = v0 + omega * y0;
             let e = (-omega * t).exp();
@@ -167,7 +158,6 @@ impl Spring {
             let v = (b - omega * (a + b * t)) * e;
             (target + y, v)
         } else {
-            // Tắt dần dưới tới hạn
             let wd = omega * (1.0 - zeta * zeta).sqrt();
             let a = y0;
             let b = (v0 + zeta * omega * y0) / wd;
@@ -179,13 +169,11 @@ impl Spring {
         }
     }
 
-    /// Thời gian lắng tối đa xấp xỉ để đặt bộ hẹn thu cửa sổ và dọn mặt vẽ.
     pub fn max_settle_ms(self) -> u64 {
         self.max_settle_ms_with(tune())
     }
 }
 
-/// Theo dõi một đại lượng lò xo 1D để lấy mẫu vận tốc khi đổi hướng giữa chừng.
 #[derive(Clone, Copy, Debug)]
 pub struct TrackedSpring {
     pub x0: f32,
@@ -237,7 +225,6 @@ impl TrackedSpring {
         cur_v
     }
 
-    /// Hích một cái rồi để lò xo kéo về đích cũ. Trả vận tốc lúc bắt đầu.
     pub fn kick(&mut self, spring: Spring, speed: f32, now: Instant) -> f32 {
         self.retarget(spring, self.target, now);
         self.v0 += speed;
@@ -267,7 +254,6 @@ impl TrackedSpring {
     }
 }
 
-/// Theo dõi một đại lượng lò xo 2D (`Offset`, `Size`, `CornerRadius`).
 #[derive(Clone, Copy, Debug)]
 pub struct TrackedSpring2 {
     pub x0: Vector2,
@@ -324,7 +310,6 @@ impl TrackedSpring2 {
         cur_v
     }
 
-    /// Như [`TrackedSpring::kick`], theo chiều dọc.
     pub fn kick_y(&mut self, spring: Spring, speed: f32, now: Instant) -> f32 {
         self.retarget(spring, self.target, now);
         self.v0.y += speed;
@@ -378,7 +363,6 @@ mod tests {
         let s = Spring::Open
             .scalar(comp, 755.0, None)
             .expect("Spring::Open.scalar phải thành công");
-        // 0.50 / (2*pi) = 0.079577 s -> 795_775 ticks (100 ns)
         assert!((s.Period().unwrap().duration - 795_775).abs() <= 2);
         assert!((s.DampingRatio().unwrap() - 0.76).abs() < 1e-5);
 
@@ -389,7 +373,6 @@ mod tests {
                 Some(Vector2 { x: 10.0, y: -20.0 }),
             )
             .expect("Spring::Close.vector2 phải thành công");
-        // 0.34 / (2*pi) = 0.054113 s -> 541_127 ticks (100 ns)
         assert!((v.Period().unwrap().duration - 541_127).abs() <= 2);
         assert!((v.DampingRatio().unwrap() - 1.0).abs() < 1e-5);
         assert_eq!(v.InitialVelocity().unwrap(), Vector2 { x: 10.0, y: -20.0 });
@@ -399,7 +382,6 @@ mod tests {
     fn analytical_spring_converges_and_keeps_initial_velocity() {
         let (x1, v1) = Spring::Open.sample(34.0, 0.0, 755.0, 0.10);
         assert!(x1 > 34.0 && v1 > 100.0);
-        // Đảo chiều giữ nguyên vận tốc đầu v1 > 0: vị trí ban đầu tiếp tục trôi theo đà trước khi quay lại.
         let (x2, v2) = Spring::Close.sample(x1, v1, 34.0, 0.008);
         assert!(x2 > x1 && v2 > 0.0, "x1={x1}, x2={x2}, v1={v1}, v2={v2}");
         let (xf, vf) = Spring::Close.sample(x1, v1, 34.0, 1.5);
@@ -444,7 +426,6 @@ mod tests {
                     let want_ms = (sp.base_max_settle_ms() as f32 * speed).ceil() as u64;
                     assert_eq!(ms, want_ms, "{sp:?} speed={speed}");
 
-                    // Kiểm tra mọi kiểu lò xo tới đúng đích và kiểu êm không nảy quá đích.
                     let steps = 40;
                     for i in 1..=steps {
                         let t = (ms as f32 / 1000.0) * (i as f32 / steps as f32);

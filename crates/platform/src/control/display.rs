@@ -1,5 +1,3 @@
-//! Độ sáng, tần số quét, cách ghép màn hình và nền tối.
-
 use pilune_core::tf;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +57,6 @@ fn wmi_return_code(code: &VARIANT) -> Option<i64> {
     i64::try_from(code).ok().or_else(|| u64::try_from(code).ok().map(|v| i64::from(v != 0)))
 }
 
-/// `ExecMethod` trả `Ok` không có `output` hoặc không có `ReturnValue` là thành công; khác 0 mới hỏng.
 fn wmi_set_result(exec_ok: bool, return_value: Option<i64>, level: u8) -> Option<u8> {
     (exec_ok && matches!(return_value, None | Some(0))).then_some(level)
 }
@@ -67,7 +64,6 @@ fn wmi_set_result(exec_ok: bool, return_value: Option<i64>, level: u8) -> Option
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Run { #[default] Idle, Active, Busy(Instant) }
 
-/// Mỗi màn hình (WMI riêng với từng màn rời) có hàng chờ và luồng theo nhu cầu riêng.
 #[derive(Default)]
 struct Slot {
     id: u64, generation: u64, handle: isize, device: String, internal: Option<bool>,
@@ -81,7 +77,6 @@ struct Shared { emit: Emit, driver: BrightnessDriver, timing: Timing, state: Mut
 #[derive(Default)]
 struct State {
     screens: Vec<Screen>, open: bool, pending: usize, read_lights: bool,
-    /// Mọi mục ngoài độ sáng; `None` khi đang có thao tác nên luồng độ sáng không thể phát bản cũ.
     base: Option<Displays>, last: Option<Displays>, next_id: u64, slots: Vec<Slot>,
 }
 
@@ -169,7 +164,6 @@ impl Display {
             s.open = open;
             if open {
                 s.read_lights = true;
-                // Màn im lặng ở lần mở trước có thể chỉ đang tắt: mỗi lần mở được thử lại từ đầu.
                 for sl in &mut s.slots { sl.light.misses = 0; }
                 s.check_hung(Instant::now(), self.shared.timing.hang);
             } else {
@@ -227,7 +221,6 @@ impl Display {
 fn refresh(worker: &Worker, shared: &Arc<Shared>, action: Option<(Set, Option<Screen>)>, counts_pending: bool) {
     let shared = shared.clone();
     worker.run(move || {
-        // Đóng thẻ ngay sau khi bấm thì lệnh vẫn phải chạy xong, chỉ khỏi báo lại.
         if let Some((set, screen)) = action {
             match set {
                 Set::Rate(id, hz) => if let Some(sc) = screen && shared.same_screen(id, &sc) { change_rate(&sc, hz); }
@@ -314,7 +307,6 @@ impl Shared {
                             self.wake.notify_all();
                             None
                         }
-                        // Luồng cũ chưa trả về (đang chạy hoặc treo): không sinh luồng thứ hai.
                         Run::Active | Run::Busy(_) => None,
                     }
                 })
@@ -332,7 +324,6 @@ impl Shared {
         }
     }
 
-    // Luồng chỉ sống khi màn đó còn việc; hết việc hoặc đóng thẻ thì thoát.
     fn slot_loop(self: &Arc<Self>, slot_id: u64) {
         loop {
             let (screen, internal, mut write, mut max, delta, generation) = {
@@ -396,7 +387,6 @@ impl Shared {
                     }
                     (sl.run, sl.last_done, sl.light.max) = (Run::Active, Some(now), max);
                     sl.light.record(result);
-                    // Đọc lại sau khi ghi, và thử lại khi màn chưa trả lời (vừa bật, còn đang ngủ).
                     let again = write.is_some() || result.is_none();
                     if again && open && sl.write.is_none() && sl.light.available() && !sl.light.hung {
                         sl.read_at = Some(now + self.timing.readback);
@@ -414,25 +404,20 @@ impl Shared {
 
 struct ThemeWatchCtx { hkey: isize, event: isize, dead: AtomicBool, worker: Worker, shared: Arc<Shared> }
 
-/// Theo dõi `AppsUseLightTheme` bằng `RegNotifyChangeKeyValue` + thread-pool wait, không sinh luồng.
 struct ThemeWatch { ctx: Arc<ThemeWatchCtx>, wait_handle: isize }
 
 impl ThemeWatch {
     fn start(worker: Worker, shared: Arc<Shared>) -> Option<Self> {
         let (mut hkey, mut wait_h) = (HKEY::default(), HANDLE::default());
-        // SAFETY: Mở khoá registry chỉ đọc với quyền nhận thông báo thay đổi.
         if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PERSONALIZE, Some(0), KEY_READ | KEY_NOTIFY, &mut hkey) } != ERROR_SUCCESS {
             return None;
         }
-        // SAFETY: Tạo sự kiện auto-reset vô danh cho RegNotifyChangeKeyValue.
         let Ok(event) = (unsafe { CreateEventW(None, false, false, PCWSTR::null()) }) else {
-            // SAFETY: Đóng khoá vừa mở khi tạo sự kiện thất bại.
             unsafe { let _ = RegCloseKey(hkey); }
             return None;
         };
         let ctx = Arc::new(ThemeWatchCtx { hkey: hkey.0 as isize, event: event.0 as isize, dead: AtomicBool::new(false), worker, shared });
         let mut watch = Self { ctx, wait_handle: 0 };
-        // SAFETY: Chờ trên thread pool Windows; Drop gọi UnregisterWaitEx(INVALID_HANDLE_VALUE) trước khi đóng handle và thả ctx.
         let armed = arm_theme_notify(&watch.ctx)
             && unsafe {
                 RegisterWaitForSingleObject(&mut wait_h, event, Some(theme_wait_cb), Some(Arc::as_ptr(&watch.ctx) as *const c_void), INFINITE, WT_EXECUTEDEFAULT)
@@ -444,7 +429,6 @@ impl ThemeWatch {
 
 fn arm_theme_notify(ctx: &ThemeWatchCtx) -> bool {
     let filter = REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC;
-    // SAFETY: REG_NOTIFY_THREAD_AGNOSTIC giữ đăng ký độc lập với tuổi đời luồng thread-pool gọi nó.
     unsafe {
         RegNotifyChangeKeyValue(HKEY(ctx.hkey as *mut c_void), false, filter, Some(HANDLE(ctx.event as *mut c_void)), true) == ERROR_SUCCESS
     }
@@ -452,7 +436,6 @@ fn arm_theme_notify(ctx: &ThemeWatchCtx) -> bool {
 
 unsafe extern "system" fn theme_wait_cb(param: *mut c_void, _timed_out: u8) {
     if param.is_null() { return; }
-    // SAFETY: Con trỏ trỏ tới Arc<ThemeWatchCtx> sống cho tới sau UnregisterWaitEx trong Drop.
     let ctx = unsafe { &*(param as *const ThemeWatchCtx) };
     if ctx.dead.load(Ordering::Acquire) { return; }
     let _ = arm_theme_notify(ctx);
@@ -464,10 +447,8 @@ impl Drop for ThemeWatch {
         self.ctx.dead.store(true, Ordering::Release);
         if self.wait_handle != 0 {
             let wh = HANDLE(std::mem::take(&mut self.wait_handle) as *mut c_void);
-            // SAFETY: Chờ mọi callback đang chạy kết thúc trước khi đóng HKEY và thả ctx.
             unsafe { let _ = UnregisterWaitEx(wh, Some(INVALID_HANDLE_VALUE)); }
         }
-        // SAFETY: Đóng khoá registry (huỷ RegNotifyChangeKeyValue) và handle sự kiện sau UnregisterWaitEx.
         unsafe {
             if self.ctx.hkey != 0 { let _ = RegCloseKey(HKEY(self.ctx.hkey as *mut c_void)); }
             if self.ctx.event != 0 { let _ = CloseHandle(HANDLE(self.ctx.event as *mut c_void)); }
@@ -479,10 +460,8 @@ fn ddc(screen: &Screen, write: Option<u8>, max: &mut u32) -> Option<u8> {
     const BRIGHTNESS: u8 = 0x10;
     let monitor = HMONITOR(screen.handle as _);
     let mut count = 0;
-    // SAFETY: Windows kiểm tra HMONITOR, mảng đúng số phần tử và được giải phóng sau lần dùng cuối.
     unsafe {
         GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count).ok()?;
-        // Không đổi nhầm màn khi một nguồn điều khiển nhiều đích.
         if count != 1 { return None; }
         let mut physical = [PHYSICAL_MONITOR::default()];
         GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical).ok()?;
@@ -501,7 +480,6 @@ fn ddc(screen: &Screen, write: Option<u8>, max: &mut u32) -> Option<u8> {
 }
 
 fn wmi(write: Option<u8>) -> Option<u8> {
-    // SAFETY: Luồng riêng, thả mọi đối tượng COM trước khi gọi CoUninitialize.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
         let result = wmi_light(write);
@@ -512,7 +490,6 @@ fn wmi(write: Option<u8>) -> Option<u8> {
 
 fn wmi_light(write: Option<u8>) -> Option<u8> {
     let empty = BSTR::new();
-    // SAFETY: COM đã khởi tạo trên luồng này. Chuỗi và vùng nhận kết quả sống suốt từng lời gọi.
     unsafe {
         let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
         let svc = locator.ConnectServer(&BSTR::from(r"ROOT\WMI"), &empty, &empty, &empty, 0, &empty, None).ok()?;
@@ -564,7 +541,6 @@ fn query_config(
 ) -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
     for _ in 0..3 {
         let (mut n, mut m) = (0, 0);
-        // SAFETY: Cấp phát đủ mảng theo kích thước Windows trả về; topology chỉ khác null khi QDC_DATABASE_CURRENT.
         unsafe {
             if GetDisplayConfigBufferSizes(flags, &mut n, &mut m) != ERROR_SUCCESS { break; }
             let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n as usize];
@@ -632,7 +608,6 @@ fn matches_source(screen: &Screen, p: &DISPLAYCONFIG_PATH_INFO) -> bool {
         },
         ..Default::default()
     };
-    // SAFETY: Header đứng đầu cấu trúc đúng loại và kích thước.
     unsafe {
         DisplayConfigGetDeviceInfo(&mut name.header) == 0
             && name.viewGdiDeviceName.iter().copied().take_while(|c| *c != 0).eq(screen.device.encode_utf16())
@@ -671,7 +646,6 @@ fn decode_color_mode(mode: u32) -> ColorMode {
 }
 
 fn active_mode(target: Target) -> ColorMode {
-    // SDK 26100, wingdi.h: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 chưa có trong windows 0.101.
     #[repr(C)]
     #[derive(Default)]
     struct Info2 {
@@ -690,7 +664,6 @@ fn active_mode(target: Target) -> ColorMode {
         },
         ..Default::default()
     };
-    // SAFETY: header là trường đầu của gói repr(C) đúng kích thước, sống đến khi hàm trả về.
     if unsafe { DisplayConfigGetDeviceInfo(&mut info.header) } == 0 {
         decode_color_mode(info.active_mode)
     } else {
@@ -699,7 +672,6 @@ fn active_mode(target: Target) -> ColorMode {
 }
 
 fn screen_brightness(screen: &Screen, internal: bool, write: Option<u8>, max: &mut u32) -> Option<u8> {
-    // Tra lại cả khi ghi: HDR có thể vừa đổi, một nguồn GDI có thể đang chiếu ra hai màn.
     let paths = query_config(QDC_ONLY_ACTIVE_PATHS, None)?;
     let mut matches = paths.iter().filter(|p| active(p) && matches_source(screen, p));
     let path = matches.next()?;
@@ -707,12 +679,10 @@ fn screen_brightness(screen: &Screen, internal: bool, write: Option<u8>, max: &m
     let t = &path.targetInfo;
     let target = Target { low: t.adapterId.LowPart, high: t.adapterId.HighPart, id: t.id };
     let mode = active_mode(target);
-    // Chỉ dùng WMI cho màn trong, không thử ghi sang đường khác nếu WMI lỗi.
     let panel = if internal { wmi(write) } else { None };
     match choose_route(internal, panel.is_some(), mode, Some(target)) {
         Route::Wmi => panel,
         Route::Ddc => ddc(screen, write, max),
-        // Chưa có API ghi SDR white. Không giả lập bằng DDC hay trả về mức vừa yêu cầu.
         Route::SdrWhite(_) | Route::Unavailable => None,
     }
 }
@@ -724,7 +694,6 @@ fn set_layout(mode: Layout) {
         Layout::Clone => SDC_TOPOLOGY_CLONE,
         Layout::Extend => SDC_TOPOLOGY_EXTEND,
     };
-    // SAFETY: Windows chọn cấu hình đã lưu, không truyền mảng đường dẫn. Lỗi thì đọc lại trạng thái cũ.
     unsafe {
         if SetDisplayConfig(None, None, SDC_VALIDATE | flag) == 0 {
             let _ = SetDisplayConfig(None, None, SDC_APPLY | flag);
@@ -743,12 +712,10 @@ fn rates(hz: impl IntoIterator<Item = u32>) -> Vec<u32> {
 
 fn mode(device: PCWSTR, index: ENUM_DISPLAY_SETTINGS_MODE) -> Option<DEVMODEW> {
     let mut m = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
-    // SAFETY: Tên thiết bị có NUL, dmSize khớp vùng ghi và không yêu cầu dữ liệu riêng.
     unsafe { EnumDisplaySettingsExW(device, index, &mut m, Default::default()).as_bool().then_some(m) }
 }
 
 fn mode_matches(candidate: &DEVMODEW, current: &DEVMODEW) -> bool {
-    // SAFETY: Cả hai DEVMODEW là chế độ màn hình, dùng nhánh hiển thị của union.
     let (c_orient, cur_orient, c_flags, cur_flags) = unsafe {
         (
             candidate.Anonymous1.Anonymous2.dmDisplayOrientation,
@@ -793,7 +760,6 @@ fn panel(monitor: usize, screen: &Screen) -> Panel {
 
 fn apply_rate(device: PCWSTR, current: &mut DEVMODEW, flags: CDS_TYPE) {
     current.dmFields = DM_DISPLAYFREQUENCY;
-    // SAFETY: Đổi hoặc lưu tần số của thiết bị vừa liệt kê sau khi Windows chấp nhận chế độ thử.
     unsafe {
         if ChangeDisplaySettingsExW(device, Some(current), None, CDS_TEST, None) == DISP_CHANGE_SUCCESSFUL {
             let _ = ChangeDisplaySettingsExW(device, Some(current), None, flags, None);
@@ -822,7 +788,6 @@ const THEME: PCWSTR = w!("AppsUseLightTheme");
 
 fn dark() -> bool {
     let mut value = 1u32;
-    // SAFETY: Chỉ nhận DWORD, vùng đích có đúng bốn byte.
     unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER, PERSONALIZE, THEME, RRF_RT_REG_DWORD, None,
@@ -834,7 +799,6 @@ fn dark() -> bool {
 
 fn set_dark(on: bool) {
     let value = u32::from(!on);
-    // SAFETY: DWORD còn sống khi ghi, chuỗi thông báo tĩnh kết thúc bằng NUL.
     unsafe {
         if RegSetKeyValueW(HKEY_CURRENT_USER, PERSONALIZE, THEME, REG_DWORD.0, Some((&raw const value).cast()), 4) == ERROR_SUCCESS {
             let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("ImmersiveColorSet").as_ptr() as isize));
@@ -1042,11 +1006,11 @@ mod tests {
         let modes = [
             make_mode(1920, 1080, 32, 0, 0, 144),
             make_mode(1920, 1080, 32, 0, 0, 60),
-            make_mode(1920, 1080, 32, 0, 0, 144),              // trùng
-            make_mode(1920, 1080, 16, 0, 0, 75),               // khác số bit màu
-            make_mode(1920, 1080, 32, 1, 0, 90),               // khác chiều xoay
-            make_mode(1920, 1080, 32, 0, DM_INTERLACED.0, 50), // quét xen kẽ
-            make_mode(2560, 1440, 32, 0, 0, 120),              // khác kích thước
+            make_mode(1920, 1080, 32, 0, 0, 144),
+            make_mode(1920, 1080, 16, 0, 0, 75),
+            make_mode(1920, 1080, 32, 1, 0, 90),
+            make_mode(1920, 1080, 32, 0, DM_INTERLACED.0, 50),
+            make_mode(2560, 1440, 32, 0, 0, 120),
             make_mode(1920, 1080, 32, 0, 0, 120),
         ];
         assert_eq!(frequencies_from(modes, &current), [60, 120, 144]);
@@ -1084,7 +1048,6 @@ mod tests {
         assert_eq!(layout(&[a, b], Some(DISPLAYCONFIG_TOPOLOGY_CLONE)), Some(Layout::Clone));
         b.sourceInfo.id = 1;
         assert_eq!(layout(&[a, b], Some(DISPLAYCONFIG_TOPOLOGY_EXTEND)), Some(Layout::Extend));
-        // Máy bàn không có màn liền: chỉ bật 1 màn thì dựa vào QDC_DATABASE_CURRENT.
         b.flags = 0;
         b.targetInfo.targetAvailable = true.into();
         assert_eq!(layout(&[a, b], Some(DISPLAYCONFIG_TOPOLOGY_INTERNAL)), Some(Layout::Internal));
@@ -1129,18 +1092,15 @@ mod tests {
             driver,
             timing,
         );
-        // M0 là màn rời (DDC/CI), M1 là màn liền (WMI) — tách luồng hoàn toàn.
         seed_open(&display, &[false, true], &[Some(60), Some(50)], false);
 
         display.set(Set::Brightness(0, 30));
         assert!(wait_until(Duration::from_millis(200), || m0_calls.load(Ordering::SeqCst) == 1));
-        // Màn 1 (WMI) vẫn nhận lệnh ngay dù màn 0 (DDC/CI) đang treo.
         display.set(Set::Brightness(1, 75));
         let ev1 = rx.recv_timeout(Duration::from_millis(250)).unwrap();
         assert_eq!(ev1.list[1].brightness, Some(75));
         assert!(m1_internal.load(Ordering::SeqCst));
 
-        // Quá hạn treo: kéo tiếp trên màn 0 (hoặc màn 1 xong việc) phải ẩn riêng màn 0 và không sinh luồng thứ hai.
         std::thread::sleep(Duration::from_millis(90));
         display.set(Set::Brightness(0, 40));
         display.shared.queue_reads();
@@ -1159,7 +1119,6 @@ mod tests {
         assert!(saw_m0_hidden, "quá hạn treo phải ẩn thanh độ sáng của riêng màn 0");
         assert_eq!(m0_calls.load(Ordering::SeqCst), 1);
 
-        // Màn 0 trả lời lại -> thanh độ sáng của màn 0 hiện lại.
         drop(guard);
         let mut saw_m0_back = false;
         let deadline = Instant::now() + Duration::from_millis(250);
@@ -1172,7 +1131,6 @@ mod tests {
         }
         assert!(saw_m0_back, "màn 0 trả lời lại phải hiện lại thanh độ sáng");
 
-        // Đóng thẻ: không còn luồng nào chờ.
         display.watch(None);
         assert!(
             wait_until(Duration::from_millis(250), || {
@@ -1207,7 +1165,6 @@ mod tests {
         let display = Display::start_with(&Worker::start(), &screens, Arc::new(|_| {}), driver, timing);
         seed_open(&display, &[false, false], &[Some(10), Some(80)], false);
 
-        // Lệnh đầu còn trong trình điều khiển suốt lúc kéo. Ba lệnh sau phải gộp thành 50.
         let limit = Duration::from_secs(10);
         display.set(Set::Brightness(0, 20));
         assert_eq!(rx.recv_timeout(limit).unwrap(), (0, 20));
@@ -1241,7 +1198,6 @@ mod tests {
         );
         seed_open(&display, &[false], &[Some(40)], false);
 
-        // Có thao tác đổi thiết đặt đang chạy (`base = None`, `last = None`): luồng độ sáng không được phát bản cũ.
         {
             let mut s = display.shared.state.lock().unwrap();
             (s.base, s.last) = (None, None);
@@ -1252,7 +1208,6 @@ mod tests {
         }));
         assert!(rx.try_recv().is_err(), "đang đổi thiết đặt không được phát bản cũ");
 
-        // Khi `refresh` dựng xong `base` mới (nền tối = true, 144 Hz), bản phát gộp sẵn độ sáng mới (60).
         let ev = {
             let mut s = display.shared.state.lock().unwrap();
             s.base = Some(Displays {
@@ -1268,7 +1223,6 @@ mod tests {
         assert_eq!(ev.list[0].hz, 144);
         assert_eq!(ev.list[0].brightness, Some(60));
 
-        // Nội dung không đổi thì không phát thêm sự kiện.
         assert!(display.shared.state.lock().unwrap().take_event().is_none());
         assert!(rx.try_recv().is_err());
     }

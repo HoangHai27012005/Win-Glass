@@ -1,5 +1,3 @@
-//! Kiểm tra hình ảnh và cấu trúc giao diện của nhóm app trên thanh (Đợt 6, Việc 13).
-
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
 use pilune_core::color::{Color, WARN};
@@ -76,12 +74,10 @@ fn group_bar_icon_expanded_row_preview_menu_and_settings_render_expected_nodes()
     let ink = Ink::new().unwrap();
     let mut app = four_app_group(&ink);
 
-    // 1. Cụm ứng dụng trên thanh có nút nhóm `GroupClick(0)` và menu phải `Menu::Group(0)`.
     let bar = view::cluster(&Cx::new(&app, 0, &ink), view::Cluster::Apps);
     assert!(has_action(&bar, &|a| *a == Action::GroupClick(0)));
     assert!(has_action(&bar, &|a| *a == Action::Open(Place::Menu(Menu::Group(0)))));
 
-    // 2. Đang giữ 400 ms trên icon đích -> hiện vòng sáng `Shape::Edge`.
     let mut holding = self::app(&ink);
     let src = holding.apps[0].id.clone();
     let dst = holding.apps[1].id.clone();
@@ -91,7 +87,6 @@ fn group_bar_icon_expanded_row_preview_menu_and_settings_render_expected_nodes()
     let hold_bar = view::cluster(&Cx::new(&holding, 0, &ink), view::Cluster::Apps);
     assert!(has_shape_edge(&hold_bar), "giữ 400 ms phải hiện vòng sáng quanh icon đích");
 
-    // 3. Hàng app của nhóm đang bung: bấm mở app, menu riêng của app, kéo ra ngoài, xem trước cửa sổ.
     let first_id = app.config.apps.groups[0].apps[0].clone();
     let row_card = view::card(&Cx::new(&app, 0, &ink), &Card::Group(0));
     assert!(all_text(&row_card).contains("Làm việc"));
@@ -106,7 +101,6 @@ fn group_bar_icon_expanded_row_preview_menu_and_settings_render_expected_nodes()
         assert!(w >= 28.0 && h >= 28.0, "vùng bấm '{label}' quá nhỏ: {w}x{h}");
     }
 
-    // Khi đang xem trước một app trong nhóm -> có thẻ cửa sổ bên dưới.
     let preview_id = app
         .config
         .apps
@@ -122,7 +116,6 @@ fn group_bar_icon_expanded_row_preview_menu_and_settings_render_expected_nodes()
     assert!(has_action(&with_preview, &|a| *a == Action::WindowClick(win_id)));
     assert!(has_action(&with_preview, &|a| *a == Action::GroupPreviewEnter));
 
-    // 4. Menu nhóm: đổi tên, mở tất cả, tách nhóm; lúc đang đổi tên có ô nhập và nút Lưu.
     let menu = view::menu(&Cx::new(&app, 0, &ink), &Menu::Group(0));
     let mtxt = all_text(&menu);
     for want in ["Làm việc", "Đổi tên", "Mở tất cả", "Tách nhóm"] {
@@ -137,7 +130,6 @@ fn group_bar_icon_expanded_row_preview_menu_and_settings_render_expected_nodes()
     assert!(all_text(&menu_rename).contains("Lưu"));
     assert!(has_action(&menu_rename, &|a| *a == Action::GroupRenameSave));
 
-    // 5. Trang Ứng dụng trong Cài đặt liệt kê nhóm và có nút bỏ từng app ra.
     let set_node = view::settings::settings(&Cx::new(&app, 0, &ink), &Settings { tab: SetTab::Apps, ..Settings::default() });
     let stxt = all_text(&set_node);
     assert!(stxt.contains("Làm việc"), "Cài đặt phải liệt kê nhóm: {stxt}");
@@ -154,7 +146,6 @@ fn dot6_app_groups_scenes_render_cleanly() {
         paint(&ink, &wrapped, &laid, 2.0)
     };
 
-    // 1. Nhóm bốn app trên thanh (kèm một nhóm thứ hai đang hổ phách).
     let mut app_four = four_app_group(&ink);
     let icon_extra = app_four.apps[0].icon.clone();
     app_four.apps.push(AppEntry {
@@ -178,7 +169,6 @@ fn dot6_app_groups_scenes_render_cleanly() {
     assert!(bmp_bar.w > 0 && bmp_bar.h > 0);
     let _ = WARN;
 
-    // 2. Nhóm đang bung (hàng app gọn) và đang bung kèm hình xem trước cửa sổ.
     let mut app_open = four_app_group(&ink);
     let bmp_open = frame_on_bg(view::card(&Cx::new(&app_open, 0, &ink), &Card::Group(0)), 24.0);
     assert!(bmp_open.w > 0 && bmp_open.h > 0);
@@ -196,7 +186,6 @@ fn dot6_app_groups_scenes_render_cleanly() {
     let bmp_preview = frame_on_bg(view::card(&Cx::new(&app_open, 0, &ink), &Card::Group(0)), 24.0);
     assert!(bmp_preview.w > 0 && bmp_preview.h > 0);
 
-    // 3. Lúc đang giữ 400 ms để tạo nhóm (vòng sáng quanh icon đích + icon đang kéo nằm hơi lệch trên nó).
     let mut app_hold = app(&ink);
     let src = app_hold.apps[0].id.clone();
     let dst = app_hold.apps[1].id.clone();
@@ -205,12 +194,10 @@ fn dot6_app_groups_scenes_render_cleanly() {
     app_hold.on(20, Msg::Do(0, Action::AppSort(code(&src), Sorted::Over(code(&dst)))));
     app_hold.on(420, Msg::Event(pilune_core::msg::Event::Wake));
     let hold_bar = view::cluster(&Cx::new(&app_hold, 0, &ink), view::Cluster::Apps);
-    // Đặt bóng icon đang kéo hơi chếch trên ô đích (ô logo 31 + ô 0 31 + ô 1 31 -> tâm ô 1 quanh x = 84).
     let floating = row([pic(&dragged_icon, 22.0, 22.0)]).pad(78.0, 1.0, 0.0, 0.0);
     let bmp_hold = frame_on_bg(stack([hold_bar, floating]), 20.0);
     assert!(bmp_hold.w > 0 && bmp_hold.h > 0);
 
-    // 4. Menu nhóm + lúc đang đổi tên + trang Cài đặt -> Ứng dụng.
     let mut app_menu = four_app_group(&ink);
     let bmp_menu = frame_on_bg(view::menu(&Cx::new(&app_menu, 0, &ink), &Menu::Group(0)), 24.0);
     app_menu.group_rename = Some((0, "Làm việc".into(), 1));

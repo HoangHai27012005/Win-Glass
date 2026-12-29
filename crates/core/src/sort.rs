@@ -1,5 +1,3 @@
-//! Lõi sắp xếp file thuần của Pilune, không chạm ổ đĩa.
-
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -12,9 +10,7 @@ use crate::pill::{ERROR_MS, FEEDBACK_MS};
 use crate::search::bare;
 use crate::settings;
 
-/// Số lần xếp giữ tối đa trong lịch sử.
 pub const MAX_HISTORY: usize = 50;
-/// Số ngày tối đa giữ sổ lịch sử.
 pub const MAX_HISTORY_DAYS: i64 = 90;
 
 const DAY_SECS: i64 = 86_400;
@@ -195,7 +191,6 @@ pub enum Preset {
     ByMonth,
 }
 
-/// Một luật hoặc đoạn cấu hình viết sai trong `sort.toml`, bị tắt nhưng giữ nguyên chữ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokenRule {
     pub folder: Option<usize>,
@@ -206,7 +201,6 @@ pub struct BrokenRule {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SortConfig {
-    /// Các mẫu file "Không đụng tới" dùng chung (hỗ trợ `*` và `?`).
     pub ignore: Vec<String>,
     pub folders: Vec<Folder>,
     pub broken: Vec<BrokenRule>,
@@ -218,7 +212,6 @@ pub struct FileId {
     pub index: u64,
 }
 
-/// Thông tin một file (hoặc thư mục `<tên>_files` đi kèm trang web) đưa vào bộ lập kế hoạch thuần.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
@@ -226,14 +219,12 @@ pub struct Entry {
     pub size: u64,
     pub created: i64,
     pub modified: i64,
-    /// `(năm, tháng, ngày)` địa phương. Nếu `(0, 0, 0)`, lõi suy theo ngày UTC của `created.max(modified)`.
     pub date: (i32, u8, u8),
     pub from: Vec<String>,
     pub file_id: FileId,
 }
 
 impl Entry {
-    /// Thời điểm tới thư mục hoặc sửa lần cuối, lấy cái muộn hơn.
     pub fn arrived(&self) -> i64 {
         if self.created > 0 { self.created.max(self.modified) } else { self.modified }
     }
@@ -246,9 +237,7 @@ impl Entry {
 pub struct PlanInput<'a> {
     pub folder: &'a Folder,
     pub entries: &'a [Entry],
-    /// Tên (chữ thường) đã có ở từng thư mục đích (khoá là đường dẫn đích đã chuẩn hoá chữ thường).
     pub existing: &'a HashMap<String, HashSet<String>>,
-    /// Đường dẫn tuyệt đối đã tồn tại sẵn trên đĩa (chữ thường), dùng cho đích ngoài thư mục người dùng.
     pub existing_dirs: &'a HashSet<String>,
     pub home_dir: &'a str,
     pub now_unix: i64,
@@ -259,12 +248,10 @@ pub struct PlanItem {
     pub id: String,
     pub source: String,
     pub from: String,
-    /// Nhóm đích để hiển thị (tương đối trong thư mục nguồn, đường dẫn đầy đủ nếu ở nơi khác, hoặc `"Thùng rác"`).
     pub group: String,
     pub to: String,
     pub trash: bool,
     pub is_dir: bool,
-    /// Tên file chính nếu là file đi chung.
     pub leader: Option<String>,
     pub rule_index: usize,
     pub rule_name: String,
@@ -284,7 +271,6 @@ pub struct Skipped {
 pub struct Plan {
     pub folder: String,
     pub items: Vec<PlanItem>,
-    /// Các file không khớp luật nào ("Chưa có luật").
     pub unmatched: Vec<String>,
     pub skipped: Vec<Skipped>,
 }
@@ -343,11 +329,8 @@ pub struct HistoryEntry {
     pub skipped: Vec<Skipped>,
 }
 
-/// Khoá nhóm "Chưa có luật" trong danh sách đóng/mở.
 pub const UNMATCHED_GROUP: &str = "__unmatched__";
-/// Khoá icon thư mục chuẩn Windows trong `State::icons`.
 pub const ICON_DIR: &str = "__dir__";
-/// Khoá icon file chung trong `State::icons`.
 pub const ICON_FILE: &str = "__file__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,7 +457,6 @@ impl CondDraft {
 
     pub fn from_cond(c: &Cond) -> Self {
         let mut draft = Self::editable(c);
-        // Giữ nguyên luật viết tay có phủ định lồng nhau hoặc dấu phẩy trong tên.
         if draft.to_cond().as_ref().ok() != Some(c) {
             draft.preserved = Some(c.clone());
             draft.value = cond_summary(c);
@@ -992,8 +974,6 @@ pub struct State {
     pub active_condition: usize,
 }
 
-// ---- Bộ luật có sẵn ----
-
 pub fn preset_by_kind() -> Vec<Rule> {
     [
         Kind::Document,
@@ -1031,9 +1011,6 @@ pub fn preset_rules(preset: Preset) -> Vec<Rule> {
     }
 }
 
-// ---- Tiện ích tên, ngày, glob và đường dẫn ----
-
-/// Tách `name.pdf` thành `("ten", ".pdf")`. File không có đuôi trả `(name, "")`.
 pub fn split_ext(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
@@ -1041,7 +1018,6 @@ pub fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-/// Đổi giây Unix sang `(năm, tháng, ngày)` UTC theo thuật toán Howard Hinnant.
 pub fn unix_to_ymd(secs: i64) -> (i32, u8, u8) {
     let z = secs.div_euclid(DAY_SECS) + 719_468;
     let era = z.div_euclid(146_097);
@@ -1056,7 +1032,6 @@ pub fn unix_to_ymd(secs: i64) -> (i32, u8, u8) {
     (year as i32, m as u8, d as u8)
 }
 
-/// So khớp mẫu `*` và `?` không phân biệt hoa thường, an toàn với mọi ký tự UTF-8.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.to_lowercase().chars().collect();
     let t: Vec<char> = text.to_lowercase().chars().collect();
@@ -1084,7 +1059,6 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-/// Kiểm tra một thành phần tên file/thư mục có hợp lệ trên Windows không.
 pub fn valid_win_segment(seg: &str) -> bool {
     if seg.is_empty() || seg == "." || seg == ".." {
         return false;
@@ -1181,7 +1155,6 @@ fn expand_placeholders(seg: &str, (y, m, d): (i32, u8, u8)) -> String {
         .replace("{day}", &format!("{d:02}"))
 }
 
-/// Chuẩn hoá và kiểm tra chuỗi `To::Folder` (tương đối hoặc tuyệt đối).
 pub fn validate_dest_template(raw: &str) -> Result<String, String> {
     match parse_dest(raw)? {
         DestKind::Relative(segs) => Ok(segs.join("\\")),
@@ -1202,7 +1175,6 @@ pub fn validate_dest_template(raw: &str) -> Result<String, String> {
     }
 }
 
-/// Chuẩn hoá đường dẫn Windows (thay `/` thành `\`, bỏ `\` cuối trừ gốc ổ).
 pub fn normalize_path(path: &str) -> String {
     let s = path.trim().replace('/', "\\");
     let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
@@ -1222,11 +1194,8 @@ fn is_inside_home(path: &str, home_dir: &str) -> bool {
 }
 
 struct ResolvedDest {
-    /// Đường dẫn đầy đủ của thư mục đích.
     dir: String,
-    /// Nhãn nhóm đích (tương đối nếu trong thư mục nguồn, đầy đủ nếu ở ngoài).
     group: String,
-    /// Phần tĩnh đứng trước `{year}`/`{month}`/`{day}` nếu nằm ngoài thư mục người dùng.
     outside_base: Option<String>,
 }
 
@@ -1291,7 +1260,6 @@ fn relative_to_root(root: &str, dir: &str) -> Option<String> {
         return Some(String::new());
     }
     if d.starts_with(&r) && d.as_bytes().get(r.len()) == Some(&b'\\') {
-        // Cả `root` và `dir` đều đã chuẩn hoá nên độ dài UTF-8 của tiền tố khớp nhau theo từng ký tự.
         let skip = root.chars().count() + 1;
         let rel: String = dir.chars().skip(skip).collect();
         return Some(rel);
@@ -1299,7 +1267,6 @@ fn relative_to_root(root: &str, dir: &str) -> Option<String> {
     None
 }
 
-/// Danh sách các thư mục gốc ngoài thư mục người dùng mà luật tuyệt đối đòi hỏi phải có sẵn.
 pub fn outside_bases(folder: &Folder, home_dir: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -1318,7 +1285,6 @@ pub fn outside_bases(folder: &Folder, home_dir: &str) -> Vec<String> {
     out
 }
 
-/// Danh sách mọi thư mục đích thực tế có thể nhận file trong đợt quét này, để `platform` đọc trước tên file đang có.
 pub fn candidate_dest_dirs(folder: &Folder, entries: &[Entry], home_dir: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -1351,8 +1317,6 @@ pub fn candidate_dest_dirs(folder: &Folder, entries: &[Entry], home_dir: &str) -
     }
     out
 }
-
-// ---- Khớp tên miền từ Zone.Identifier ----
 
 fn extract_host(url: &str) -> Option<String> {
     let s = url.trim().to_ascii_lowercase();
@@ -1395,8 +1359,6 @@ fn domain_matches(urls: &[String], patterns: &[String]) -> bool {
         })
     })
 }
-
-// ---- Nhóm file đi chung ----
 
 const PHOTOS: [&str; 4] = [".heic", ".heif", ".jpg", ".jpeg"];
 const RAW_EXTS: [&str; 12] = [
@@ -1464,7 +1426,6 @@ fn leader_of_lower<'a>(
         if let Some(found) = find(stem, firsts) {
             return Some(found);
         }
-        // Dạng tách mảnh `archive.7z.001`, `archive.7z.002`: mảnh sau đi theo `.001`.
         if ext != ".001"
             && ext.len() == 4
             && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit)
@@ -1484,7 +1445,6 @@ fn leader_of_lower<'a>(
         return [&RAW_EXTS[..], &PHOTOS, &VIDEOS].iter().find_map(|exts| find(stem, exts));
     }
     if SUBTITLES.contains(&ext) {
-        // Hỗ trợ `Film.en.forced.srt` (tối đa 2 thẻ ngôn ngữ trước đuôi phụ đề).
         let mut cur = stem;
         for _ in 0..3 {
             if let Some(found) = find(cur, &VIDEOS) {
@@ -1500,7 +1460,6 @@ fn leader_of_lower<'a>(
     None
 }
 
-/// Tìm file đi chung: ánh xạ `tên file phụ -> tên file chính`.
 pub fn group_together(entries: &[Entry]) -> HashMap<String, String> {
     let mut files: HashMap<String, &str> = HashMap::with_capacity(entries.len());
     for e in entries {
@@ -1531,7 +1490,6 @@ pub fn group_together(entries: &[Entry]) -> HashMap<String, String> {
     out
 }
 
-/// Phần đuôi đứng sau phần gốc tên của file chính (ví dụ `.vi.srt`, `_files`, `.MOV`).
 pub fn ending_after<'a>(leader: &str, member: &'a str) -> Option<&'a str> {
     let (lead_stem, _) = split_ext(leader);
     let stem_chars = lead_stem.chars().count();
@@ -1549,8 +1507,6 @@ pub fn ending_after<'a>(leader: &str, member: &'a str) -> Option<&'a str> {
         None
     }
 }
-
-// ---- Đánh giá luật & giải thích ----
 
 enum CompiledCond {
     Name(Match, Vec<String>),
@@ -1685,7 +1641,6 @@ fn cond_miss_reason(c: &Cond) -> String {
     }
 }
 
-/// Giải thích với một file: luật nào nhận nó và vì sao từng luật đứng trên không nhận.
 pub fn explain(rules: &[Rule], entry: &Entry, now_unix: i64) -> Explain {
     let name_bare = bare(&entry.name);
     let mut missed = Vec::new();
@@ -1723,9 +1678,6 @@ pub fn explain(rules: &[Rule], entry: &Entry, now_unix: i64) -> Explain {
     Explain { matched: None, rule_name: None, missed }
 }
 
-// ---- Bộ lập kế hoạch thuần ----
-
-/// Lập kế hoạch sắp xếp thuần từ danh sách file và tên đã có ở đích (không chạm ổ đĩa).
 pub fn plan(input: &PlanInput<'_>) -> Plan {
     let root = normalize_path(&input.folder.path);
     let root_lower = root.to_lowercase();
@@ -1749,9 +1701,7 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
     }
 
     let mut out = Plan { folder: root.clone(), ..Default::default() };
-    // Đích -> tập tên chữ thường đã chiếm chỗ trong kế hoạch này.
     let mut used: HashMap<String, HashSet<String>> = HashMap::new();
-    // (đích chữ thường, tên chính chữ thường) -> số thứ tự gần nhất đã cấp, để 10.000 file trùng tên vẫn O(1).
     let mut last_num: HashMap<(String, String), usize> = HashMap::new();
 
     for leader in leaders {
@@ -1776,7 +1726,6 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
         match &matched.rule.to {
             To::Trash => {
                 for m in members {
-                    // Không tự đưa thư mục đi kèm (như `<tên>_files`) vào Thùng rác chỉ vì trùng tên.
                     if m.is_dir {
                         out.skipped.push(Skipped {
                             name: m.name.clone(),
@@ -1824,7 +1773,6 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
                     continue;
                 }
                 let dest_lower = resolved.dir.to_lowercase();
-                // Đã nằm đúng thư mục đích thì ở yên.
                 if dest_lower == root_lower {
                     continue;
                 }
@@ -1915,8 +1863,6 @@ fn make_item_id(source: &str, dest: &str) -> String {
     }
     format!("{h:016x}")
 }
-
-// ---- Đọc và ghi `%APPDATA%\Pilune\sort.toml` ----
 
 fn line_of(src: &str, byte_offset: usize) -> usize {
     let end = byte_offset.min(src.len());
@@ -2084,7 +2030,6 @@ fn parse_rule_table(tbl: &Table) -> Result<Rule, String> {
     Ok(Rule { name, on, any, when, to })
 }
 
-/// Đọc `sort.toml`. Luật viết sai được ghi vào `SortConfig::broken` (tắt và giữ nguyên chữ), các luật khác vẫn chạy.
 pub fn parse_toml(src: &str) -> SortConfig {
     let clean = src.strip_prefix('\u{feff}').unwrap_or(src);
     let doc = match clean.parse::<DocumentMut>() {
@@ -2259,7 +2204,6 @@ fn format_rule_toml(rule: &Rule) -> String {
         t["any"] = toml_edit::value(true);
     }
 
-    // Dùng khóa phẳng khi không có điều kiện trùng loại (trừ nhiều mục `khong` được gộp thành mảng).
     let mut seen_tags = HashSet::new();
     let can_flatten = rule.when.iter().all(|c| match c {
         Cond::Not(_) => true,
@@ -2305,7 +2249,6 @@ fn format_rule_toml(rule: &Rule) -> String {
     format!("[[folder.rule]]\n{}", t)
 }
 
-/// Xuất cấu hình ra chuỗi `sort.toml` có ghi chú tiếng Việt và giữ nguyên các luật sai đã ghi nhận.
 pub fn format_toml(cfg: &SortConfig) -> String {
     let mut out = String::from(HEADER_COMMENT);
     let mut head = DocumentMut::new();
@@ -2333,8 +2276,6 @@ pub fn format_toml(cfg: &SortConfig) -> String {
     }
     out
 }
-
-// ---- Tiện ích hiển thị cho giao diện (thuần, không chạm đĩa) ----
 
 fn parse_size_str(raw: &str) -> Result<u64, String> {
     let text = raw.trim();
@@ -2380,7 +2321,6 @@ pub fn format_size_short(bytes: u64) -> String {
     }
 }
 
-/// Tên ngắn dễ đọc của thư mục nguồn (ví dụ Downloads -> "Tải xuống", Desktop -> "Màn hình nền").
 pub fn folder_label(path: &str) -> String {
     let trimmed = normalize_path(path);
     let base = trimmed.rsplit('\\').next().unwrap_or(&trimmed);
@@ -2422,7 +2362,6 @@ fn cond_summary(c: &Cond) -> String {
     }
 }
 
-/// Một dòng tóm tắt ngắn gọn các điều kiện của một luật để hiện trong danh sách luật.
 pub fn rule_summary(rule: &Rule) -> String {
     if rule.when.is_empty() {
         return crate::t!("Mọi file còn lại", "All other files").into();
@@ -2432,7 +2371,6 @@ pub fn rule_summary(rule: &Rule) -> String {
     parts.join(sep)
 }
 
-/// Chú thích khi trỏ vào một file trong danh sách xem trước: luật nào nhận và vì sao luật phía trên bỏ qua.
 pub fn explain_tooltip(rules: &[Rule], entry: &Entry, now_unix: i64) -> String {
     let info = explain(rules, entry, now_unix);
     let mut lines = Vec::new();
@@ -2458,7 +2396,6 @@ pub fn explain_tooltip(rules: &[Rule], entry: &Entry, now_unix: i64) -> String {
     lines.join("\n")
 }
 
-/// Tên file ở đích sau khi lập kế hoạch (kể cả số thứ tự nếu trùng tên).
 pub fn dest_filename(item: &PlanItem) -> &str {
     if item.trash {
         return &item.source;
@@ -2466,12 +2403,10 @@ pub fn dest_filename(item: &PlanItem) -> &str {
     item.to.rsplit('\\').next().unwrap_or(&item.source)
 }
 
-/// Có phải file sẽ bị đổi tên để tránh trùng ở thư mục đích không.
 pub fn is_renamed(item: &PlanItem) -> bool {
     !item.trash && dest_filename(item) != item.source
 }
 
-/// Khoá tra cứu icon thật của loại file trong `State::icons`.
 pub fn icon_key_for_name(name: &str, is_dir: bool) -> String {
     if is_dir {
         return ICON_DIR.into();
@@ -2480,7 +2415,6 @@ pub fn icon_key_for_name(name: &str, is_dir: bool) -> String {
     if ext.is_empty() { ICON_FILE.into() } else { ext.to_ascii_lowercase() }
 }
 
-/// Đuôi đại diện để lấy icon thật của một nhóm loại file trong danh sách luật.
 pub const fn icon_key_for_kind(kind: Kind) -> &'static str {
     match kind {
         Kind::Document => ".pdf",
@@ -2493,7 +2427,6 @@ pub const fn icon_key_for_kind(kind: Kind) -> &'static str {
     }
 }
 
-/// Khoá icon loại file đứng đầu của một luật (để vẽ icon loại file -> icon nơi đến).
 pub fn rule_lead_icon_key(rule: &Rule) -> String {
     for c in &rule.when {
         match c {
@@ -2538,7 +2471,6 @@ fn single_dest_label(entry: &HistoryEntry) -> Option<String> {
     same.then_some(label)
 }
 
-/// Câu báo ngắn trên pill sau khi xếp xong: ưu tiên ghi đích nếu mọi file cùng vào một thư mục.
 pub fn applied_pill_message(entry: &HistoryEntry) -> String {
     let count = entry.moves.len();
     match single_dest_label(entry) {
@@ -2547,7 +2479,6 @@ pub fn applied_pill_message(entry: &HistoryEntry) -> String {
     }
 }
 
-/// Tính cửa sổ dòng đang hiển thị cho danh sách dài (ảo hoá giống bảng tiến trình).
 pub fn sort_window(total: usize, scroll_top: usize, viewport_h: f32, row_h: f32) -> SortWindow {
     let row_h = row_h.max(1.0);
     let visible = (viewport_h / row_h).floor().max(1.0) as usize;
@@ -2566,8 +2497,6 @@ pub fn sort_window(total: usize, scroll_top: usize, viewport_h: f32, row_h: f32)
     };
     SortWindow { start, end, max_top, thumb_h, thumb_y }
 }
-
-// ---- Trạng thái trong App ----
 
 impl State {
     pub fn current_folder(&self) -> Option<&Folder> {
@@ -2592,7 +2521,6 @@ impl State {
         self.folder_counts.insert(key, count);
     }
 
-    /// Đảm bảo mỗi luật của thư mục đang chọn có một mã kéo ổn định.
     pub fn sync_rule_ids(&mut self) {
         let want = self.current_folder().map_or(0, |f| f.rules.len());
         if self.rule_ids.len() > want {
@@ -2633,7 +2561,6 @@ impl State {
             .map_or(0, |p| p.items.iter().filter(|i| !self.unticked.contains(&i.id)).count())
     }
 
-    /// Danh sách nhóm đích trong kế hoạch hiện tại (Thùng rác đứng cuối các nhóm có luật).
     pub fn groups(&self) -> Vec<GroupSummary> {
         let Some(plan) = &self.plan else { return Vec::new() };
         let mut order: Vec<String> = Vec::new();
@@ -2658,7 +2585,6 @@ impl State {
         out
     }
 
-    /// Danh sách dòng phẳng để ảo hoá khi số file lớn (nhóm đích + file đang mở + "Chưa có luật").
     pub fn visible_rows(&self) -> Vec<SortRow> {
         let Some(plan) = &self.plan else { return Vec::new() };
         let mut rows = Vec::new();
@@ -2704,7 +2630,6 @@ impl State {
         rows
     }
 
-    /// Lần xếp gần đây (tối đa 5 lần xếp thực, không gồm lần hoàn tác).
     pub fn recent_runs(&self) -> Vec<&HistoryEntry> {
         self.history
             .iter()
@@ -2713,7 +2638,6 @@ impl State {
             .collect()
     }
 
-    /// Kết quả thử ngay trong RAM khi đang sửa hoặc tạo luật ở trang Cài đặt → Sắp xếp file.
     pub fn live_preview(&self, now_unix: i64) -> LivePreview {
         let Some(folder) = self.current_folder() else {
             return LivePreview::default();
@@ -2733,7 +2657,6 @@ impl State {
             }
         };
 
-        // Nếu đang sửa luật ở vị trí `idx`, giữ nguyên các luật đứng trên để biết file nào thực sự rơi tới luật này.
         let mut rules = Vec::new();
         let target_idx = match editor.index {
             Some(idx) => {
@@ -2778,7 +2701,6 @@ impl State {
             });
         }
 
-        // Đếm số file khớp riêng luật này nhưng bị luật đứng trên lấy mất trước.
         let shadowed = if target_idx > 0 {
             let solo = Folder {
                 path: folder.path.clone(),
@@ -2848,7 +2770,6 @@ impl App {
                     self.sort.set_folder_count(&p.folder, p.items.len());
                 }
                 let old = std::mem::replace(&mut self.sort.plan, plan);
-                // ID của dòng phụ thuộc đích. Đối chiếu cả tên nguồn và FileId để tránh nhận nhầm file mới.
                 if let (Some(old), Some(new)) = (&old, &self.sort.plan)
                     && old.folder.eq_ignore_ascii_case(&new.folder)
                     && !self.sort.unticked.is_empty()
@@ -3063,7 +2984,6 @@ impl App {
                     .map(|p| p.items.iter().filter(|i| i.group == group).map(|i| i.id.clone()).collect())
                     .unwrap_or_default();
                 let any_unticked = ids.iter().any(|id| self.sort.unticked.contains(id));
-                // File đi chung luôn có cùng đích, không cần dò lại cả kế hoạch cho mỗi file.
                 for id in ids {
                     if any_unticked {
                         self.sort.unticked.remove(&id);
@@ -3078,7 +2998,6 @@ impl App {
                 }
             }
             Do::ScrollSteps(steps) => {
-                // Dương là cuộn lên, âm là cuộn xuống (giống wheel ở TaskMgr).
                 let total = self.sort.visible_rows().len();
                 let delta = (-steps).saturating_mul(2);
                 let next = (self.sort.scroll_top as isize + delta as isize).max(0) as usize;
@@ -3657,7 +3576,7 @@ mod tests {
     use crate::msg::{Action, Event, Msg};
 
     const DAY: i64 = 86_400;
-    const NOW: i64 = 1_798_243_200; // 2026-12-26 00:00:00 UTC
+    const NOW: i64 = 1_798_243_200;
 
     fn entry(name: &str) -> Entry {
         Entry {
@@ -3718,22 +3637,18 @@ mod tests {
             },
         ];
 
-        // Bỏ dấu và chữ hoa/thường cho Has, cả dựng sẵn và tổ hợp (NFD).
         let mut e1 = entry("HOA DON thang 12.pdf");
         assert_eq!(explain(&rules, &e1, NOW).matched, Some(1));
         e1.name = "Ho\u{0301}a Đo\u{031b}n 2026.pdf".into();
         assert_eq!(explain(&rules, &e1, NOW).matched, Some(1));
 
-        // Phủ định Not: bắt đầu bằng "nháp" thì luật 1 không nhận, rơi xuống "Còn lại".
         let e_draft = entry("Nháp hóa đơn.pdf");
         assert_eq!(explain(&rules, &e_draft, NOW).matched, Some(4));
 
-        // Is phải khớp nguyên văn có dấu và hoa/thường.
         assert_eq!(explain(&rules, &entry("Đọc.txt"), NOW).matched, Some(2));
         assert_eq!(explain(&rules, &entry("doc.txt"), NOW).matched, Some(4));
         assert_eq!(explain(&rules, &entry("đọc.txt"), NOW).matched, Some(4));
 
-        // any = true: file thường nhưng lớn hơn 10_000 byte vẫn khớp luật 3.
         let mut big = entry("du-lieu.bin");
         big.size = 20_000;
         assert_eq!(explain(&rules, &big, NOW).matched, Some(3));
@@ -3758,7 +3673,6 @@ mod tests {
             },
         ];
 
-        // File tải về mang giờ sửa từ 2 năm trước nhưng mới tới thư mục hôm qua -> tuổi là 1 ngày.
         let downloaded = Entry {
             name: "old-content.pdf".into(),
             size: 100,
@@ -3769,7 +3683,6 @@ mod tests {
         };
         assert_eq!(explain(&rules, &downloaded, NOW).matched, Some(1));
 
-        // File tạo 60 ngày trước, sửa 45 ngày trước -> tuổi là 45 ngày (>= 30).
         let aged = Entry {
             name: "aged.pdf".into(),
             size: 100,
@@ -3780,7 +3693,6 @@ mod tests {
         };
         assert_eq!(explain(&rules, &aged, NOW).matched, Some(0));
 
-        // File tạo 60 ngày trước nhưng mới sửa 2 ngày trước -> tuổi là 2 ngày.
         let edited = Entry {
             name: "edited.pdf".into(),
             size: 100,
@@ -3881,7 +3793,6 @@ mod tests {
         assert_eq!(p.skipped.len(), 1);
         assert_eq!(p.skipped[0].name, "phim.mp4");
 
-        // Khi D:\KhoVideo đã tồn tại thì phim.mp4 được lập kế hoạch.
         let mut dirs = HashSet::new();
         dirs.insert(r"d:\khovideo".into());
         let p2 = plan(&PlanInput {
@@ -3934,19 +3845,13 @@ mod tests {
         });
         let dest = |name: &str| p.items.iter().find(|i| i.source == name).map(|i| i.to.as_str());
         assert_eq!(dest("bao-cao.pdf"), Some(r"C:\Users\demo\Downloads\Tài liệu\bao-cao 2.pdf"));
-        // IMG_2041.MOV trùng ở đích -> cả JPG và MOV cùng nhận số 2 và cùng vào Ảnh.
         assert_eq!(dest("IMG_2041.JPG"), Some(r"C:\Users\demo\Downloads\Ảnh\IMG_2041 2.JPG"));
         assert_eq!(dest("IMG_2041.MOV"), Some(r"C:\Users\demo\Downloads\Ảnh\IMG_2041 2.MOV"));
-        // RAW đi theo JPEG vào Ảnh.
         assert_eq!(dest("DSC_1000.NEF"), Some(r"C:\Users\demo\Downloads\Ảnh\DSC_1000.NEF"));
-        // Phụ đề đi theo phim vào Video.
         assert_eq!(dest("phim.vi.srt"), Some(r"C:\Users\demo\Downloads\Video\phim.vi.srt"));
-        // .r00 đi theo .rar vào File nén.
         assert_eq!(dest("nen.r00"), Some(r"C:\Users\demo\Downloads\File nén\nen.r00"));
-        // Demo.mov không phải tên máy ảnh -> đi theo luật Video, KHÔNG đi theo Demo.jpg.
         assert_eq!(dest("Demo.jpg"), Some(r"C:\Users\demo\Downloads\Ảnh\Demo.jpg"));
         assert_eq!(dest("Demo.mov"), Some(r"C:\Users\demo\Downloads\Video\Demo.mov"));
-        // trang.html thuộc Code (không nằm trong preset_by_kind) -> ở yên cùng trang_files.
         assert!(p.unmatched.contains(&"la.xyz".to_string()));
         assert!(p.unmatched.contains(&"trang.html".to_string()));
         assert!(p.unmatched.contains(&"trang_files".to_string()));
@@ -4039,7 +3944,6 @@ mod tests {
         let back = parse_toml(&text);
         assert_eq!(back, cfg);
 
-        // Chèn một luật viết sai: các luật khác vẫn đọc, luật sai bị tắt và giữ nguyên chữ.
         let with_broken = format!(
             "{text}\n[[folder.rule]]\nname = \"Luật hỏng\"\ntype = [\"no_such_type\"]\nto = \"../thoat\"\n"
         );
@@ -4049,7 +3953,6 @@ mod tests {
         assert_eq!(parsed.broken.len(), 1);
         assert_eq!(parsed.broken[0].folder, Some(0));
         assert!(parsed.broken[0].raw.contains("no_such_type"));
-        // Lưu lại không làm mất chữ của luật hỏng.
         let saved = format_toml(&parsed);
         assert!(saved.contains("no_such_type"));
     }
@@ -4142,20 +4045,17 @@ mod tests {
         let pdf_id = p.items.iter().find(|i| i.source == "doc.pdf").unwrap().id.clone();
         app.on(120, Msg::Event(Event::Sort(Batch::Scanned { generation: 1, plan: Some(p), error: None })));
 
-        // Bỏ tick một file trong nhóm đi chung sẽ bỏ tick cả nhóm.
         app.on(130, Msg::Do(0, Action::Sort(Do::ToggleFile(jpg_id.clone()))));
         assert!(app.sort.unticked.contains(&jpg_id));
         assert!(app.sort.unticked.contains(&mov_id));
         assert!(!app.sort.unticked.contains(&pdf_id));
 
-        // Bấm Xếp chỉ gửi file còn được tick.
         let fx = app.on(140, Msg::Do(0, Action::Sort(Do::Apply)));
         assert!(fx.iter().any(|e| matches!(
             e,
             Effect::Sort(Ask::Apply { selected_ids, .. }) if selected_ids == &vec![pdf_id.clone()]
         )));
 
-        // Hoàn tất lần xếp thủ công trước đó (generation 2), rồi nhận tin tự động xếp 3 file.
         let manual_rec = HistoryEntry {
             id: "run-0".into(),
             folder: r"C:\Users\demo\Downloads".into(),
@@ -4177,7 +4077,6 @@ mod tests {
             })),
         );
 
-        // Khi tự động xếp xong 3 file, pill hiện "Đã xếp 3 file · Hoàn tác" và bấm pill thì Hoàn tác.
         let entry_rec = HistoryEntry {
             id: "run-1".into(),
             folder: r"C:\Users\demo\Downloads".into(),
@@ -4218,7 +4117,6 @@ mod tests {
             Effect::Sort(Ask::Undo { run_id, only_to: None, .. }) if run_id == "run-1"
         )));
 
-        // Thêm thư mục mới bắt đầu bằng bộ luật "Theo loại", đổi thứ tự và bật/tắt luật.
         let fx = app.on(300, Msg::Do(0, Action::Sort(Do::AddFolder(r"D:\DuAnTam".into()))));
         assert_eq!(app.sort.config.folders.len(), 2);
         assert_eq!(app.sort.config.folders[1].rules, preset_by_kind());
@@ -4376,7 +4274,6 @@ mod tests {
             icons: HashMap::new(),
         })));
 
-        // Tạo luật mới: Tên có chứa "hoá đơn, invoice" -> Kế toán/{year}.
         app.on(30, Msg::Do(0, Action::Sort(Do::EditRule { folder: 0, index: None })));
         app.on(31, Msg::Do(0, Action::Sort(Do::EditorName("Hoá đơn".into()))));
         app.on(32, Msg::Do(0, Action::Sort(Do::EditorCondField(0, CondField::Name))));
@@ -4391,7 +4288,6 @@ mod tests {
         assert!(fx.iter().any(|e| matches!(e, Effect::Sort(Ask::SaveConfig(_)))));
         assert_eq!(app.sort.config.folders[0].rules[0].name, "Hoá đơn");
 
-        // Kéo đổi thứ tự luật như trang Pill: Start -> Near -> Cancel trả lại; Start -> Near -> Drop thì lưu.
         let ids = app.sort.rule_drag_ids();
         assert_eq!(ids.len(), 7);
         let first_id = ids[0];
@@ -4409,7 +4305,6 @@ mod tests {
         assert!(fx_drop.iter().any(|e| matches!(e, Effect::Sort(Ask::SaveConfig(_)))));
         assert_eq!(app.sort.config.folders[0].rules[2].name, "Hoá đơn");
 
-        // Cửa sổ ảo hoá cho danh sách 500 dòng.
         let w = sort_window(500, 10, 320.0, 38.0);
         assert_eq!(w.start, 10);
         assert!(w.end - w.start <= 12, "chỉ dựng dòng đang thấy: {w:?}");

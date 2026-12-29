@@ -1,5 +1,3 @@
-//! Việc coding: dự án, GitHub, cổng dev, Docker, server, kho tạm, thời gian code, và thẻ hình nền.
-
 use std::collections::HashMap;
 
 use crate::app::{App, Open};
@@ -10,18 +8,13 @@ use crate::msg::{Action, Card, Effect, Event, Look, Nav, Page, Place};
 use crate::pill::{ERROR_MS, FEEDBACK_MS, News};
 
 const CONFIRM_MS: Ms = 3_000;
-/// Thời gian cho phép hoàn tác sau khi xoá một mục kho tạm.
 pub const CLIP_UNDO_MS: Ms = 5_000;
-/// Số đoạn chữ tối đa được ghim.
 pub const MAX_PINNED_CLIPS: usize = 50;
 const ZOOM_STEPS: [u16; 4] = [100, 150, 200, 300];
-/// Giờ được báo mỗi phút. Lâu hơn mức này mà không có tin nào thì máy vừa ngủ dậy, không tính vào thời gian code.
 const SLEPT_MS: Ms = 90_000;
-/// Số phút giữa hai lần ghi thời gian code ra file.
 const SAVE_MINUTES: u8 = 5;
 const CODE_DAYS: usize = 8;
 
-/// Có trong mã app (chữ thường) thì là app viết code.
 const CODE_APPS: [&str; 27] = [
     "visualstudiocode",
     "\\code.exe",
@@ -52,7 +45,6 @@ const CODE_APPS: [&str; 27] = [
     "antigravity",
 ];
 
-/// Thao tác trên trang Kho tạm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipDo {
     Query(String),
@@ -82,7 +74,6 @@ pub struct ClipPreview {
     pub body: Option<ClipBody>,
     pub result: Option<(Fix, String)>,
     pub error: Option<String>,
-    /// Mức phóng ảnh: 100, 150, 200, 300 (%).
     pub zoom: u16,
 }
 
@@ -91,9 +82,7 @@ pub struct ClipUi {
     pub query: String,
     pub query_turn: u32,
     pub filter: Filter,
-    /// `Clip::id` của dòng đang chọn bằng bàn phím.
     pub selected: Option<u32>,
-    /// Tăng khi đổi dòng chọn bằng bàn phím để danh sách cuộn tới dòng đó.
     pub scroll_turn: u32,
     pub undo: Option<ClipUndo>,
     pub preview: Option<ClipPreview>,
@@ -103,7 +92,6 @@ pub struct ClipUi {
 pub struct Coding {
     pub project: Option<Project>,
     pub github: Option<GitHub>,
-    /// Số commit mỗi ngày của người dùng trong các dự án trên máy, cũ nhất trước, phần tử cuối là hôm nay.
     pub commits: crate::data::LocalCommits,
     pub ports: Vec<Port>,
     pub containers: Option<Vec<Container>>,
@@ -113,7 +101,6 @@ pub struct Coding {
     pub walls: Option<Walls>,
     pub tokens: Option<Tokens>,
     pub hooks: Vec<Hooked>,
-    /// Cổng đã bấm tắt một lần kèm tiến trình giữ nó lúc đó, đang chờ bấm lần nữa.
     pub confirm: Option<(u16, u32)>,
     pub(crate) private: Private,
 }
@@ -122,15 +109,11 @@ pub struct Coding {
 pub(crate) struct Private {
     confirm_until: Ms,
     pub(crate) look: Look,
-    /// Kết quả CI đã biết của từng PR. `None` là chưa đọc lần nào, để lần đầu không báo tin cũ.
     ci: Option<HashMap<String, Ci>>,
-    /// App viết code đang dùng, và mốc đã tính tới.
     code: Option<(String, Ms)>,
 }
 
 impl Coding {
-    /// Số đóng góp mỗi ngày, phần tử cuối là hôm nay. GitHub bỏ qua kho riêng, nhánh phụ, và tính chậm tới một ngày,
-    /// nên lấy số lớn hơn giữa GitHub và commit đếm được trên máy.
     pub fn days(&self, clock: &Clock) -> Vec<u32> {
         let today = day_number(clock);
         let hub = self.github.as_ref().map_or(&[][..], |g| &g.days);
@@ -140,7 +123,6 @@ impl Coding {
             let i = v.len() as i64 - 1 + (day - end.unwrap_or(today));
             v.get(i as usize).copied().unwrap_or(0)
         };
-        // Qua nửa đêm, dữ liệu cũ vẫn nằm đúng ngày cho tới lần cập nhật tiếp theo.
         let n = hub.len().max(local.days.len());
         (0..n).rev().map(|back| {
             let day = today - back as i64;
@@ -148,7 +130,6 @@ impl Coding {
         }).collect()
     }
 
-    /// Danh sách kho tạm đang hiện theo bộ lọc và ô tìm hiện tại.
     pub fn shown_clips(&self) -> Vec<&Clip> {
         clip_kind::shown(&self.clips, self.clip_ui.filter, &self.clip_ui.query)
     }
@@ -156,7 +137,6 @@ impl Coding {
     pub(crate) fn sync_clip_selection(&mut self) {
         let shown = clip_kind::shown(&self.clips, self.clip_ui.filter, &self.clip_ui.query);
         if self.clip_ui.selected.is_none_or(|id| !shown.iter().any(|c| c.id == id)) {
-            // Mục ghim nằm trên cùng, nhưng mở ra rồi Enter thì phải dán thứ vừa chép.
             let first = shown.iter().find(|c| !c.pinned).or(shown.first()).map(|c| c.id);
             self.clip_ui.selected = first;
             self.clip_ui.scroll_turn = self.clip_ui.scroll_turn.wrapping_add(1);
@@ -164,7 +144,6 @@ impl Coding {
     }
 }
 
-/// Những gì cần đọc cho nơi đang mở và cho các cụm trên thanh.
 fn look(open: Option<&Open>, ports: bool, project: bool, walls: Option<WallAsk>) -> Look {
     let none = Look { project, ports, containers: ports, walls, ..Look::default() };
     match open.map(|o| &o.place) {
@@ -183,7 +162,6 @@ fn day_number(c: &Clock) -> i64 {
 }
 
 impl App {
-    /// Bảy ngày gần nhất, hôm nay ở cuối: thứ trong tuần (0 là thứ hai) và số giây viết code.
     pub fn code_week(&self) -> [(u8, u32); 7] {
         let today = day_number(&self.clock);
         std::array::from_fn(|i| {
@@ -193,13 +171,11 @@ impl App {
         })
     }
 
-    /// Thời gian code hôm nay của từng app, nhiều nhất đứng trước.
     pub fn code_today(&self) -> &[(String, u32)] {
         let today = day_number(&self.clock);
         self.saved.code.iter().find(|d| d.day == today).map_or(&[], |d| &d.apps)
     }
 
-    /// Cộng thời gian từ lần trước cho app viết code đang dùng. Gọi trước khi xử lý mỗi tin.
     pub(crate) fn code_count(&mut self, now: Ms) {
         let Some((name, since)) = &mut self.coding.private.code else { return };
         let spent = now.saturating_sub(*since);
@@ -237,14 +213,12 @@ impl App {
         (extra || CODE_APPS.iter().any(|a| id.contains(a))).then(|| app.name.clone())
     }
 
-    /// Ghi thời gian code ra file nếu có phần chưa ghi.
     pub(crate) fn code_save(&mut self, fx: &mut Vec<Effect>) {
         if std::mem::take(&mut self.unsaved) {
             fx.push(Effect::Save(Box::new(self.saved.clone())));
         }
     }
 
-    /// Gọi sau khi xử lý mỗi tin: đổi app đang tính giờ, và báo những nguồn cần đọc.
     pub(crate) fn coding_after(&mut self, now: Ms, fx: &mut Vec<Effect>) {
         let app = self.code_app();
         if self.coding.private.code.as_ref().map(|c| &c.0) != app.as_ref() {
@@ -270,7 +244,6 @@ impl App {
         };
         if look != self.coding.private.look {
             if look.walls != self.coding.private.look.walls {
-                // Ảnh của nhóm trước không được nháy lên dưới tên nhóm mới, và thẻ đóng thì trả bộ nhớ.
                 self.coding.walls = None;
             }
             self.coding.private.look = look;
@@ -330,7 +303,6 @@ impl App {
                     if let Some(before) = c.private.ci.replace(ci) {
                         for p in &g.mine {
                             let was = before.get(&p.url);
-                            // PR lần đầu thấy đã lỗi sẵn thì không phải tin mới.
                             if matches!(p.ci, Ci::Failed(_)) && was.is_some_and(|w| !matches!(w, Ci::Failed(_))) {
                                 self.state.pill.push(now, News::Ci(p.clone()), focus);
                             }
@@ -340,7 +312,6 @@ impl App {
                 c.github = github;
             }
             Event::Ports(ports) => {
-                // Cổng vừa đổi chủ thì phải hỏi lại, không thì tắt nhầm tiến trình mới.
                 c.confirm = c.confirm.filter(|&p| ports.iter().any(|x| (x.port, x.pid) == p));
                 c.ports = ports;
             }
@@ -370,7 +341,6 @@ impl App {
                     }
                 }
             }
-            // Trả lời tới muộn của nhóm đã đóng thì bỏ.
             Event::Walls(walls) if c.private.look.walls == Some(walls.ask) => c.walls = Some(walls),
             Event::Tokens(tokens) => c.tokens = tokens,
             Event::Hooks(hooks) => c.hooks = hooks,
@@ -380,7 +350,6 @@ impl App {
         }
     }
 
-    /// Đổi hình nền cho một màn hình, `None` là mọi màn hình.
     pub(crate) fn wall_do(&mut self, on: Option<MonitorId>, action: Action, fx: &mut Vec<Effect>) {
         let c = &mut self.coding;
         fx.push(match action {
@@ -438,7 +407,6 @@ impl App {
             Action::Clip(what) => self.clip_do(now, what, fx),
             Action::WallSet(_) | Action::WallRandom | Action::WallUndo | Action::WallPick => self.wall_do(Some(mon), action, fx),
             Action::Hook(tool, on) => {
-                // Công tắc đổi ngay. Không ghi được thì nguồn gửi lại trạng thái thật.
                 if let Some(h) = c.hooks.iter_mut().find(|h| h.tool == tool) {
                     h.on = on;
                 }
@@ -755,7 +723,6 @@ mod tests {
         app.on(150_000, Msg::Event(Event::Idle(false)));
         app.on(160_000, Msg::Event(Event::Away(true)));
         app.on(200_000, Msg::Event(Event::Away(false)));
-        // Máy ngủ một tiếng mà không báo khoá.
         app.on(3_800_000, Msg::Event(Event::Clock(clock(24, 11, 4))));
         app.on(3_810_000, Msg::Event(using("c:\\x\\chrome.exe", "Chrome")));
         assert_eq!(app.code_today(), [("Terminal".to_string(), 60), ("Visual Studio Code".to_string(), 30)]);
@@ -769,7 +736,6 @@ mod tests {
         app.on(0, Msg::Event(using("c:\\x\\blender.exe", "Blender")));
         assert!(!app.on(60_000, Msg::Event(Event::Clock(clock(24, 10, 2)))).iter().any(|f| matches!(f, Effect::Save(_))));
         assert!(app.on(120_000, Msg::Event(Event::Clock(clock(24, 10, 5)))).iter().any(|f| matches!(f, Effect::Save(_))));
-        // Qua ngày thì sang cột mới, và chỉ giữ tám ngày.
         for (i, day) in (25..=31).enumerate() {
             app.on(180_000 + i as Ms * 60_000, Msg::Event(Event::Clock(clock(day, 0, 1))));
         }
@@ -817,7 +783,6 @@ mod tests {
     #[test]
     fn a_test_that_breaks_is_news_only_once() {
         let mut app = app();
-        // Lần đọc đầu và PR mới thấy lần đầu không phải tin.
         app.on(10, Msg::Event(github(vec![pull("a", Ci::Failed(1)), pull("b", Ci::Running)])));
         assert_eq!(app.pill, Pill::Date);
         app.on(20, Msg::Event(github(vec![pull("b", Ci::Failed(2)), pull("c", Ci::Failed(1))])));
@@ -851,13 +816,11 @@ mod tests {
         assert_eq!(app.coding.confirm, None);
         assert!(!kill(&mut app, 4_000));
         assert!(kill(&mut app, 5_000));
-        // Cổng đã tự đóng, hoặc rời trang, thì lần bấm trước không còn giá trị.
         assert!(!kill(&mut app, 6_000));
         app.on(6_100, Msg::Event(Event::Ports(vec![])));
         assert_eq!(app.coding.confirm, None);
         app.on(6_200, Msg::Event(Event::Ports(vec![port.clone()])));
         assert!(!kill(&mut app, 6_300));
-        // Trong lúc chờ, tiến trình khác giành mất cổng: lần bấm thứ hai không được tắt nó.
         app.on(6_350, Msg::Event(Event::Ports(vec![Port { pid: 77, ..port }])));
         assert_eq!(app.coding.confirm, None);
         assert!(!app.on(6_380, Msg::Do(0, Action::PortKill(5173))).iter().any(|e| matches!(e, Effect::KillPort(..))));
@@ -871,7 +834,6 @@ mod tests {
         let opened = app.on(0, Msg::Do(0, Action::Open(Place::Panel(Page::Ports))));
         let look = Effect::Look(Look { ports: true, containers: true, ..Look::default() });
         assert!(opened.contains(&look));
-        // Đổi cấu hình thì nguồn được tạo lại, và nguồn mới chưa biết đang mở gì.
         assert!(app.on(10, Msg::Event(Event::Config(Box::new(app.config.clone())))).contains(&look));
         assert!(!app.on(20, Msg::Event(Event::Wake)).contains(&look));
     }
@@ -891,29 +853,24 @@ mod tests {
         app.on(0, Msg::Event(Event::Clips(sample_clips())));
         app.on(10, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
         assert_eq!(app.direct, None, "mở bằng chuột thì bấm vào mục chỉ chép");
-        // Mở ra đứng sẵn ở mục vừa chép, không phải mục ghim nằm trên cùng.
         assert_eq!(app.coding.clip_ui.selected, Some(11));
 
-        // Mũi tên xuống/lên đi qua danh sách.
         app.on(20, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Down))));
         assert_eq!(app.coding.clip_ui.selected, Some(12));
         app.on(25, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Up))));
         app.on(30, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Up))));
         assert_eq!(app.coding.clip_ui.selected, Some(10));
 
-        // Enter dán vào cửa sổ trước đó và đóng bảng; Shift+Enter dán chữ trơn.
         let fx = app.on(40, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Enter { ctrl: false, shift: false }))));
         assert!(fx.contains(&Effect::ClipPaste { id: 10, plain: false }));
         assert!(app.open.is_none());
 
-        // Win+V: Enter dán đúng thứ vừa chép, bấm chuột vào mục cũng dán.
         app.on(50, Msg::Do(0, Action::Hot(Hot::Clips)));
         assert_eq!(app.direct, Some(Page::Clips));
         let fx = app.on(60, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Enter { ctrl: false, shift: true }))));
         assert!(fx.contains(&Effect::ClipPaste { id: 11, plain: true }));
         assert!(app.open.is_none() && app.direct.is_none());
 
-        // Phím 1..9 dán nhanh khi ô tìm đang trống, không dán khi đang gõ tìm.
         app.on(70, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
         app.on(75, Msg::Do(0, Action::Clip(ClipDo::Query("ban".into()))));
         let fx = app.on(80, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Digit(1)))));
@@ -922,15 +879,13 @@ mod tests {
         let fx = app.on(90, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Digit(2)))));
         assert!(fx.contains(&Effect::ClipPaste { id: 11, plain: false }));
 
-        // Ctrl+P ghim mục chữ, từ chối ảnh.
         app.on(100, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
-        let fx = app.on(110, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Pin)))); // id 11 (Link)
+        let fx = app.on(110, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Pin))));
         assert!(fx.contains(&Effect::ClipPin(11)));
-        app.on(115, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Down)))); // id 12 (Image)
+        app.on(115, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Down))));
         let fx = app.on(120, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Pin))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::ClipPin(_))));
 
-        // Del xoá và mở hoàn tác 5 giây; bấm Hoàn tác gửi ClipUndo; để quá 5 giây gửi ClipCommitDrop.
         let fx = app.on(10_000, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Delete))));
         assert!(fx.contains(&Effect::ClipDrop(12)));
         assert_eq!(app.coding.clip_ui.undo.as_ref().map(|u| u.until), Some(15_000));
@@ -944,7 +899,6 @@ mod tests {
         assert!(fx.contains(&Effect::ClipCommitDrop));
         assert!(app.coding.clip_ui.undo.is_none());
 
-        // Xoá hết giữ lại mục đã ghim.
         app.on(18_100, Msg::Do(0, Action::ClipClear));
         assert_eq!(app.coding.clips.iter().map(|c| c.id).collect::<Vec<_>>(), [10]);
     }
@@ -954,14 +908,12 @@ mod tests {
         let mut app = app();
         app.on(0, Msg::Event(Event::Clips(sample_clips())));
         app.on(10, Msg::Do(0, Action::Open(Place::Panel(Page::Clips))));
-        app.on(15, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Up)))); // id 10 (JSON)
+        app.on(15, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Up))));
 
-        // Dấu cách mở xem trước, gửi ClipRead.
         let fx = app.on(20, Msg::Do(0, Action::Clip(ClipDo::Nav(Nav::Space))));
         assert!(fx.contains(&Effect::ClipRead(10)));
         assert_eq!(app.coding.clip_ui.preview.as_ref().map(|p| p.id), Some(10));
 
-        // Nhận nội dung JSON -> định dạng ra kết quả trước rồi mới chép.
         app.on(30, Msg::Event(Event::ClipBody(10, Some(ClipBody::Text { text: r#"{"a":1}"#.into(), cut: false }))));
         let fx = app.on(40, Msg::Do(0, Action::Clip(ClipDo::Fix(Fix::JsonPretty))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Copy(_))), "kết quả phải hiện trước, chưa tự chép");
@@ -970,19 +922,16 @@ mod tests {
         let fx = app.on(50, Msg::Do(0, Action::Clip(ClipDo::CopyResult)));
         assert!(fx.contains(&Effect::Copy("{\n  \"a\": 1\n}".into())));
 
-        // Dữ liệu hỏng báo lỗi rõ và giữ nguyên bản gốc.
         app.on(60, Msg::Event(Event::ClipBody(10, Some(ClipBody::Text { text: "không phải json".into(), cut: false }))));
         app.on(70, Msg::Do(0, Action::Clip(ClipDo::Fix(Fix::JsonPretty))));
         let p = app.coding.clip_ui.preview.as_ref().unwrap();
         assert!(p.result.is_none() && p.error.as_ref().is_some_and(|e| e.contains("dòng 1")));
         assert_eq!(p.body, Some(ClipBody::Text { text: "không phải json".into(), cut: false }));
 
-        // Bản gốc cắt ở 200 KB thì không cho biến đổi.
         app.on(80, Msg::Event(Event::ClipBody(10, Some(ClipBody::Text { text: "dài".into(), cut: true }))));
         app.on(90, Msg::Do(0, Action::Clip(ClipDo::Fix(Fix::Upper))));
         assert!(app.coding.clip_ui.preview.as_ref().unwrap().error.as_ref().is_some_and(|e| e.contains("200 KB")));
 
-        // Phóng ảnh: 100 -> 150 -> 200 -> 300 -> 100.
         app.on(100, Msg::Do(0, Action::Clip(ClipDo::Zoom(1))));
         assert_eq!(app.coding.clip_ui.preview.as_ref().unwrap().zoom, 150);
         app.on(110, Msg::Do(0, Action::Clip(ClipDo::Zoom(1))));
@@ -990,7 +939,6 @@ mod tests {
         app.on(120, Msg::Do(0, Action::Clip(ClipDo::Zoom(0))));
         assert_eq!(app.coding.clip_ui.preview.as_ref().unwrap().zoom, 100);
 
-        // Esc đóng xem trước nhưng vẫn ở lại trang Kho tạm.
         app.on(130, Msg::Do(0, Action::Back));
         assert!(app.coding.clip_ui.preview.is_none());
         assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Clips)));

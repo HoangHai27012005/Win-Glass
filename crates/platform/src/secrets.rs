@@ -1,6 +1,3 @@
-//! Khoá API và địa chỉ lịch riêng, cất trong Credential Manager của Windows. Chỉ tài khoản Windows này đọc được, và
-//! không bao giờ nằm trong file cấu hình hay log.
-
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
@@ -12,11 +9,9 @@ fn target(owner: &str, key: &str) -> HSTRING {
     format!("Pilune/{owner}/{key}").into()
 }
 
-/// Cất `value`. Trống là xoá.
 pub fn set(owner: &str, key: &str, value: &str) -> windows::core::Result<()> {
     let name = target(owner, key);
     if value.is_empty() {
-        // SAFETY: `name` kết thúc bằng NUL và sống qua lời gọi.
         return match unsafe { CredDeleteW(&name, CRED_TYPE_GENERIC, None) } {
             Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
             other => other,
@@ -31,14 +26,12 @@ pub fn set(owner: &str, key: &str, value: &str) -> windows::core::Result<()> {
         Persist: CRED_PERSIST_LOCAL_MACHINE,
         ..Default::default()
     };
-    // SAFETY: Mọi con trỏ trong `cred` còn sống tới khi hàm trả về, Windows chỉ đọc.
     unsafe { CredWriteW(&cred, 0) }
 }
 
 pub fn get(owner: &str, key: &str) -> Option<String> {
     let name = target(owner, key);
     let mut found = std::ptr::null_mut();
-    // SAFETY: Windows cấp vùng nhớ cho `found`, chép ra xong thì trả bằng CredFree.
     unsafe {
         CredReadW(&name, CRED_TYPE_GENERIC, None, &mut found).ok()?;
         let cred = &*found;
@@ -53,8 +46,6 @@ pub fn get(owner: &str, key: &str) -> Option<String> {
     }
 }
 
-/// Nhiều luồng cùng ghi và xoá thì Credential Manager có lúc trả về thiếu mục, nên test nào chạm vào nó phải giữ khoá này.
-/// Chỉ các khoá generic của Pilune, không đọc nội dung.
 pub fn clear_pilune() -> windows::core::Result<()> {
     clear_prefix("Pilune/")
 }
@@ -64,7 +55,6 @@ fn clear_prefix(prefix: &str) -> windows::core::Result<()> {
     let filter = HSTRING::from(format!("{prefix}*"));
     let mut count = 0;
     let mut list = std::ptr::null_mut();
-    // SAFETY: Windows cấp mảng count phần tử và chuỗi tên đến khi CredFree.
     unsafe {
         if let Err(e) = CredEnumerateW(&filter, None, &mut count, &mut list) {
             return if e.code() == ERROR_NOT_FOUND.to_hresult() {

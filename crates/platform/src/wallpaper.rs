@@ -1,8 +1,3 @@
-//! Hình nền từng màn hình (`IDesktopWallpaper`) và tính bộ màu (`Theme`).
-//!
-//! Dùng chung cửa sổ ẩn trên luồng giao diện với `status.rs` để nhận `WM_SETTINGCHANGE`,
-//! gộp các tin đổi hình nền liên tiếp trong 300 ms, và chỉ giữ dấu đường dẫn + giờ sửa chứ không giữ ảnh gốc trong RAM.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +15,6 @@ use crate::screens::{Screen, ensure_dpi_aware};
 use crate::status::{ComGuard, WallpaperHook, register_wallpaper_hook};
 use crate::worker::Worker;
 
-/// Cỡ giải mã nhỏ nhất đủ cho `color::theme` (lưới 32×18) và `blur` (nền mờ tối đa 128×256).
 const DECODE_MAX: (u32, u32) = (256, 256);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -53,7 +47,6 @@ impl WallpaperTracker {
         }
     }
 
-    /// Tìm các màn hình cần tính lại `Theme` mà chưa giữ khoá khi giải mã ảnh.
     fn changed_slots(
         &mut self,
         screens: &[Screen],
@@ -98,7 +91,6 @@ fn compute_needed(
     decode: fn(&Path, (u32, u32)) -> Option<Pic>,
     blur: fn(&Pic) -> Pic,
 ) -> Vec<(MonitorId, Theme)> {
-    // Nếu nhiều màn dùng chung một hình nền trong cùng lượt quét, chỉ giải mã và làm mờ một lần.
     let mut computed: HashMap<WallpaperSource, Theme> = HashMap::new();
     needed
         .iter()
@@ -112,11 +104,9 @@ fn compute_needed(
         .collect()
 }
 
-/// Đủ nét cho cụm ở góc trái và ô xem trước trong Cài đặt.
 const THUMB: u32 = 320;
 
 fn default_theme() -> Theme {
-    // Nền một màu cũng phải có cụm ở góc trái, để mở được thẻ hình nền.
     let plain = Pic(Arc::new(Bitmap { w: 1, h: 1, px: vec![0x20, 0x20, 0x20, 255] }));
     Theme { thumb: Some(plain), ..color::theme(&Bitmap { w: 0, h: 0, px: Vec::new() }, None) }
 }
@@ -133,7 +123,6 @@ fn compute_theme(
                 return default_theme();
             };
             let backdrop = blur(&small);
-            // `small` rơi khỏi phạm vi ngay sau dòng này, chỉ giữ ảnh mờ nhỏ trong `Theme`.
             let (thumb, strip) = (Some(small.0.shrunk(THUMB)), color::strip(&small.0));
             Theme { thumb, strip, ..color::theme(&small.0, Some(backdrop)) }
         }
@@ -194,7 +183,6 @@ impl Shared {
             let sources = query_wallpaper_sources(&screens);
             let needed = {
                 let mut st = s.state.lock().unwrap();
-                // Nếu danh sách màn hình vừa thay đổi trong lúc đang đọc COM thì bỏ lượt cũ.
                 if st.screens != screens {
                     return;
                 }
@@ -203,7 +191,6 @@ impl Shared {
             if needed.is_empty() || s.dead.load(Ordering::Acquire) {
                 return;
             }
-            // Giải mã và làm mờ ngoài khoá để `Wallpaper::screens()` không bao giờ bị chặn.
             let updates = compute_needed(&needed, s.decode, s.blur);
             {
                 let mut st = s.state.lock().unwrap();
@@ -222,7 +209,6 @@ impl Shared {
     }
 }
 
-/// Theo dõi hình nền từng màn hình và phát `Event::Theme` khi đổi đường dẫn hoặc giờ sửa file.
 pub struct Wallpaper {
     shared: Arc<Shared>,
     _hook: Option<WallpaperHook>,
@@ -277,7 +263,6 @@ fn take_cotask_string(pw: PWSTR) -> String {
     if pw.0.is_null() {
         return String::new();
     }
-    // SAFETY: Chuỗi UTF-16 kết thúc NUL do COM cấp phát bằng CoTaskMemAlloc; giải phóng ngay sau khi đọc.
     unsafe {
         let s = pw.to_string().unwrap_or_default();
         CoTaskMemFree(Some(pw.0.cast()));
@@ -292,7 +277,6 @@ fn query_wallpaper_sources(screens: &[Screen]) -> Vec<WallpaperSource> {
     let mut entries = Vec::new();
     let mut fallback: Option<PathBuf> = None;
 
-    // SAFETY: Truy vấn IDesktopWallpaper trên luồng worker đã khởi tạo COM.
     unsafe {
         if let Ok(wp) = CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL)
         {
@@ -381,7 +365,6 @@ mod tests {
         }
         let w = max.0.clamp(4, 16);
         let h = max.1.clamp(4, 16);
-        // Xanh dương bão hoà (BGRA: B=240, G=120, R=30, A=255)
         let mut px = Vec::with_capacity((w * h * 4) as usize);
         for _ in 0..(w * h) {
             px.extend_from_slice(&[240, 120, 30, 255]);
@@ -404,7 +387,6 @@ mod tests {
         let matched = match_monitor_wallpapers(&screens, &entries, Some(Path::new(r"C:\walls\fb.jpg")));
         assert_eq!(matched, vec![None, Some(PathBuf::from(r"C:\walls\right.jpg"))]);
 
-        // Màn không nằm trong danh sách trả về -> dùng ảnh chung fallback.
         let unmatched = match_monitor_wallpapers(&screens, &[], Some(Path::new(r"C:\walls\fb.jpg")));
         assert_eq!(
             unmatched,
@@ -430,7 +412,6 @@ mod tests {
         let mut tracker = WallpaperTracker::default();
         tracker.set_screens(&screens);
 
-        // Hai màn cùng dùng một file -> chỉ giải mã và làm mờ đúng 1 lần, cả hai chia sẻ cùng Pic.
         let out = tracker.update(&screens, &[same_wall.clone(), same_wall.clone()], fake_decode, fake_blur);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].0, 0);
@@ -441,12 +422,10 @@ mod tests {
         assert_eq!(DECODE_CALLS.with(Cell::get), 1);
         assert_eq!(BLUR_CALLS.with(Cell::get), 1);
 
-        // Không đổi đường dẫn và giờ sửa -> không phát lại Event::Theme.
         let out2 = tracker.update(&screens, &[same_wall.clone(), same_wall.clone()], fake_decode, fake_blur);
         assert!(out2.is_empty());
         assert_eq!(DECODE_CALLS.with(Cell::get), 1);
 
-        // Cùng đường dẫn nhưng đổi giờ sửa (TranscodedWallpaper ghi đè) -> phải tính và phát lại.
         let updated = WallpaperSource::File(PathBuf::from(r"C:\walls\a.jpg"), t2);
         let out3 = tracker.update(&screens, &[same_wall.clone(), updated], fake_decode, fake_blur);
         assert_eq!(out3.len(), 1);
@@ -468,7 +447,6 @@ mod tests {
         let out = tracker.update(&screens, &sources, fake_decode, fake_blur);
         assert_eq!(out.len(), 2);
         for (_, theme) in out {
-            // Vẫn có ảnh nhỏ một màu, để mở được thẻ hình nền từ thanh.
             assert!(theme.thumb.is_some());
             assert_eq!(Theme { thumb: None, strip: None, ..theme }, expected);
         }
@@ -485,7 +463,6 @@ mod tests {
         tracker.set_screens(&[s0.clone(), s1.clone()]);
         let _ = tracker.update(&[s0.clone(), s1.clone()], &[w0.clone(), w0.clone()], fake_decode, fake_blur);
 
-        // Rút màn phụ rồi cắm lại -> màn phụ (index 1) phải phát lại Theme.
         tracker.set_screens(std::slice::from_ref(&s0));
         tracker.set_screens(&[s0.clone(), s1.clone()]);
         let out = tracker.update(&[s0, s1], &[w0.clone(), w0], fake_decode, fake_blur);

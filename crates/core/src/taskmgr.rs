@@ -1,5 +1,3 @@
-//! Logic thuần cho cửa sổ Trình quản lý tác vụ: Tiến trình, Hiệu năng, Lịch sử, Kết nối, Khởi động.
-
 pub mod history;
 
 use std::cmp::Ordering;
@@ -13,23 +11,16 @@ use crate::msg::{Card, Effect, Place, Sys, Tab};
 use crate::procs::{ProcKey, can_kill_proc};
 use crate::search;
 
-/// Chiều cao cố định mỗi dòng bảng tiến trình (DIP), khớp vùng bấm >= 28 px.
 pub const ROW_H: f32 = 34.0;
-/// Độ dài đường biểu đồ 60 giây (mẫu mỗi giây).
 pub const HISTORY_LEN: usize = 60;
-/// Thứ tự dòng chỉ đổi lại sau ít nhất 3 giây để người dùng kịp bấm.
 pub const REORDER_MS: Ms = 3_000;
-/// Xác nhận kết thúc phải bấm lần hai trong 3 giây.
 pub const KILL_CONFIRM_MS: Ms = 8_000;
-/// Số dòng đệm thêm quanh khung nhìn của danh sách ảo.
 pub const OVERSCAN_ROWS: usize = 3;
-/// Cảnh báo tăng handle liên tục: vượt 5.000 handle và tăng đều trong ít nhất 10 phút.
 pub const HANDLE_LEAK_MIN_COUNT: u32 = 5_000;
 pub const HANDLE_LEAK_WINDOW_MS: Ms = 600_000;
 const HANDLE_SAMPLE_STEP_MS: Ms = 60_000;
 const HANDLE_WATCH_THRESHOLD: u32 = 1_000;
 
-/// Năm trang của cửa sổ Trình quản lý tác vụ.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
     #[default]
@@ -60,15 +51,11 @@ impl Page {
     }
 }
 
-/// Ba kiểu xem của trang Tiến trình.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ViewMode {
-    /// Gộp theo app như thẻ Máy tính, bấm mở ra xem tiến trình con.
     #[default]
     Grouped,
-    /// Cây cha con thật trên toàn hệ thống.
     Tree,
-    /// Danh sách phẳng từng tiến trình.
     Flat,
 }
 
@@ -111,7 +98,6 @@ impl SortDir {
     }
 }
 
-/// Năm mức ưu tiên an toàn (cố ý không có Thời gian thực / Realtime).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProcPriority {
     Idle,
@@ -170,7 +156,6 @@ pub enum SigInfo {
     Unknown,
 }
 
-/// Thông tin nặng đọc lười trên luồng nền khi người dùng chọn một dòng.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcInspect {
     pub key: ProcKey,
@@ -186,7 +171,6 @@ pub enum InspectState {
     Ready(ProcInspect),
 }
 
-/// Một tiến trình do `platform` đọc trong lần chụp 1 giây.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskProc {
     pub pid: u32,
@@ -321,7 +305,6 @@ pub struct PerfSnapshot {
     pub gpus: Vec<GpuPerf>,
 }
 
-/// Năm số liệu tổng hợp trên dải đầu trang Tiến trình.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SummaryTick {
     pub cpu: u8,
@@ -352,7 +335,6 @@ pub struct Badges {
     pub handle_leak: bool,
 }
 
-/// Một dòng phẳng sẵn sàng cho danh sách ảo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisibleRow {
     pub key: ProcKey,
@@ -619,17 +601,14 @@ impl StartupFilter {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartupItem {
-    /// Khoá định danh ổn định để khớp dòng và đối chiếu mã số khi bật tắt qua `pilune-clean`.
     pub id: String,
     pub row_id: u64,
     pub name: String,
     pub source: StartupSource,
-    /// Đường dẫn file đích để mở vị trí file (không dùng cho việc ghi registry từ ngoài).
     pub path: String,
     pub icon: Option<Pic>,
     pub enabled: bool,
     pub missing: bool,
-    /// Đã xác nhận mất file trên ổ còn truy cập được và nguồn hỗ trợ xoá.
     pub deletable: bool,
     pub needs_admin: bool,
     pub policy_locked: bool,
@@ -726,13 +705,11 @@ pub enum Do {
     OpenWindowsTaskMgr,
     Escape,
 
-    // Trang Lịch sử.
     HistoryRange(HistoryRange),
     HistoryMetric(HistoryMetric),
     HistoryPick(Unix),
     ClearHistory,
 
-    // Trang Kết nối.
     ConnFilter(ConnFilter),
     ConnSort(ConnSortCol),
     ConnQuery(String),
@@ -744,7 +721,6 @@ pub enum Do {
     ConnCopyAddr(String),
     ConnResolve(String),
 
-    // Trang Khởi động.
     StartupFilter(StartupFilter),
     StartupQuery(String),
     StartupClearQuery,
@@ -871,7 +847,6 @@ pub struct TaskMgrState {
 
     pub procs: Vec<TaskProc>,
     pub expanded: HashSet<ProcKey>,
-    /// Trong chế độ Cây, mặc định mở sẵn toàn cây; chỉ lưu các nút người dùng đã bấm gập.
     pub tree_collapsed: HashSet<ProcKey>,
     pub selected: HashSet<ProcKey>,
     pub active: Option<ProcKey>,
@@ -879,7 +854,6 @@ pub struct TaskMgrState {
     pub detail_open: bool,
     pub inspect: InspectState,
     pub context_menu: Option<ContextMenu>,
-    /// Chỗ con trỏ lúc bấm phải, theo toạ độ cửa sổ, để menu mở ngay cạnh con trỏ.
     pub menu_at: Option<(f32, f32)>,
     pub header_menu: bool,
     pub confirm_kill: Option<ConfirmKill>,
@@ -896,14 +870,12 @@ pub struct TaskMgrState {
     handle_trends: HashMap<ProcKey, HandleTrend>,
     deferred: Option<PendingSnapshot>,
 
-    // Trang Lịch sử.
     pub history: HistoryStore,
     pub history_loaded: bool,
     pub history_range: HistoryRange,
     pub history_metric: HistoryMetric,
     pub history_selected_ts: Option<Unix>,
 
-    // Trang Kết nối.
     pub connections: Vec<ConnEntry>,
     pub conn_loaded: bool,
     pub conn_filter: ConnFilter,
@@ -917,7 +889,6 @@ pub struct TaskMgrState {
     pub dns_cache: HashMap<String, DnsLookup>,
     conn_visible: Vec<usize>,
 
-    // Trang Khởi động.
     pub startup: Vec<StartupItem>,
     pub startup_loaded: bool,
     pub startup_filter: StartupFilter,
@@ -1046,7 +1017,6 @@ fn cmp_metrics(a: &SortMetrics<'_>, b: &SortMetrics<'_>, col: SortCol, dir: Sort
         .then_with(|| a.key.pid.cmp(&b.key.pid))
 }
 
-/// Dựng bản đồ cha hợp lệ (không vòng lặp, không cha đã chết, không cha PID tái sử dụng).
 fn build_parent_forest(procs: &[TaskProc], same_app_only: bool) -> Vec<Option<usize>> {
     let mut by_pid: HashMap<u32, usize> = HashMap::with_capacity(procs.len());
     for (i, p) in procs.iter().enumerate() {
@@ -1059,7 +1029,6 @@ fn build_parent_forest(procs: &[TaskProc], same_app_only: bool) -> Vec<Option<us
             None
         } else if let Some(&pi) = by_pid.get(&p.ppid) {
             let parent = &procs[pi];
-            // Cha khởi động sau con nghĩa là PID đã được Windows cấp lại cho tiến trình khác.
             if (parent.start > 0 && p.start > 0 && parent.start > p.start)
                 || (same_app_only && !same_app_proc(parent, p))
             {
@@ -1073,8 +1042,7 @@ fn build_parent_forest(procs: &[TaskProc], same_app_only: bool) -> Vec<Option<us
         parent_of.push(valid);
     }
 
-    // Phá mọi vòng lặp cha con: chọn nút khởi động sớm nhất trong vòng làm gốc cố định.
-    let mut state = vec![0u8; procs.len()]; // 0: chưa thăm, 1: đang thăm, 2: xong
+    let mut state = vec![0u8; procs.len()];
     for i in 0..procs.len() {
         if state[i] != 0 {
             continue;
@@ -1327,7 +1295,6 @@ impl TaskMgrState {
         self.handle_trends.get(&key).is_some_and(|t| t.leaking)
     }
 
-    /// Trả về `(các tiến trình có thể kết thúc trong cây, số tiến trình được bảo vệ đã bỏ qua)`.
     pub fn kill_tree_targets(&self, root: ProcKey) -> (Vec<ProcKey>, usize) {
         let Some(root_idx) = self.procs.iter().position(|p| p.key() == root) else {
             return (Vec::new(), 0);
@@ -1414,7 +1381,6 @@ impl TaskMgrState {
             }
             Data::Connections { self_pid, list } => {
                 self.self_pid = self_pid;
-                // Giữ các dòng dưới menu, trừ khi chính kết nối đó đã mất.
                 if self.header_menu || self.conn_menu.as_ref().is_some_and(|m| list.iter().any(|c| c.id == m.id)) {
                     return;
                 }
@@ -1522,7 +1488,6 @@ impl TaskMgrState {
             self.clamp_perf_target();
         }
 
-        // Cập nhật theo dõi rò rỉ handle cho tiến trình có từ 1.000 handle trở lên.
         let mut alive: HashSet<ProcKey> = HashSet::with_capacity(list.len());
         for proc in &list {
             let k = proc.key();
@@ -1552,7 +1517,6 @@ impl TaskMgrState {
             || (!self.hovered && now.saturating_sub(self.last_reorder) >= REORDER_MS);
         self.rebuild_visible(now, force_reorder);
 
-        // Nếu đang mở khung chi tiết cho một dòng vừa chọn từ thẻ Máy tính chưa có dữ liệu chi tiết.
         if self.detail_open
             && let Some(active) = self.active
             && matches!(self.inspect, InspectState::Idle)
@@ -1680,7 +1644,6 @@ impl TaskMgrState {
                     self.active = Some(key);
                 } else if ctrl {
                     if self.selected.remove(&key) {
-                        // Chi tiết và nút Kết thúc phải cùng trỏ vào lựa chọn còn lại.
                         self.active = self.visible.iter().map(|r| r.key).find(|k| self.selected.contains(k));
                     } else {
                         self.selected.insert(key);
@@ -1793,8 +1756,6 @@ impl TaskMgrState {
             Do::KillSelected => {
                 self.context_menu = None;
                 let mut candidates: Vec<ProcKey> = self.selected.iter().copied().collect();
-                // Dòng gốc Theo app đại diện cho cả nhóm, kể cả khi đang thu gọn.
-                // Dùng cùng cách nhóm với giao diện để loại app khác và phiên độc lập.
                 if self.view == ViewMode::Grouped && !candidates.is_empty() {
                     let parents = build_parent_forest(&self.procs, true);
                     for (i, proc) in self.procs.iter().enumerate() {
@@ -2612,7 +2573,6 @@ impl TaskMgrState {
             }
         }
 
-        // Khi đang lọc, giữ nút khớp và mọi tổ tiên của nó.
         let keep: Vec<bool> = if filtering {
             let mut k = vec![false; self.procs.len()];
             for (i, proc_item) in self.procs.iter().enumerate() {
@@ -2906,7 +2866,6 @@ mod tests {
         let mut fx = Vec::new();
         tm.on_data(1_000, snap(vec![p1.clone(), p2.clone(), p3.clone()], true), &mut fx);
 
-        // 1. Theo app (mặc định): 100 và 101 cùng Code.exe gộp thành 1 dòng (tổng CPU 8%, RAM 500 MB), 102 là dòng riêng.
         assert_eq!(tm.view, ViewMode::Grouped);
         assert_eq!(tm.rows().len(), 2);
         let code_row = tm.rows().iter().find(|r| r.key == p1.key()).unwrap();
@@ -2915,20 +2874,17 @@ mod tests {
         assert_eq!(code_row.ram, 500 * MB);
         assert!(code_row.has_children);
 
-        // Mở rộng nhóm Code.exe -> hiện thêm con 101 ở độ sâu 1.
         tm.on_do(1_100, "", Do::ToggleExpand(p1.key()), &mut fx);
         assert_eq!(tm.rows().len(), 3);
         let child_row = tm.rows().iter().find(|r| r.key == p2.key()).unwrap();
         assert_eq!(child_row.depth, 1);
 
-        // 2. Cây: 100 là cha của cả 101 (Code.exe) lẫn 102 (node.exe).
         tm.on_do(1_200, "", Do::ViewMode(ViewMode::Tree), &mut fx);
         let root_tree = tm.rows().iter().find(|r| r.key == p1.key()).unwrap();
         assert_eq!(root_tree.depth, 0);
         assert!(root_tree.has_children);
         assert!(tm.rows().iter().any(|r| r.key == p3.key() && r.depth == 1));
 
-        // 3. Danh sách phẳng: đủ cả 3 tiến trình ở depth 0.
         tm.on_do(1_300, "", Do::ViewMode(ViewMode::Flat), &mut fx);
         assert_eq!(tm.rows().len(), 3);
         assert!(tm.rows().iter().all(|r| r.depth == 0 && !r.has_children));
@@ -2936,7 +2892,6 @@ mod tests {
 
     #[test]
     fn tree_handles_cycles_dead_parents_and_reused_pids_safely() {
-        // Vòng lặp 10 -> 11 -> 10, cha đã chết 20 (ppid 9999 không tồn tại), và PID tái sử dụng (cha 30 sinh SAU con 31).
         let a = mk_proc(10, 11, 1000, "CycleA", "a.exe");
         let b = mk_proc(11, 10, 1100, "CycleB", "b.exe");
         let orphan = mk_proc(20, 9999, 1200, "Orphan", "orphan.exe");
@@ -2952,12 +2907,9 @@ mod tests {
             &mut fx,
         );
 
-        // Không được treo vòng lặp vô hạn; mọi nút phải xuất hiện đúng 1 lần.
         assert_eq!(tm.rows().len(), 5);
-        // `old_child` có start 2000 < `reused_parent` start 5000 nên phải là gốc (depth 0), không phải con của 30.
         let child_row = tm.rows().iter().find(|r| r.key == old_child.key()).unwrap();
         assert_eq!(child_row.depth, 0);
-        // `orphan` cha đã chết cũng ở depth 0.
         let orphan_row = tm.rows().iter().find(|r| r.key == orphan.key()).unwrap();
         assert_eq!(orphan_row.depth, 0);
     }
@@ -2983,31 +2935,24 @@ mod tests {
         tm.on_do(1_000, "", Do::ViewMode(ViewMode::Flat), &mut fx);
         tm.on_data(1_000, snap(vec![a.clone(), b.clone()], true), &mut fx);
 
-        // Mặc định CPU giảm dần: Beta trước.
         assert_eq!(tm.rows()[0].key, b.key());
-        // Bấm CPU lần nữa: đảo chiều tăng dần -> Alpha trước.
         tm.on_do(1_100, "", Do::Sort(SortCol::Cpu), &mut fx);
         assert_eq!(tm.sort_dir, SortDir::Asc);
         assert_eq!(tm.rows()[0].key, a.key());
 
-        // Đổi cột sang RAM -> giảm dần: Alpha trước.
         tm.on_do(1_200, "", Do::Sort(SortCol::Ram), &mut fx);
         assert_eq!(tm.sort_dir, SortDir::Desc);
         assert_eq!(tm.rows()[0].key, a.key());
 
-        // Ổ đĩa -> Beta trước.
         tm.on_do(1_300, "", Do::Sort(SortCol::Disk), &mut fx);
         assert_eq!(tm.rows()[0].key, b.key());
 
-        // Mạng -> Alpha trước.
         tm.on_do(1_400, "", Do::Sort(SortCol::Net), &mut fx);
         assert_eq!(tm.rows()[0].key, a.key());
 
-        // GPU -> Beta trước.
         tm.on_do(1_500, "", Do::Sort(SortCol::Gpu), &mut fx);
         assert_eq!(tm.rows()[0].key, b.key());
 
-        // Tên -> tăng dần mặc định: Alpha trước, bấm nữa đảo chiều Beta trước.
         tm.on_do(1_600, "", Do::Sort(SortCol::Name), &mut fx);
         assert_eq!(tm.sort_dir, SortDir::Asc);
         assert_eq!(tm.rows()[0].key, a.key());
@@ -3032,27 +2977,22 @@ mod tests {
         tm.on_do(1_000, "", Do::ViewMode(ViewMode::Flat), &mut fx);
         tm.on_data(1_000, snap(vec![p1.clone(), p2.clone()], false), &mut fx);
 
-        // Không dấu vẫn khớp "Trình duyệt".
         tm.on_do(1_100, "", Do::Query("trinh duyet".into()), &mut fx);
         assert_eq!(tm.rows().len(), 1);
         assert_eq!(tm.rows()[0].key, p1.key());
 
-        // Tìm theo PID.
         tm.on_do(1_200, "", Do::Query("4120".into()), &mut fx);
         assert_eq!(tm.rows().len(), 1);
         assert_eq!(tm.rows()[0].key, p1.key());
 
-        // Tìm theo đường dẫn.
         tm.on_do(1_300, "", Do::Query("phanmem".into()), &mut fx);
         assert_eq!(tm.rows().len(), 1);
         assert_eq!(tm.rows()[0].key, p1.key());
 
-        // Tìm theo cổng `:5173`.
         tm.on_do(1_400, "", Do::Query(":5173".into()), &mut fx);
         assert_eq!(tm.rows().len(), 1);
         assert_eq!(tm.rows()[0].key, p2.key());
 
-        // Cổng không ai giữ -> rỗng.
         tm.on_do(1_500, "", Do::Query(":9999".into()), &mut fx);
         assert!(tm.rows().is_empty());
     }
@@ -3131,28 +3071,23 @@ mod tests {
             &mut fx,
         );
 
-        // Chọn dòng đầu, Shift+bấm dòng thứ 4 -> chọn cả 4.
         tm.on_do(1_100, "", Do::RowClick { key: root.key(), ctrl: false, shift: false }, &mut fx);
         tm.on_do(1_200, "", Do::RowClick { key: other.key(), ctrl: false, shift: true }, &mut fx);
         assert_eq!(tm.selected.len(), 4);
 
-        // Ctrl+bấm dòng `other` -> bỏ chọn `other`, còn 3.
         tm.on_do(1_300, "", Do::RowClick { key: other.key(), ctrl: true, shift: false }, &mut fx);
         assert_eq!(tm.selected.len(), 3);
         assert!(!tm.selected.contains(&other.key()));
 
-        // Bấm Delete lần 1: tạo xác nhận (bỏ qua dwm.exe được bảo vệ -> 2 mục tắt, 1 mục bỏ qua), chưa gửi Kill.
         tm.on_do(1_400, "", Do::KillSelected, &mut fx);
         assert!(fx.is_empty());
         let conf = tm.confirm_kill.as_ref().expect("phải hiện xác nhận");
         assert_eq!(conf.targets.len(), 2);
         assert_eq!(conf.skipped_protected, 1);
 
-        // Hết 3 giây -> huỷ xác nhận.
         tm.tick(1_400 + KILL_CONFIRM_MS);
         assert!(tm.confirm_kill.is_none());
 
-        // Bấm Delete hai lần trong 3 giây -> phát Effect::TaskMgr(Ask::Kill(..)) không có dwm.
         tm.on_do(5_000, "", Do::KillSelected, &mut fx);
         assert!(fx.is_empty());
         tm.on_do(6_500, "", Do::KillSelected, &mut fx);
@@ -3162,7 +3097,6 @@ mod tests {
         ));
         fx.clear();
 
-        // Kết thúc cả cây của `root`: đếm đủ 2 tiến trình tắt được và bỏ qua 1 tiến trình được bảo vệ (dwm).
         tm.on_do(7_000, "", Do::KillTree(root.key()), &mut fx);
         let tree_conf = tm.confirm_kill.as_ref().unwrap();
         assert!(tree_conf.tree);
@@ -3220,7 +3154,6 @@ mod tests {
         tm.on_data(1_000, snap(vec![p1.clone(), p2.clone()], false), &mut fx);
         assert_eq!(tm.rows()[0].key, p1.key());
 
-        // Giữ Ctrl -> danh sách đóng băng dù có snapshot mới sau hơn 3 giây với p2 vượt lên.
         tm.on_do(1_200, "", Do::SetFreeze(true), &mut fx);
         let mut p2_hot = p2.clone();
         p2_hot.cpu = 95.0;
@@ -3228,7 +3161,6 @@ mod tests {
         assert_eq!(tm.rows()[0].key, p1.key());
         assert!((tm.rows()[1].cpu - 5.0).abs() < 0.01, "khi giữ Ctrl danh sách phải đứng yên hoàn toàn");
 
-        // Thả Ctrl -> áp snapshot đã đệm ngay.
         tm.on_do(6_200, "", Do::SetFreeze(false), &mut fx);
         assert_eq!(tm.rows()[0].key, p2.key());
         assert!((tm.rows()[0].cpu - 95.0).abs() < 0.01);
@@ -3247,18 +3179,15 @@ mod tests {
         tm.on_data(1_000, snap(vec![p1.clone(), p2.clone()], false), &mut fx);
         assert_eq!(tm.rows()[0].key, p1.key());
 
-        // Trong vòng 3 giây -> số đổi tại chỗ nhưng thứ tự giữ nguyên.
         p2.cpu = 80.0;
         tm.on_data(2_500, snap(vec![p1.clone(), p2.clone()], false), &mut fx);
         assert_eq!(tm.rows()[0].key, p1.key());
         assert!((tm.rows()[1].cpu - 80.0).abs() < 0.01);
 
-        // Quá 3 giây nhưng chuột đang ở trên bảng -> vẫn giữ thứ tự.
         tm.on_do(3_000, "", Do::HoverTable(true), &mut fx);
         tm.on_data(5_000, snap(vec![p1.clone(), p2.clone()], false), &mut fx);
         assert_eq!(tm.rows()[0].key, p1.key());
 
-        // Rời chuột -> nhịp kế tiếp xếp lại đúng.
         tm.on_do(5_500, "", Do::HoverTable(false), &mut fx);
         tm.on_data(6_000, snap(vec![p1.clone(), p2.clone()], false), &mut fx);
         assert_eq!(tm.rows()[0].key, p2.key());
@@ -3270,7 +3199,6 @@ mod tests {
         let mut fx = Vec::new();
         let mut p = mk_proc(500, 0, 100, "Leaky", "leaky.exe");
 
-        // Tăng đều mỗi phút từ 2.000 lên 6.000 trong 11 phút.
         for minute in 0..=10u64 {
             p.handles = 2_000 + (minute as u32) * 400;
             tm.on_data(1_000 + minute * 60_000, snap(vec![p.clone()], false), &mut fx);
@@ -3295,7 +3223,7 @@ mod tests {
         tm.on_do(1_000, "", Do::ViewMode(ViewMode::Flat), &mut fx);
         tm.on_data(1_000, snap(list, false), &mut fx);
 
-        let vw = tm.virtual_window(408.0); // 12 dòng * 34 px
+        let vw = tm.virtual_window(408.0);
         assert_eq!(vw.total, 2_000);
         assert_eq!(vw.total_h, 2_000.0 * ROW_H);
         assert_eq!(vw.start, 0);
@@ -3303,7 +3231,6 @@ mod tests {
         assert!(vw.thumb_h >= 24.0 && vw.thumb_h < 408.0);
         assert_eq!(vw.thumb_y, 0.0);
 
-        // Cuộn tới cuối danh sách -> hiện đúng dòng cuối 1999 và thanh cuộn chạm đáy.
         tm.on_do(1_100, "", Do::ScrollTo(999_999.0), &mut fx);
         let vw_end = tm.virtual_window(408.0);
         assert_eq!(vw_end.scroll_px, vw_end.max_scroll);
@@ -3316,7 +3243,6 @@ mod tests {
     fn entry_points_start_search_sys_taskmgr_and_hotkey_work() {
         let mut app = App::new(Config::default(), Saved::default());
 
-        // Start: gõ "task manager", "tiến trình", "tác vụ", "quản lý tác vụ" đều ra Setting::TaskManager.
         let src = search::Source {
             apps: &[],
             repos: &[],
@@ -3335,18 +3261,15 @@ mod tests {
             );
         }
 
-        // Win+X / Sys::TaskManager mở cửa sổ mới thay vì taskmgr.exe.
         let fx = app.on(100, Msg::Do(0, Action::Sys(Sys::TaskManager)));
         assert!(app.taskmgr.is_some());
         assert!(!fx.contains(&Effect::Sys(Sys::TaskManager)));
         assert!(fx.contains(&Effect::TaskMgr(Ask::Watch(WatchMode::Active { page: Page::Processes }))));
 
-        // Đóng cửa sổ -> giải phóng trạng thái và ngừng theo dõi hoàn toàn.
         let fx_close = app.on(200, Msg::Do(0, Action::TaskMgr(Do::Close)));
         assert!(app.taskmgr.is_none());
         assert!(fx_close.contains(&Effect::TaskMgr(Ask::Watch(WatchMode::Off))));
 
-        // Phím Ctrl+Shift+Esc mở, bấm lần nữa khi đang ở trước thì thu nhỏ.
         let fx_hot = app.on(300, Msg::Do(0, Action::Hot(Hot::TaskManager)));
         assert!(app.taskmgr.is_some());
         assert!(app.taskmgr_up);
@@ -3355,11 +3278,9 @@ mod tests {
         let fx_min = app.on(400, Msg::Do(0, Action::TaskMgr(Do::ToggleHotkey { foreground: true })));
         assert!(fx_min.contains(&Effect::TaskMgr(Ask::Minimize)));
 
-        // Menu "Mở Task Manager của Windows" phát Effect::Sys(Sys::TaskManager).
         let fx_win = app.on(500, Msg::Do(0, Action::TaskMgr(Do::OpenWindowsTaskMgr)));
         assert!(fx_win.contains(&Effect::Sys(Sys::TaskManager)));
 
-        // Mở rộng từ thẻ Tiến trình giữ đúng dòng đang chọn và đóng thẻ.
         app.on(600, Msg::Do(0, Action::TaskMgr(Do::Close)));
         app.on(650, Msg::Do(0, Action::Open(Place::Card(Card::Machine(Tab::Procs)))));
         let picked = ProcKey { pid: 4120, start: 10_000 };
@@ -3434,7 +3355,6 @@ mod tests {
             state: ConnState::Udp,
         };
 
-        // Nạp kết nối KHÔNG bao giờ được tự phát yêu cầu tra tên miền.
         tm.on_data(
             200,
             Data::Connections {
@@ -3446,7 +3366,6 @@ mod tests {
         assert!(!fx.iter().any(|e| matches!(e, Effect::TaskMgr(Ask::ResolveHost(_)))));
         assert_eq!(tm.conn_rows().len(), 3);
 
-        // Kết nối mới không đẩy dòng đang mở menu xuống dưới.
         let first = tm.connections[tm.conn_rows()[0]].id;
         tm.on_do(201, "", Do::ConnContextMenu { id: first, row_idx: 0 }, &mut fx);
         let mut added = c_listen.clone();
@@ -3461,16 +3380,13 @@ mod tests {
             self_pid: 99999, list: vec![c_listen.clone(), c_estab, c_udp],
         }, &mut fx);
 
-        // Lọc "Đang nghe" -> TCP Listen + UDP.
         tm.on_do(210, "", Do::ConnFilter(ConnFilter::Listen), &mut fx);
         assert_eq!(tm.conn_rows().len(), 2);
 
-        // Lọc "Đang nối" -> chỉ TCP Established.
         tm.on_do(220, "", Do::ConnFilter(ConnFilter::Established), &mut fx);
         assert_eq!(tm.conn_rows().len(), 1);
         assert_eq!(tm.connections[tm.conn_rows()[0]].id, 2);
 
-        // Lọc "Tất cả", tìm theo cổng, địa chỉ IPv6, tên không dấu.
         tm.on_do(230, "", Do::ConnFilter(ConnFilter::All), &mut fx);
         tm.on_do(240, "", Do::ConnQuery(":5173".into()), &mut fx);
         assert_eq!(tm.conn_rows().len(), 1);
@@ -3485,12 +3401,10 @@ mod tests {
         assert_eq!(tm.connections[tm.conn_rows()[0]].id, 2);
         tm.on_do(265, "", Do::ConnClearQuery, &mut fx);
 
-        // Bấm "Mở http://localhost:5173" phát Effect::OpenUrl.
         fx.clear();
         tm.on_do(270, "", Do::ConnOpenLocalhost(5173), &mut fx);
         assert!(fx.contains(&Effect::OpenUrl("http://localhost:5173".into())));
 
-        // Bấm "Tra tên" mới phát Ask::ResolveHost, nhận kết quả cập nhật dns_cache.
         fx.clear();
         tm.on_do(280, "", Do::ConnResolve("2606:4700:4700::1111".into()), &mut fx);
         assert!(fx.contains(&Effect::TaskMgr(Ask::ResolveHost("2606:4700:4700::1111".into()))));
@@ -3508,12 +3422,11 @@ mod tests {
             Some(&DnsLookup::Resolved("one.one.one.one".into()))
         );
 
-        // Kết thúc tiến trình từ trang Kết nối phải tuân luật cũ (chặn tiến trình trọng yếu, đòi xác nhận).
         fx.clear();
-        tm.on_do(300, "", Do::ConnKill(3), &mut fx); // critical svchost -> chặn.
+        tm.on_do(300, "", Do::ConnKill(3), &mut fx);
         assert!(tm.confirm_kill.as_ref().is_some_and(|c| c.targets.is_empty() && c.skipped_protected == 1) && fx.is_empty());
 
-        tm.on_do(310, "", Do::ConnKill(1), &mut fx); // lần 1 -> hiện xác nhận.
+        tm.on_do(310, "", Do::ConnKill(1), &mut fx);
         assert!(tm.confirm_kill.is_some());
         assert!(fx.is_empty());
         tm.on_do(320, "", Do::ConfirmKillNow, &mut fx);
@@ -3572,12 +3485,10 @@ mod tests {
         tm.on_data(150, Data::Startup(items), &mut fx);
         assert_eq!(tm.startup_rows().len(), 3);
 
-        // Lọc Đang tắt.
         tm.on_do(160, "", Do::StartupFilter(StartupFilter::Disabled), &mut fx);
         assert_eq!(tm.startup_rows().len(), 1);
         assert!(tm.startup[tm.startup_rows()[0]].missing);
 
-        // Tìm không dấu.
         tm.on_do(170, "", Do::StartupFilter(StartupFilter::All), &mut fx);
         tm.on_do(180, "", Do::StartupQuery("cong cu cu".into()), &mut fx);
         assert_eq!(tm.startup_rows().len(), 1);
@@ -3605,7 +3516,6 @@ mod tests {
         tm.on_data(191, Data::StartupDeleted { ids: vec![old], failed: 1 }, &mut fx);
         assert!(fx.contains(&Effect::TaskMgr(Ask::LoadStartup)));
 
-        // Bật tắt mục hợp lệ phát Ask::ToggleStartup; mục policy_locked bị bỏ qua.
         fx.clear();
         tm.on_do(200, "", Do::StartupToggle("store:Locked:Task1".into()), &mut fx);
         assert!(fx.is_empty());
@@ -3636,12 +3546,10 @@ mod tests {
         assert!(crate::config::DEFAULT.contains("history = true"));
         assert!(!crate::config::parse("[task_manager]\nhistory = false\n").unwrap().task_manager.history);
 
-        // Xoá lịch sử từ Cài đặt -> Riêng tư khi cửa sổ Trình quản lý tác vụ đang đóng vẫn phải phát Ask::ClearHistory.
         assert!(app.taskmgr.is_none());
         let fx = app.on(100, Msg::Do(0, Action::TaskMgr(Do::ClearHistory)));
         assert!(fx.contains(&Effect::TaskMgr(Ask::ClearHistory)));
 
-        // Mở trang Lịch sử -> yêu cầu LoadHistory và tạm dừng vòng 1 giây.
         app.on(200, Msg::Do(0, Action::TaskMgr(Do::Open { select: None })));
         let fx_hist = app.on(210, Msg::Do(0, Action::TaskMgr(Do::Page(Page::History))));
         assert!(fx_hist.contains(&Effect::TaskMgr(Ask::LoadHistory)));

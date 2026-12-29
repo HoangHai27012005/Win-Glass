@@ -1,4 +1,3 @@
-//! Không ghi đường dẫn hoặc nội dung OCR vào nhật ký.
 use pilune_core::{snap::SnapEvent, t};
 use std::path::{Path, PathBuf};
 use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
@@ -32,7 +31,6 @@ fn title(raw: &str) -> Option<String> {
     }
 }
 fn move_new(src: &Path, dst: &Path) -> bool {
-    // SAFETY: Hai chuỗi UTF-16 còn sống, MoveFileW không ghi đè.
     unsafe { MoveFileW(&HSTRING::from(src), &HSTRING::from(dst)).is_ok() }
 }
 fn apply(path: &Path, name: &str) -> Option<PathBuf> {
@@ -70,7 +68,6 @@ fn rename(path: &Path) -> Result<PathBuf, String> {
     ))?;
     apply(path, &name).ok_or_else(|| t!("Giữ nguyên tên ảnh", "Image name unchanged").into())
 }
-/// Chỉ gọi ngay sau khi lưu ảnh do Pilune tạo. Dùng cùng một kết quả OCR cho cả hai bản.
 pub fn name_saved(
     saved: &Path,
     history: Option<&Path>,

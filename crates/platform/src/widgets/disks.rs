@@ -1,5 +1,3 @@
-//! Nguồn ổ đĩa: danh sách ổ và dung lượng trống; chỉ đọc tốc độ đọc/ghi và phần trăm bận khi thẻ mở.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -21,7 +19,6 @@ use windows::core::HSTRING;
 use super::{Ctx, Source};
 use crate::worker::PollHandle;
 
-/// Hỏi dung lượng ổ mỗi 15 nhịp (30 giây).
 const DRIVE_TICKS: u32 = 15;
 
 struct DisksSource {
@@ -73,7 +70,6 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
         if let Some((t, prev)) = prev_perf.replace((now, curr.clone())) {
             let secs = now.duration_since(t).as_secs_f64();
             if let Some(mut act) = disk_activity_delta(&prev, &curr, secs) {
-                // Làm tròn 0,1% để số chưa đổi không gửi lại Event.
                 act.busy = (act.busy * 10.0).round() / 10.0;
                 if last_act != Some(act) {
                     last_act = Some(act);
@@ -88,7 +84,6 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
 
 pub(crate) fn system_drive() -> String {
     let mut buf = [0u16; 260];
-    // SAFETY: Bộ đệm UTF-16 đủ lớn cho đường dẫn Windows.
     let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
     if len >= 2 && len <= buf.len() {
         let s = String::from_utf16_lossy(&buf[..2]);
@@ -99,7 +94,6 @@ pub(crate) fn system_drive() -> String {
 
 fn read_drives() -> Vec<Drive> {
     let sys = system_drive();
-    // SAFETY: Hàm chỉ trả mặt nạ bit 26 ký tự ổ đĩa.
     let mask = unsafe { GetLogicalDrives() };
     let mut out = Vec::new();
     for i in 0..26u8 {
@@ -108,18 +102,15 @@ fn read_drives() -> Vec<Drive> {
         }
         let letter = format!("{}:", (b'A' + i) as char);
         let root = HSTRING::from(format!("{letter}\\"));
-        // SAFETY: `root` là chuỗi UTF-16 kết thúc NUL hợp lệ.
         let kind = unsafe { GetDriveTypeW(&root) };
         if kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE {
             continue;
         }
         let (mut free, mut total) = (0u64, 0u64);
-        // SAFETY: Con trỏ đầu ra hợp lệ và sống hết lời gọi.
         if unsafe { GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None) }.is_err() || total == 0 {
             continue;
         }
         let mut label_buf = [0u16; 64];
-        // SAFETY: Bộ đệm nhãn hợp lệ suốt lời gọi.
         let label = if unsafe { GetVolumeInformationW(&root, Some(&mut label_buf), None, None, None, None) }.is_ok() {
             let end = label_buf.iter().position(|&c| c == 0).unwrap_or(label_buf.len());
             String::from_utf16_lossy(&label_buf[..end]).trim().to_string()
@@ -145,7 +136,6 @@ struct FileHandle(HANDLE);
 
 impl Drop for FileHandle {
     fn drop(&mut self) {
-        // SAFETY: Handle mở từ `CreateFileW`, chỉ đóng một lần.
         unsafe {
             let _ = CloseHandle(self.0);
         }
@@ -156,12 +146,10 @@ fn read_disk_perf(letters: &[&str]) -> Vec<(u32, PerfRow)> {
     let mut out: Vec<(u32, PerfRow)> = Vec::new();
     for letter in letters {
         let root = HSTRING::from(format!("{letter}\\"));
-        // SAFETY: `root` hợp lệ; chỉ hỏi hiệu năng với ổ cố định.
         if unsafe { GetDriveTypeW(&root) } != DRIVE_FIXED {
             continue;
         }
         let device = HSTRING::from(format!(r"\\.\{letter}"));
-        // SAFETY: Mở thiết bị với `dwDesiredAccess = 0` (chỉ đọc metadata/IOCTL không cần quyền quản trị).
         let Ok(handle) = (unsafe {
             CreateFileW(
                 &device,
@@ -178,7 +166,6 @@ fn read_disk_perf(letters: &[&str]) -> Vec<(u32, PerfRow)> {
         let handle = FileHandle(handle);
         let mut perf = DISK_PERFORMANCE::default();
         let mut returned = 0u32;
-        // SAFETY: Bộ đệm đầu ra đúng kích thước `DISK_PERFORMANCE`, không có đầu vào.
         let ok = unsafe {
             DeviceIoControl(
                 handle.0,
@@ -196,7 +183,6 @@ fn read_disk_perf(letters: &[&str]) -> Vec<(u32, PerfRow)> {
             continue;
         }
         let id = perf.StorageDeviceNumber;
-        // Hai phân vùng trên cùng một ổ vật lý dùng chung `StorageDeviceNumber`, chỉ giữ một.
         if out.iter().any(|(seen, _)| *seen == id) {
             continue;
         }

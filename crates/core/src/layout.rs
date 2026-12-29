@@ -1,6 +1,3 @@
-//! Bố cục cửa sổ: xếp nhanh các cửa sổ của một màn hình, và nhớ chỗ đứng của mọi cửa sổ thành bố cục có tên.
-//! Ở đây chỉ tính toán, `platform::arrange` mới chạm vào cửa sổ thật.
-
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;
@@ -8,14 +5,11 @@ use crate::data::{AppEntry, MonitorId, Ms, Rect, WindowId};
 use crate::msg::Effect;
 use crate::search;
 
-/// Khe giữa hai cửa sổ và giữa cửa sổ với mép, tính ở tỉ lệ 100 %.
 pub const GAP: f32 = 8.0;
 pub const MAX_LAYOUTS: usize = 12;
-/// Chờ app vừa mở hiện cửa sổ.
 const WAIT_MS: Ms = 10_000;
 const FEEDBACK_MS: Ms = 1_500;
 
-/// Phần của vùng làm việc: trái, trên, rộng, cao, đều từ 0 tới 1.
 pub type Cell = [f32; 4];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +32,6 @@ impl Grid {
         }
     }
 
-    /// Cửa sổ dùng gần nhất vào ô đầu tiên.
     pub fn cells(self) -> &'static [Cell] {
         const T: f32 = 1.0 / 3.0;
         match self {
@@ -50,7 +43,6 @@ impl Grid {
     }
 }
 
-/// Chỗ của một ô trên màn hình, chừa `gap` px ở mép và giữa các ô.
 pub fn place(cell: Cell, work: Rect, gap: i32) -> Rect {
     let (w, h) = ((work.w - gap) as f32, (work.h - gap) as f32);
     let at = |v: f32, room: f32| (v * room).round() as i32;
@@ -59,13 +51,11 @@ pub fn place(cell: Cell, work: Rect, gap: i32) -> Rect {
     Rect { x: work.x + gap + x0, y: work.y + gap + y0, w: x1 - x0 - gap, h: y1 - y0 - gap }
 }
 
-/// Đổi chỗ đứng thật ra phần của vùng làm việc, để màn hình khác cỡ vẫn dùng lại được.
 pub fn cell_of(r: Rect, work: Rect) -> Cell {
     let (w, h) = (work.w.max(1) as f32, work.h.max(1) as f32);
     [(r.x - work.x) as f32 / w, (r.y - work.y) as f32 / h, r.w as f32 / w, r.h as f32 / h]
 }
 
-/// Chỗ thật của một phần vùng làm việc, luôn nằm trong vùng đó.
 pub fn rect_of(cell: Cell, work: Rect) -> Rect {
     let size = |v: f32, room: i32| ((v * room as f32).round() as i32).clamp(1, room.max(1));
     let (w, h) = (size(cell[2], work.w), size(cell[3], work.h));
@@ -73,7 +63,6 @@ pub fn rect_of(cell: Cell, work: Rect) -> Rect {
     Rect { x: work.x + at(cell[0], work.w, w), y: work.y + at(cell[1], work.h, h), w, h }
 }
 
-/// Giữ nguyên nếu còn kéo được thanh tiêu đề, kể cả khi khung trải qua hai màn hình.
 pub fn on_screen(r: Rect, works: &[Rect]) -> Rect {
     let overlap = |x: i32, w: i32, a: i32, b: i32| (x + w).min(a + b) - x.max(a);
     let distance = |m: &&Rect| {
@@ -89,19 +78,15 @@ pub fn on_screen(r: Rect, works: &[Rect]) -> Rect {
     Rect { x: r.x.clamp(m.x, m.x + m.w - w), y: r.y.clamp(m.y, m.y + m.h - h), w, h }
 }
 
-/// Chỗ đứng của một cửa sổ.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spot {
     pub monitor: MonitorId,
     pub cell: Cell,
-    /// Đang phóng to hết màn hình.
     pub max: bool,
 }
 
-/// Một cửa sổ trong bố cục đã lưu. Không giữ tên cửa sổ.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Seat {
-    /// Mã băm của [`AppEntry::id`]: file lưu không được chứa đường dẫn của người dùng.
     pub app: String,
     pub spot: Spot,
 }
@@ -110,18 +95,13 @@ pub struct Seat {
 pub struct Layout {
     pub id: u32,
     pub name: String,
-    /// Cửa sổ dùng gần nhất đứng trước.
     pub seats: Vec<Seat>,
 }
 
-/// Phần chỉ sống trong RAM.
 #[derive(Default)]
 pub struct State {
-    /// Vừa xếp xong, còn đưa về chỗ cũ được.
     pub undo: bool,
-    /// Tên đang chờ đọc chỗ đứng của các cửa sổ.
     saving: Option<String>,
-    /// Chỗ dành cho cửa sổ của app vừa mở, và hạn chờ.
     waiting: Option<(Vec<Seat>, Ms)>,
 }
 
@@ -134,26 +114,20 @@ pub enum Do {
     Remove(u32),
 }
 
-/// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
-    /// Đọc chỗ đứng, trả lời bằng [`crate::msg::Event::Spots`].
     Read(Vec<WindowId>),
-    /// Xếp các cửa sổ này, dùng gần nhất đứng trước, vào các ô của màn hình.
     Grid(Grid, MonitorId, Vec<WindowId>),
-    /// `false` là thêm vào lần xếp trước, để hoàn tác một lần là về hết.
     Put(Vec<(WindowId, Spot)>, bool),
     Undo,
 }
 
-/// Cửa sổ đang hiện, dùng gần nhất đứng trước, kèm app của nó.
 fn shown(apps: &[AppEntry]) -> Vec<(&AppEntry, WindowId, MonitorId)> {
     let mut all: Vec<_> = apps.iter().flat_map(|a| a.windows.iter().filter(|w| !w.minimized).map(move |w| (a, w))).collect();
     all.sort_by_key(|(_, w)| std::cmp::Reverse((w.active, w.used)));
     all.into_iter().map(|(a, w)| (a, w.id, w.monitor)).collect()
 }
 
-/// Ghép chỗ đã lưu với cửa sổ đang mở của đúng app đó. Trả cả những chỗ chưa có cửa sổ.
 fn seat(seats: &[Seat], apps: &[AppEntry], taken: &[WindowId]) -> (Vec<(WindowId, Spot)>, Vec<Seat>) {
     let mut put: Vec<(WindowId, Spot)> = Vec::new();
     let mut left = Vec::new();
@@ -173,12 +147,10 @@ fn seat(seats: &[Seat], apps: &[AppEntry], taken: &[WindowId]) -> (Vec<(WindowId
 }
 
 impl App {
-    /// Số cửa sổ đang hiện trên một màn hình.
     pub fn windows_on(&self, monitor: MonitorId) -> usize {
         self.apps.iter().flat_map(|a| &a.windows).filter(|w| !w.minimized && w.monitor == monitor).count()
     }
 
-    /// App của một chỗ đã lưu, nếu máy còn app đó.
     pub fn seat_app(&self, seat: &Seat) -> Option<&str> {
         let ids = self.apps.iter().map(|a| a.id.as_str()).chain(self.start.apps.iter().map(|a| a.id.as_str()));
         ids.into_iter().find(|id| search::trace(id) == seat.app)
@@ -221,7 +193,6 @@ impl App {
                 let (put, left) = seat(&l.seats, &self.apps, &[]);
                 let mut opened = Vec::new();
                 for s in &left {
-                    // Mỗi app mở một lần: cửa sổ thứ hai của nó thường do chính nó mở lại.
                     if let Some(app) = self.seat_app(s).map(str::to_string)
                         && !opened.contains(&app)
                     {
@@ -243,7 +214,6 @@ impl App {
         }
     }
 
-    /// Đã đọc xong chỗ đứng của các cửa sổ cho bố cục đang lưu.
     pub(crate) fn layout_read(&mut self, now: Ms, spots: Vec<(WindowId, Spot)>, fx: &mut Vec<Effect>) {
         let Some(name) = self.layout.saving.take() else { return };
         let owner = |id: WindowId| self.apps.iter().find(|a| a.windows.iter().any(|w| w.id == id));
@@ -252,7 +222,6 @@ impl App {
         if seats.is_empty() {
             return;
         }
-        // Trùng tên là lưu đè, để cập nhật một bố cục đã có.
         match self.saved.layouts.iter_mut().find(|l| l.name == name) {
             Some(l) => l.seats = seats,
             None => {
@@ -264,7 +233,6 @@ impl App {
         self.state.pill.show_said(now, crate::t!("Đã nhớ bố cục", "Layout saved").into(), FEEDBACK_MS);
     }
 
-    /// Danh sách cửa sổ vừa đổi: app đang chờ hiện ra thì đưa vào chỗ của nó.
     pub(crate) fn layout_apps(&mut self, now: Ms, before: &[WindowId], fx: &mut Vec<Effect>) {
         let Some((seats, until)) = self.layout.waiting.take() else { return };
         if now > until {
@@ -313,7 +281,6 @@ mod tests {
     fn a_spot_survives_a_change_of_screen() {
         let r = Rect { x: 100, y: 148, w: 900, h: 600 };
         assert_eq!(rect_of(cell_of(r, WORK), WORK), r);
-        // Màn hình nhỏ hơn: vẫn nằm trọn bên trong.
         let small = Rect { x: 1920, y: 0, w: 1280, h: 672 };
         let far = Rect { x: 1700, y: 900, w: 900, h: 600 };
         let got = rect_of(cell_of(far, WORK), small);
@@ -365,7 +332,6 @@ mod tests {
         let kept = serde_json::to_string(&app.saved.layouts).unwrap();
         assert!(kept.contains("Viết code") && !kept.contains("Bí mật") && !kept.contains("users"), "{kept}");
 
-        // `term` đã đóng nhưng còn ghim: mở lại, và cửa sổ mới của nó về đúng chỗ.
         app.on(3, Msg::Event(Event::Apps(vec![entry(r"c:\users\an\code.exe", &[(1, 5)]), entry("term", &[])])));
         let fx = app.on(4, Msg::Do(0, Action::Layout(Do::Use(1))));
         assert!(fx.contains(&Effect::Launch("term".into())));

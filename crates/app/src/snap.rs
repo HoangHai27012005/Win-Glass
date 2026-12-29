@@ -1,5 +1,3 @@
-//! Cửa sổ lớp phủ chụp màn hình (chọn vùng + vẽ chú thích trực tiếp) và cửa sổ ghim ảnh nổi trên màn hình.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -39,7 +37,6 @@ const VK_S: u16 = 0x53;
 const VK_Y: u16 = 0x59;
 const VK_Z: u16 = 0x5A;
 
-/// Kết quả khi phiên chụp khép lại.
 pub enum SnapOut {
     Cancel,
     Copy(Bitmap),
@@ -54,7 +51,6 @@ struct OverlayState {
     hwnd: HWND,
     shots: Vec<MonitorShot>,
     sel: SelectionState,
-    /// Ảnh vùng đã cắt trước khi vẽ chú thích (tạo đúng một lần khi vào `Phase::Editing`).
     base_crop: Option<Bitmap>,
     editor: Editor,
     drawing: bool,
@@ -103,7 +99,6 @@ thread_local! {
     static PINS: RefCell<HashMap<isize, PinState>> = RefCell::new(HashMap::new());
 }
 
-/// Cửa sổ chụp đang mở. Khi thả (`Drop`), toàn bộ ảnh các màn hình và cửa sổ được giải phóng ngay.
 pub struct SnapOverlay {
     hwnd: HWND,
     back: HWND,
@@ -120,14 +115,12 @@ impl SnapOverlay {
         let monitors = shots.iter().map(|s| s.info.clone()).collect();
         let mut sel = SelectionState::new(monitors, windows);
         let mut pt = POINT::default();
-        // SAFETY: Chỉ đọc vị trí con trỏ hiện tại để khởi tạo kính lúp và cửa sổ dưới trỏ.
         if unsafe { GetCursorPos(&mut pt) }.is_ok() {
             sel.pointer_move(pt.x, pt.y);
         }
         Self::open_with(shots, sel, None, ink, accent, true, on_done)
     }
 
-    /// Khởi tạo phiên chụp đầy đủ bộ nhớ và cửa sổ nhưng không hiện/cướp focus (dùng cho test đo bộ nhớ).
     pub fn start_hidden(
         shots: Vec<MonitorShot>,
         windows: Vec<WindowBox>,
@@ -140,7 +133,6 @@ impl SnapOverlay {
         Self::open_with(shots, sel, None, ink, accent, false, on_done)
     }
 
-    /// Mở lại một ảnh đã chụp (từ pill hoặc thẻ lịch sử) ngay trong chế độ vẽ chú thích.
     pub fn reopen(
         bitmap: Bitmap,
         monitor: MonitorInfo,
@@ -149,7 +141,6 @@ impl SnapOverlay {
         on_done: impl Fn(SnapOut) + 'static,
     ) -> windows::core::Result<Self> {
         let mr = monitor.rect;
-        // Nền tối một màn hình đặt ảnh chụp ở chính giữa để có chỗ cho thanh công cụ bên dưới.
         let mut bg = vec![0u8; (mr.w.max(1) as usize) * (mr.h.max(1) as usize) * 4];
         for p in bg.as_chunks_mut::<4>().0 {
             p.copy_from_slice(&[24, 24, 28, 255]);
@@ -184,7 +175,6 @@ impl SnapOverlay {
             return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
         }
 
-        // SAFETY: Đăng ký lớp cửa sổ lớp phủ một lần, tạo cửa sổ phủ toàn bộ màn hình ảo theo pixel thật.
         unsafe {
             let hinst = GetModuleHandleW(None)?.into();
             CLASS.call_once(|| {
@@ -246,9 +236,7 @@ impl SnapOverlay {
 
 impl Drop for SnapOverlay {
     fn drop(&mut self) {
-        // Giải phóng ngay toàn bộ ảnh màn hình trong TLS trước khi huỷ cửa sổ.
         ACTIVE.set(None);
-        // SAFETY: Cửa sổ thuộc luồng giao diện hiện tại; trả focus về cửa sổ trước đó nếu còn mở.
         unsafe {
             if IsWindow(Some(self.hwnd)).as_bool() {
                 let _ = DestroyWindow(self.hwnd);
@@ -273,13 +261,11 @@ fn client_to_virtual(lp: LPARAM, bounds: Rect) -> (i32, i32) {
 }
 
 fn key_down(vk: u16) -> bool {
-    // SAFETY: Chỉ đọc bit cao của trạng thái phím phụ trên luồng sự kiện.
     unsafe { GetKeyState(i32::from(vk)) < 0 }
 }
 
 fn paint_overlay(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
-    // SAFETY: Vẽ từng màn hình bằng một lệnh `SetDIBitsToDevice` top-down để không nhấp nháy.
     unsafe {
         let hdc = BeginPaint(hwnd, &mut ps);
         ACTIVE.with_borrow_mut(|slot| {
@@ -348,7 +334,6 @@ unsafe fn blit_bitmap(hdc: windows::Win32::Graphics::Gdi::HDC, x: i32, y: i32, b
         },
         ..Default::default()
     };
-    // SAFETY: `bmp.px` chứa đúng `w * h * 4` byte 32bpp top-down khớp `info`.
     unsafe {
         let _ = SetDIBitsToDevice(
             hdc,
@@ -368,7 +353,6 @@ unsafe fn blit_bitmap(hdc: windows::Win32::Graphics::Gdi::HDC, x: i32, y: i32, b
 }
 
 fn repaint(hwnd: HWND) {
-    // SAFETY: Yêu cầu vẽ lại vùng khách không xoá nền.
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
@@ -438,7 +422,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     IDC_CROSS
                 }
             });
-            // SAFETY: Đặt con trỏ chuẩn của Windows theo vùng đang trỏ.
             unsafe {
                 if let Ok(cur) = LoadCursorW(None, cursor_id) {
                     SetCursor(Some(cur));
@@ -505,7 +488,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             });
             match act {
                 Some(Action::CaptureAndPaint(h)) => {
-                    // SAFETY: Giữ chuột trong lúc kéo vùng chọn hoặc kéo hình vẽ.
                     unsafe { SetCapture(hwnd) };
                     repaint(h);
                 }
@@ -516,7 +498,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            // SAFETY: Trả chuột sau khi nhả nút kéo.
             let _ = unsafe { ReleaseCapture() };
             let need = ACTIVE.with_borrow_mut(|slot| {
                 let st = slot.as_mut()?;
@@ -568,7 +549,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let ctrl = key_down(VK_CONTROL.0);
             let shift = key_down(VK_SHIFT.0);
 
-            // Khi đang gõ chữ trên ảnh: Enter xác nhận chữ, Esc huỷ ô chữ, Backspace xoá ký tự cuối.
             let typing = ACTIVE.with_borrow(|s| s.as_ref().is_some_and(|st| st.editor.typing.is_some()));
             if typing {
                 if vk == VK_ESCAPE.0 {
@@ -647,11 +627,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         _ => {}
     }
-    // SAFETY: Chuyển tiếp thông điệp khác cho Windows.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
-
-// ---- Ghim ảnh nổi lên màn hình ----
 
 static NEXT_PIN_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -676,7 +653,6 @@ impl PinState {
     }
 }
 
-/// Một ảnh đã ghim nổi trên mọi cửa sổ. Kéo chuột trái để dời, bấm `×`, chuột phải hoặc `Esc` để đóng.
 pub struct PinnedSnap {
     pub id: u64,
     hwnd: HWND,
@@ -694,7 +670,6 @@ impl PinnedSnap {
         let w = bitmap.w.max(1) as i32;
         let h = bitmap.h.max(1) as i32;
 
-        // SAFETY: Đăng ký lớp cửa sổ ghim một lần rồi tạo cửa sổ nổi không viền theo đúng cỡ ảnh.
         unsafe {
             let hinst = GetModuleHandleW(None)?.into();
             CLASS.call_once(|| {
@@ -754,7 +729,6 @@ impl Drop for PinnedSnap {
         PINS.with_borrow_mut(|map| {
             map.remove(&(self.hwnd.0 as isize));
         });
-        // SAFETY: Huỷ cửa sổ ghim của chính luồng giao diện này.
         unsafe {
             if IsWindow(Some(self.hwnd)).as_bool() {
                 let _ = DestroyWindow(self.hwnd);
@@ -779,7 +753,6 @@ fn draw_pin_frame(st: &PinState) -> Bitmap {
             out.px[i..i + 4].copy_from_slice(&bgr);
         }
     }
-    // Nút đóng tròn ở góc trên phải khi ảnh đủ lớn.
     if w >= 48 && h >= 48 {
         let cr = st.close_rect();
         let cx = cr.x as f32 + cr.w as f32 * 0.5;
@@ -808,7 +781,6 @@ unsafe extern "system" fn pin_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            // SAFETY: Vẽ ảnh ghim bằng một lần `SetDIBitsToDevice` top-down.
             unsafe {
                 let hdc = BeginPaint(hwnd, &mut ps);
                 PINS.with_borrow(|map| {
@@ -830,7 +802,6 @@ unsafe extern "system" fn pin_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 let Some(st) = map.get_mut(&key) else { return };
                 if let Some((start_cur, start_win)) = st.dragging {
                     let mut cur = POINT::default();
-                    // SAFETY: Đọc vị trí con trỏ màn hình khi đang kéo cửa sổ ghim.
                     if unsafe { GetCursorPos(&mut cur) }.is_ok() {
                         move_to = Some((start_win.x + cur.x - start_cur.x, start_win.y + cur.y - start_cur.y));
                     }
@@ -843,7 +814,6 @@ unsafe extern "system" fn pin_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 }
             });
             if let Some((nx, ny)) = move_to {
-                // SAFETY: Dời cửa sổ ghim của chính luồng này theo con trỏ kéo.
                 unsafe {
                     let _ = SetWindowPos(hwnd, None, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
@@ -863,10 +833,8 @@ unsafe extern "system" fn pin_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 }
                 let mut cur = POINT::default();
                 let mut wr = windows::Win32::Foundation::RECT::default();
-                // SAFETY: Đọc vị trí chuột và cửa sổ hiện tại để kéo đi.
                 if unsafe { GetCursorPos(&mut cur).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() } {
                     st.dragging = Some((cur, POINT { x: wr.left, y: wr.top }));
-                    // SAFETY: Giữ chuột trong suốt lúc kéo cửa sổ ghim.
                     unsafe { SetCapture(hwnd) };
                 }
                 None
@@ -877,7 +845,6 @@ unsafe extern "system" fn pin_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            // SAFETY: Trả chuột sau khi kéo xong.
             let _ = unsafe { ReleaseCapture() };
             PINS.with_borrow_mut(|map| {
                 if let Some(st) = map.get_mut(&key) {
@@ -918,6 +885,5 @@ unsafe extern "system" fn pin_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         _ => {}
     }
-    // SAFETY: Chuyển tiếp thông điệp khác cho Windows.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }

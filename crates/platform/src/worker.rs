@@ -1,5 +1,3 @@
-//! Luồng nền dùng chung. Mọi việc đọc lặp lại đều chạy trong cùng một nhịp 2 giây.
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
@@ -36,7 +34,6 @@ struct Shared {
     waits: std::sync::atomic::AtomicU32,
 }
 
-// Luồng chỉ giữ hàng đợi. Chủ cuối cùng đánh thức nó để thoát sau các việc đã nhận.
 struct Owner {
     queue: Arc<Shared>,
 }
@@ -51,14 +48,11 @@ impl Drop for Owner {
 #[derive(Clone)]
 pub struct Worker(Arc<Owner>);
 
-/// Bỏ nguồn là nhả ngay dữ liệu của nó, kể cả khi đang khoá máy.
-/// Một lượt đã bắt đầu vẫn được chạy xong bên ngoài khoá hàng đợi.
 pub struct PollHandle {
     _job: Arc<Mutex<dyn FnMut() + Send>>,
     _worker: Worker,
 }
 
-/// Chạy một việc có thể đứng chờ rất lâu trên luồng riêng của nó.
 pub fn aside(job: impl FnOnce() + Send + 'static) {
     let spawned = thread::Builder::new().name("private".into()).spawn(move || {
         let _com = crate::icons::ComGuard::init();
@@ -75,14 +69,11 @@ impl Worker {
         Self(Arc::new(Owner { queue: shared }))
     }
 
-    /// Xếp một việc ngắn vào hàng đợi của luồng nền.
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
         self.0.queue.state.lock().unwrap().jobs.push_back(Box::new(job));
         self.0.queue.wake.notify_one();
     }
 
-    /// Xếp một việc lâu, ví dụ chạy công cụ bên ngoài. Các việc lâu chạy lần lượt trên một luồng riêng,
-    /// luồng đó tự hết khi không còn việc.
     pub fn slow(&self, job: impl FnOnce() + Send + 'static) {
         let mut st = self.0.queue.state.lock().unwrap();
         st.slow.push_back(Box::new(job));
@@ -92,14 +83,11 @@ impl Worker {
         }
     }
 
-    /// Chạy `job` ngay lần đầu, rồi lặp lại sau mỗi `every` nhịp 2 giây.
     #[must_use]
     pub fn every(&self, every: u32, job: impl FnMut() + Send + 'static) -> PollHandle {
         self.register(every, false, job)
     }
 
-    /// Chỉ lấy số liệu khi còn thấy thanh. Các việc như tải file và nhắc lịch
-    /// vẫn chạy khi chơi game, trừ lúc máy khoá hoặc tắt màn hình.
     #[must_use]
     pub(crate) fn on_bar(&self, every: u32, job: impl FnMut() + Send + 'static) -> PollHandle {
         self.register(every, true, job)
@@ -117,7 +105,6 @@ impl Worker {
         PollHandle { _job: h, _worker: self.clone() }
     }
 
-    /// Khoá máy hoặc tắt màn hình thì dừng mọi việc lặp. Việc trong hàng đợi vẫn chạy.
     pub fn pause(&self, on: bool) {
         self.0.queue.state.lock().unwrap().paused = on;
         self.0.queue.wake.notify_one();
@@ -134,7 +121,6 @@ impl Worker {
 }
 
 fn run(s: &Shared) {
-    // Mọi nguồn dùng chung mốc. Chờ thẳng tới nhịp có việc gần nhất.
     let start = Instant::now();
     loop {
         let mut st = s.state.lock().unwrap();
@@ -144,7 +130,6 @@ fn run(s: &Shared) {
                 break;
             }
             if st.closed { return; }
-            // Việc lặp mới thêm chạy ngay, không chờ hết nhịp.
             if st.refresh_bar {
                 for p in &mut st.polls {
                     if p.bar_only { p.due = 0; }
@@ -173,7 +158,6 @@ fn run(s: &Shared) {
             continue;
         }
         let tick = start.elapsed().as_secs() / TICK.as_secs();
-        // Lấy ra khỏi khoá để việc lặp gọi lại `Worker` được.
         let bar_hidden = st.bar_hidden;
         let mut polls = std::mem::take(&mut st.polls);
         drop(st);
@@ -213,7 +197,6 @@ pub(crate) fn measure_poll<T>(name: &str, per_min: u64, n: u64, mut job: impl Fn
         let mut k = FILETIME::default();
         let mut u = FILETIME::default();
         let mut cycles = 0;
-        // SAFETY: Chỉ đo luồng thử hiện tại, mọi đầu ra còn sống tới hết lời gọi.
         unsafe {
             let h = GetCurrentThread();
             GetThreadTimes(h, &mut FILETIME::default(), &mut FILETIME::default(), &mut k, &mut u).unwrap();

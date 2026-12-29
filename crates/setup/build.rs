@@ -1,6 +1,3 @@
-//! Nhúng icon, thông tin phiên bản từ `crates/app/pilune.res`, manifest `asInvoker`, và bật cờ
-//! `pilune_bundle` khi có đủ hai biến môi trường `PILUNE_EXE` và `PILUNE_CLEAN_EXE`.
-
 use std::path::Path;
 
 fn main() {

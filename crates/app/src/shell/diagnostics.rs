@@ -1,4 +1,3 @@
-//! On-demand report. Never include device labels, radio names, log text or paths.
 use std::fmt::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -49,7 +48,6 @@ fn gpu_id(desc: &DXGI_ADAPTER_DESC1) -> String {
 
 fn graphics() -> windows::core::Result<Vec<String>> {
     let mut ids = Vec::new();
-    // SAFETY: The factory and adapters stay alive until their descriptors have been copied.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
         while let Ok(adapter) = factory.EnumAdapters1(ids.len() as u32) {
@@ -83,10 +81,8 @@ pub(super) fn collect(screens: &[Screen]) -> String {
         n => lang::LANGUAGES.get(usize::from(n - 2)).map_or("unknown", |v| v.0),
     };
     let build = pilune_platform::widgets::windows_build().map_or_else(|| "unknown".into(), |v| v.to_string());
-    // SAFETY: The language query takes no pointers. Power status is read only on success.
     let ui = unsafe { GetUserDefaultUILanguage() };
     let mut power = SYSTEM_POWER_STATUS::default();
-    // SAFETY: The output buffer is valid for the entire call.
     let battery = unsafe { GetSystemPowerStatus(&mut power) }.inspect_err(record).ok()
         .filter(|_| power.BatteryFlag != 255).map(|_| power.BatteryFlag & 128 == 0);
     let location = match AppCapability::Create(&HSTRING::from("location"))

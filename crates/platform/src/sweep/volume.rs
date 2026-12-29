@@ -1,4 +1,3 @@
-//! Dọn ổ đĩa bằng các trình dọn có sẵn của Windows qua COM.
 use super::guard::{Cancel, stopped};
 use windows::{
     Win32::{
@@ -22,7 +21,6 @@ impl IEmptyVolumeCacheCallBack_Impl for Progress_Impl {
         self.ScanProgress(0, 0, &PCWSTR::null())
     }
 }
-/// Hỏi dung lượng, `purge` thì dọn luôn và trả về phần đã lấy lại.
 pub fn run(name: &'static str, purge: bool, cancel: &Cancel) -> u64 {
     if stopped(cancel) {
         return 0;
@@ -31,7 +29,6 @@ pub fn run(name: &'static str, purge: bool, cancel: &Cancel) -> u64 {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches\{name}"
     ));
     let drive = HSTRING::from(format!("{}\\", crate::widgets::disks::system_drive()));
-    // SAFETY: STA dùng riêng trên luồng nền. Tên lấy từ bảng cố định, giữ khoá và callback tới Deactivate.
     unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
             return 0;

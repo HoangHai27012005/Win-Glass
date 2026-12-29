@@ -1,5 +1,3 @@
-//! So ảnh Control Center với mockup, và các máy thiếu phần cứng.
-
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
 use pilune_core::control::Awake;
@@ -59,13 +57,11 @@ fn pages_match_the_mockup() {
     for (name, page) in [
         ("cc-main", ControlPage::Main),
         ("cc-wifi", ControlPage::Wifi),
-        // Trang Bluetooth mới có quét và ghép đôi, kiểm hai ngôn ngữ ở anh_pin_bluetooth.rs.
         ("cc-sound", ControlPage::Sound),
         ("cc-display", ControlPage::Display),
     ] {
         let app = app(&ink, page);
         let (node, laid) = view(&ink, &app, page);
-        // Wi-Fi ghi "có mật khẩu" thay cho "mạng riêng". Ô pin có thêm dấu % và mũi tên mở danh sách.
         let edge = if matches!(name, "cc-wifi" | "cc-main") { 1.5 } else { 1.0 };
         let result = compare_with(name, &paint(&ink, &node, &laid, 1.0), Diff { mean: 7.5, edge });
         println!("{name}: {:.2}x{:.2} {result:?}", laid.rect.w, laid.rect.h);
@@ -226,7 +222,6 @@ fn power_page_shows_plans_only_when_multiple_and_saves_preview() {
         save_png(&paint(&ink, &main_node, &main_laid, 1.0), &dir.join("cc-all-adjusted.png")).unwrap();
     }
 
-    // Máy chỉ có một kế hoạch -> ẩn phần "Kế hoạch nguồn".
     app.control.plans.truncate(1);
     let (node1, laid1) = view(&ink, &app, ControlPage::Power);
     let text1 = words(&node1, &laid1);
@@ -237,7 +232,6 @@ fn power_page_shows_plans_only_when_multiple_and_saves_preview() {
     }
 }
 
-/// Các trạng thái của trang Wi-Fi mockup không có: mở chi tiết, gõ mật khẩu, đang nối, mạng mở không vào được.
 #[test]
 fn wifi_details_and_password() {
     let ink = Ink::new().unwrap();
@@ -270,7 +264,6 @@ fn wifi_details_and_password() {
     run("wifi-connecting", &|a| a.control.wifi_ui.joining = Some(join(true, None)));
     let wrong = run("wifi-sai", &|a| a.control.wifi_ui.joining = Some(join(false, Some("Sai mật khẩu, gõ lại"))));
     assert!(wrong.contains("Sai mật khẩu") && !wrong.contains("matkhau123"));
-    // Windows không cho biết gì thì ẩn dòng, không để ô trống.
     let bare = run("wifi-missing", &|a| {
         a.control.wifi_ui.more = true;
         a.control.wifi.as_mut().unwrap().about = Some(Default::default());

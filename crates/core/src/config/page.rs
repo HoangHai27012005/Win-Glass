@@ -1,5 +1,3 @@
-//! Cùng một danh sách khoá dùng cho dấu thay đổi, đặt lại và hoàn tác.
-//! Không đụng tới mật khẩu, tài khoản, tệp cá nhân hay quyền quản trị.
 use super::{Config, table_mut};
 use crate::settings::Tab;
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -59,8 +57,6 @@ pub fn changed(tab: Tab, cfg: &Config) -> Vec<Field> {
     fields
 }
 
-// Luồng ghi lấy giá trị trong lúc giữ khoá tệp. Chỉ giữ các khoá đã bỏ,
-// không sao chép toàn bộ cấu hình hoặc ghi đè thay đổi mới khi hoàn tác.
 type Backup = Vec<(Field, Item)>;
 
 #[derive(Clone, Default)]

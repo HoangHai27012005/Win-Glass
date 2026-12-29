@@ -1,10 +1,3 @@
-//! Tiện ích đặt được lên thanh, có sẵn hay từ plugin.
-//!
-//! Mọi tiện ích cùng tạo ra một [`Face`]: phần nhỏ trên thanh và các khối của thẻ. Giao diện chỉ biết vẽ [`Bit`] và
-//! [`Block`], nên thêm tiện ích mới không phải viết thêm phần vẽ. Tiện ích có sẵn tính mặt từ [`App`] ngay lúc vẽ,
-//! plugin gửi mặt của nó qua [`crate::msg::Event::Plugins`].
-
-// So hai hàm bị coi là khác nhau thì chỉ thừa một lần dựng lại, không sai hình.
 #![allow(unpredictable_function_pointer_comparisons)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -33,22 +26,16 @@ pub mod time;
 pub mod tools;
 pub use time::zones;
 
-// ---- Mặt của một tiện ích ----
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Face {
-    /// Trên thanh, từ trái sang phải. Trống thì cụm chỉ còn icon của tiện ích.
     pub chip: Vec<Bit>,
-    /// Trong thẻ, từ trên xuống. Tên tiện ích ở đầu thẻ do giao diện tự thêm.
     pub card: Vec<Block>,
 }
 
-/// Hình nhỏ. Tên icon phải có trong bộ icon của `pilune-ui`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Glyph {
     Icon(&'static str),
     Pic(Pic),
-    /// Một ô màu tròn.
     Swatch(Color),
 }
 
@@ -63,12 +50,10 @@ pub enum Tone {
     Bad,
 }
 
-/// Một mảnh trên thanh. Các phần tỉ lệ đều từ 0 tới 1.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Bit {
     Glyph(Glyph),
     Text(String, Tone),
-    /// Số hay đổi: chỉ chữ số nào đổi mới trượt.
     Number(String),
     Meter(f32),
     Ring(f32),
@@ -80,33 +65,24 @@ pub enum Bit {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Hero(Hero),
-    /// Hai tới bốn ô nhỏ trên một hàng. Nhiều hơn thì tự xuống hàng, mỗi hàng ba ô.
     Tiles(Vec<Tile>),
-    /// Tên của phần ngay dưới.
     Section(String),
     Lines(Vec<Line>),
     Chart(Chart),
-    /// Ô đậm nhạt theo ngày, cũ nhất trước, mỗi cột một tuần. Số cuối là hôm nay.
     Heat(Vec<u32>),
-    /// Hàng ngang các cột nhỏ: giờ và thời tiết, bảy ngày trong tuần, bảy đêm trăng.
     Strip(Vec<Cell>),
     Month(Month),
-    /// Mặt đồng hồ kim: giờ, phút.
     Clock(u8, u8),
     Picture(Pic),
     Note(String),
     Buttons(Vec<Button>),
-    /// Chọn một trong nhiều.
     Choices(Vec<Choice>),
-    /// Ô gõ, nhấn Enter thì gửi.
     Field(Field),
 }
 
-/// Phần lớn nhất ở đầu thẻ.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hero {
     pub mark: Mark,
-    /// Số hoặc chữ lớn, và đơn vị nhỏ ngay sau.
     pub value: String,
     pub unit: String,
     pub note: String,
@@ -117,11 +93,8 @@ pub enum Mark {
     #[default]
     None,
     Glyph(Glyph),
-    /// Vòng số liệu, chữ ở giữa.
     Ring(f32, String),
-    /// Bốn vạch như sóng điện thoại, số vạch đang sáng.
     Bars(u8),
-    /// Nửa vòng cung có chấm ở vị trí hiện tại, ví dụ mặt trời trong ngày.
     Arc(f32),
 }
 
@@ -129,7 +102,6 @@ pub enum Mark {
 pub struct Tile {
     pub value: String,
     pub label: String,
-    /// Dòng thứ ba, nhạt hơn. Trống thì không có.
     pub note: String,
 }
 
@@ -137,18 +109,14 @@ pub struct Tile {
 pub struct Line {
     pub mark: Option<Glyph>,
     pub title: String,
-    /// Dòng nhỏ dưới `title`.
     pub sub: String,
     pub value: String,
     pub tone: Tone,
-    /// Đường nhỏ đứng trước `value`.
     pub spark: Vec<f32>,
-    /// Dấu nhỏ sát trước `value`, như tia sét khi đang sạc.
     pub badge: Option<Glyph>,
     pub track: Track,
     pub end: End,
     pub action: Option<Action>,
-    /// Làm nhạt cả dòng, như việc đã xong.
     pub dim: bool,
 }
 
@@ -156,11 +124,8 @@ pub struct Line {
 pub enum Track {
     #[default]
     None,
-    /// Thanh dài nằm dưới dòng chữ.
     Under(f32),
-    /// Thanh ngắn ở cuối dòng.
     Side(f32),
-    /// Khoảng từ thấp tới cao trong thang chung, như nhiệt độ của một ngày trong tuần.
     Span(f32, f32),
 }
 
@@ -171,7 +136,6 @@ pub enum End {
     None,
     Switch(bool, Action),
     Remove(Action),
-    /// Ô tròn đánh dấu ở đầu dòng.
     Check(bool, Action),
 }
 
@@ -179,11 +143,8 @@ pub enum End {
 pub struct Chart {
     pub points: Vec<f32>,
     pub bars: bool,
-    /// Chữ dưới biểu đồ: mỗi cột một chữ, hoặc vài chữ rải từ mép này sang mép kia. Có thể trống.
     pub labels: Vec<String>,
-    /// Chỉ số cột đang chọn để tô đậm màu nhấn.
     pub picked: Option<usize>,
-    /// Hành động khi trỏ hoặc bấm vào từng cột (cùng thứ tự với `points`).
     pub actions: Option<Vec<Action>>,
 }
 
@@ -197,9 +158,7 @@ pub struct Cell {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Month {
-    /// Ví dụ "Tháng 12, 2026".
     pub title: String,
-    /// Sáu hàng, mỗi hàng bảy ngày, bắt đầu từ thứ hai.
     pub days: Vec<Day>,
     pub back: Action,
     pub next: Action,
@@ -208,13 +167,10 @@ pub struct Month {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Day {
     pub day: u8,
-    /// Dòng nhỏ dưới số ngày, ví dụ ngày âm lịch.
     pub sub: String,
-    /// Thuộc tháng khác.
     pub dim: bool,
     pub today: bool,
     pub picked: bool,
-    /// Có sự kiện.
     pub dot: bool,
     pub action: Action,
 }
@@ -223,7 +179,6 @@ pub struct Day {
 pub struct Button {
     pub label: String,
     pub action: Action,
-    /// Mỗi thẻ có tối đa một nút mang màu nhấn.
     pub main: bool,
 }
 
@@ -308,8 +263,6 @@ impl Button {
     }
 }
 
-// ---- Danh mục ----
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     Code,
@@ -344,7 +297,6 @@ impl Group {
     }
 }
 
-/// Tên một cụm trên thanh: [`Info::id`] hoặc tên thư mục plugin, xem [`intern`].
 pub type WidgetId = &'static str;
 
 pub struct Info {
@@ -353,9 +305,7 @@ pub struct Info {
     pub group: Group,
     pub icon: &'static str,
     pub about: &'static str,
-    /// Nơi nó gửi yêu cầu ra mạng. Trống là không dùng mạng.
     pub net: &'static str,
-    /// Bấm vào thì mở trang này của bảng chính thay cho thẻ riêng.
     pub page: Option<Page>,
 }
 
@@ -372,7 +322,6 @@ impl Info {
     }
 }
 
-/// Sáu cụm đầu có phần vẽ riêng, còn lại vẽ bằng [`Face`].
 pub static ALL: crate::lang::Table<Info> = crate::lang::table!(label, [
     info("wallpaper", label("Hình nền", "Wallpaper"), Group::Work, "k-image", label("Đổi hình nền từng màn hình", "Change wallpaper on each display")).net(label("openaccess-api.clevelandart.org, wallhaven.cc và máy chủ ảnh của hai trang này", "openaccess-api.clevelandart.org, wallhaven.cc and their image servers")),
     info("project", label("Dự án", "Projects"), Group::Code, "k-branch", label("Nhánh và file chưa commit của repo đang làm", "Current branch and uncommitted files")),
@@ -433,7 +382,6 @@ pub fn find(id: &str) -> Option<&'static Info> {
     ALL.iter().find(|i| i.id == id)
 }
 
-/// Các ô chỉ có trong bảng chính của pill, không đặt lên thanh được.
 pub static PILL_ONLY: crate::lang::Table<Info> = crate::lang::table!(label, [
     info("music", label("Nhạc đang phát", "Now playing"), Group::Work, "f-play", label("Bìa, tên bài và nút chuyển bài, khi có nhạc", "Cover art, song title and playback controls")),
     info("agent", label("Agent", "Agents"), Group::Code, "f-bot", label("Agent đang chạy và agent chờ bạn duyệt", "Running agents and pending approvals")).page(Page::Agents),
@@ -442,12 +390,10 @@ pub static PILL_ONLY: crate::lang::Table<Info> = crate::lang::table!(label, [
         .page(Page::Layouts),
 ]);
 
-/// Như [`find`], tính cả các ô chỉ có trong pill.
 pub fn find_tile(id: &str) -> Option<&'static Info> {
     find(id).or_else(|| PILL_ONLY.iter().find(|i| i.id == id))
 }
 
-/// Bấm vào tiện ích này thì mở gì, khi không bấm từ cụm trên thanh.
 pub fn place(id: WidgetId) -> Place {
     match id {
         "wallpaper" => Place::Card(Card::Walls(Default::default())),
@@ -459,8 +405,6 @@ pub fn place(id: WidgetId) -> Place {
     }
 }
 
-/// Tên không có trong [`ALL`] là của plugin. Giữ lại một bản sống suốt chương trình để so sánh và chép không tốn gì.
-/// Số plugin trên một máy rất ít nên phần giữ lại không đáng kể.
 pub fn intern(id: &str) -> WidgetId {
     static OTHER: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
     if let Some(i) = find_tile(id) {
@@ -475,9 +419,6 @@ pub fn intern(id: &str) -> WidgetId {
     id
 }
 
-// ---- Dữ liệu ----
-
-/// Phần tiện ích của [`App`].
 #[derive(Default)]
 pub struct Widgets {
     pub downloads: downloads::State,
@@ -488,9 +429,7 @@ pub struct Widgets {
     pub time: time::State,
     pub tools: tools::State,
     pub plugins: Vec<Plugin>,
-    /// Trang con đang chọn của từng thẻ.
     pub tab: HashMap<WidgetId, usize>,
-    /// Đã báo cho `platform` là cần đọc gì, xem [`Effect::Widgets`].
     pub(crate) wanted: (Vec<WidgetId>, Option<WidgetId>),
 }
 
@@ -500,18 +439,13 @@ pub struct Plugin {
     pub name: String,
     pub about: String,
     pub group: String,
-    /// Ảnh trong thư mục plugin, hoặc tên icon có sẵn đã qua [`intern`].
     pub icon: Option<Glyph>,
-    /// Kèm sẵn trong app, không phải người dùng thêm vào.
     pub bundled: bool,
-    /// Nơi nó gửi yêu cầu tới.
     pub hosts: Vec<String>,
-    /// Lệnh nó chạy trên máy. Trống là không chạy lệnh nào.
     pub command: String,
     pub steps: Vec<crate::plugin::SetupStep>,
     pub fields: Vec<PluginField>,
     pub login: Option<(String, LoginState)>,
-    /// Trang hướng dẫn lấy khoá.
     pub help: String,
     pub key_page: Option<String>,
     pub state: PluginState,
@@ -520,7 +454,6 @@ pub struct Plugin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginState {
-    /// Dùng phiên có sẵn qua công cụ chính thức trên máy, chỉ khi người dùng chọn.
     Local { tool: &'static str, connected: bool },
     Ready,
     Waiting,
@@ -534,24 +467,19 @@ pub struct PluginField {
     pub key: String,
     pub name: String,
     pub hint: String,
-    /// Nằm trong Credential Manager. Khi đó `value` chỉ cho biết đã có hay chưa, không phải khoá thật.
     pub secret: bool,
     pub value: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginState {
-    /// Không nằm trên thanh nên không chạy.
     Off,
-    /// Còn ô bắt buộc chưa điền.
     NeedsSetup,
     Loading,
     Ok(Unix),
-    /// Lý do ngắn, đã bỏ khoá và địa chỉ đầy đủ.
     Failed(String),
 }
 
-/// Số liệu từ `platform`.
 #[derive(Clone, Debug)]
 pub enum Data {
     Downloads(downloads::Data),
@@ -559,11 +487,9 @@ pub enum Data {
     Mail(mail::Data),
     Online(online::Data),
     Time(time::Data),
-    /// Màu vừa lấy, `None` là người dùng bỏ giữa chừng.
     Color(Option<Color>),
 }
 
-/// Việc người dùng làm trong thẻ của một tiện ích.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Tab(WidgetId, usize),
@@ -575,7 +501,6 @@ pub enum Do {
     Tools(tools::Do),
 }
 
-/// Việc `platform` phải làm cho một tiện ích.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Downloads(downloads::Ask),
@@ -585,7 +510,6 @@ pub enum Ask {
     PickColor,
 }
 
-/// Phần lưu lại qua các lần chạy.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
@@ -594,10 +518,7 @@ pub struct Kept {
     pub tools: tools::Kept,
 }
 
-// ---- Nối vào `App` ----
-
 impl App {
-    /// Mặt hiện tại của một tiện ích. `None` là không có tiện ích này.
     pub fn face(&self, id: &str) -> Option<Face> {
         if let Some(p) = self.widgets.plugins.iter().find(|p| p.id == id) {
             return Some(p.face.clone());
@@ -618,7 +539,6 @@ impl App {
             .or_else(|| self.page_face(id))
     }
 
-    /// Tiện ích mở trang của bảng chính: chỉ có phần trên thanh.
     fn page_face(&self, id: &str) -> Option<Face> {
         let muted = |s: String| Bit::Text(s, Tone::Muted);
         let plain = |s: String| Bit::Text(s, Tone::Plain);
@@ -674,20 +594,17 @@ impl App {
         self.widgets.tab.get(id).copied().unwrap_or(0)
     }
 
-    /// Tiện ích đang nằm trên thanh, bên trái trước.
     pub fn on_bar(&self) -> impl Iterator<Item = WidgetId> {
         let c = &self.config.bar;
         c.left.iter().chain(&c.right).map(|id| intern(id))
     }
 
-    /// Bảng chính (thật hoặc giả lập trong Cài đặt → Pill) đang ở trước mắt người dùng.
     fn panel_home(&self) -> bool {
         !self.away
             && (matches!(self.open.as_ref().map(|o| &o.place), Some(Place::Panel(Page::Home)))
                 || self.pill_preview_open())
     }
 
-    /// Ô này của bảng chính đang ở trước mắt người dùng.
     pub(crate) fn tile_visible(&self, id: &str) -> bool {
         self.panel_home() && self.tile_page(id) == Some(self.page_index())
     }
@@ -718,14 +635,12 @@ impl App {
         }
     }
 
-    /// Gọi sau khi xử lý mỗi tin: chỉ những tiện ích đang trên thanh hoặc đang mở thẻ mới được đọc.
     pub(crate) fn widgets_after(&mut self, fx: &mut Vec<Effect>) {
         machine::after(self, fx);
         let mut on: Vec<WidgetId> = if self.away { vec![] } else { self.on_bar().collect() };
         if self.tile_visible("file_sort") {
             on.push("file_sort");
         }
-        // Đã nối lịch thì vẫn cần đọc lịch để nhắc trên pill dù cụm Lịch không đặt trên thanh.
         if !self.away && !self.config.calendar.sources.is_empty() {
             on.push(intern("calendar"));
         }
@@ -749,7 +664,6 @@ impl App {
             Some(Place::Panel(Page::Sweep)) => Some("cleanup"),
             Some(Place::Panel(Page::Sort)) => Some("file_sort"),
             Some(Place::Card(Card::Widget(id))) if !self.away => Some(*id),
-            // Mở bảng chính (thật hay giả lập) khi đã chọn nơi xem thời tiết: bật nguồn để đọc nếu số đã cũ.
             _ if self.tile_visible("weather") && !self.config.weather.place.trim().is_empty() => {
                 Some(intern("weather"))
             }
@@ -790,12 +704,10 @@ impl App {
         }
     }
 
-    /// Mốc sớm nhất một tiện ích cần dựng lại dù không có tin nào tới.
     pub(crate) fn widgets_wake(&self, now: Ms) -> Option<Ms> {
         [time::wake(self, now), machine::wake(self, now)].into_iter().flatten().min()
     }
 
-    /// Cập nhật trạng thái định kỳ của các tiện ích (như nhắc nghỉ mắt).
     pub(crate) fn widgets_tick(&mut self, now: Ms, fx: &mut Vec<Effect>) {
         time::tick(self, now, fx);
     }
@@ -822,12 +734,10 @@ mod tests {
         use crate::msg::Msg;
 
         let mut app = App::new(Config::default(), Saved::default());
-        // Chưa chọn nơi -> mở bảng chính không bật nguồn thời tiết.
         let fx = app.on(10, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Widgets(_, Some("weather")))));
         app.on(20, Msg::Do(0, Action::Dismiss));
 
-        // Đã chọn nơi -> mở bảng chính bật `open = Some("thoi_tiet")`, đóng bảng thì trả về `None`.
         app.config.weather.place = "Hà Nội".into();
         let fx = app.on(30, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
         assert!(fx.iter().any(|e| matches!(e, Effect::Widgets(_, Some("weather")))));

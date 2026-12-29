@@ -1,6 +1,3 @@
-//! Đọc và đặt chỗ đứng của cửa sổ app khác. Mọi lệnh đổi chỗ đều gửi không chờ, nên app bị treo không kéo theo Pilune.
-//! Gọi từ luồng riêng: có lúc phải chờ cửa sổ thôi phóng to.
-
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Mutex;
@@ -17,19 +14,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT, WS_CAPTION, WS_THICKFRAME,
 };
 
-/// Màn hình theo đúng thứ tự của `Event::Monitors`: khung và tỉ lệ.
 pub type Screens = Vec<(Rect, f32)>;
 
 enum Was {
-    /// Khung đầy đủ, kể cả viền tàng hình.
     Normal(WindowId, RECT),
-    /// Đang phóng to hoặc thu nhỏ: nhớ nguyên bản ghi của Windows, trong đó có cả cỡ lúc thường.
     Placement(WindowId, WINDOWPLACEMENT),
 }
 
 #[derive(Default)]
 pub struct Arrange {
-    /// Chỗ cũ của các cửa sổ trong lần xếp gần nhất.
     undo: Mutex<Vec<Was>>,
 }
 
@@ -72,7 +65,6 @@ impl Arrange {
             undo.clear();
         }
         for &(id, spot) in list {
-            // Màn hình đã rút thì về màn hình đầu tiên.
             if let Some(work) = works.get(spot.monitor).or(works.first()) {
                 put(hwnd(id), rect_of(spot.cell, *work), spot.max, &mut undo);
             }
@@ -95,7 +87,6 @@ impl Arrange {
 }
 
 fn special(h: HWND) -> bool {
-    // SAFETY: Chỉ đọc trạng thái, handle cũ trả về false.
     zoomed(h) || unsafe { IsIconic(h).as_bool() }
 }
 
@@ -103,7 +94,6 @@ fn remember(h: HWND) -> Option<Was> {
     let id = h.0 as WindowId;
     if special(h) {
         let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        // SAFETY: Bản ghi đủ cỡ và ghi được.
         unsafe { GetWindowPlacement(h, &mut p) }.ok()?;
         Some(Was::Placement(id, p))
     } else {
@@ -115,14 +105,12 @@ fn hwnd(id: WindowId) -> HWND {
     HWND(id as *mut c_void)
 }
 
-/// Vùng làm việc thật của từng màn hình, đã trừ chỗ của thanh.
 fn works(screens: &Screens) -> Vec<Rect> {
     screens
         .iter()
         .map(|&(r, _)| {
             let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let mid = POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 };
-            // SAFETY: `info` có kích thước đúng và là vùng ghi hợp lệ.
             let ok = unsafe { GetMonitorInfoW(MonitorFromPoint(mid, MONITOR_DEFAULTTOPRIMARY), &mut info) }.as_bool();
             work_area(r, ok.then_some(info.rcWork))
         })
@@ -145,21 +133,16 @@ fn from_win(r: RECT) -> Rect {
 }
 
 fn zoomed(h: HWND) -> bool {
-    // SAFETY: Chỉ hỏi trạng thái, handle cũ thì Windows trả `false`.
     unsafe { IsZoomed(h).as_bool() }
 }
 
-/// Khung đầy đủ của cửa sổ, kể cả viền tàng hình để kéo giãn.
 fn frame(h: HWND) -> Option<RECT> {
     let mut r = RECT::default();
-    // SAFETY: `r` là vùng ghi hợp lệ. Cửa sổ đã đóng thì trả lỗi.
     unsafe { (IsWindow(Some(h)).as_bool() && !IsIconic(h).as_bool() && GetWindowRect(h, &mut r).is_ok()).then_some(r) }
 }
 
-/// Phần mắt thấy của cửa sổ.
 fn bounds(h: HWND) -> Option<RECT> {
     let mut r = RECT::default();
-    // SAFETY: Thuộc tính này trả về đúng một `RECT`.
     unsafe {
         DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).ok()?;
     }
@@ -171,22 +154,18 @@ fn visible(h: HWND) -> Option<Rect> {
     bounds(h).map(from_win)
 }
 
-/// Cửa sổ kéo giãn được và không phải app đang toàn màn hình.
 fn resizable(h: HWND, monitor: Rect) -> bool {
-    // SAFETY: Chỉ đọc kiểu của cửa sổ.
     let style = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32;
     let full = frame(h).is_none_or(|r| from_win(r) == monitor && style & WS_CAPTION.0 != WS_CAPTION.0);
     style & WS_THICKFRAME.0 != 0 && !full
 }
 
 fn show(h: HWND, how: SHOW_WINDOW_CMD) {
-    // SAFETY: Gửi không chờ. Cửa sổ quyền quản trị thì Windows từ chối và không có gì đổi.
     unsafe {
         let _ = ShowWindowAsync(h, how);
     }
 }
 
-/// Đang phóng to hoặc thu nhỏ thì đưa về cỡ thường và chờ cho xong, vì viền lúc phóng to khác lúc thường.
 fn unzoom(h: HWND) {
     if !special(h) {
         return;
@@ -202,7 +181,6 @@ fn unzoom(h: HWND) {
 
 fn set(h: HWND, r: RECT) -> bool {
     let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER;
-    // SAFETY: Chỉ gửi yêu cầu, handle cũ hoặc khác quyền thì Windows từ chối.
     unsafe { SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, flags).is_ok() }
 }
 
@@ -220,9 +198,7 @@ fn put(h: HWND, to: Rect, max: bool, undo: &mut Vec<Was>) {
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow};
     let Some(was) = remember(h) else { return };
     unzoom(h);
-    // SAFETY: Chỉ tra màn hình gần nhất, khung đích hợp lệ trong lời gọi.
     let target = unsafe { MonitorFromRect(&crate::screens::rect_to_win(to), MONITOR_DEFAULTTONEAREST) };
-    // SAFETY: Windows kiểm tra handle khi tra màn hình.
     let monitor = || unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
     let crossing = monitor() != target;
     if special(h) || !fit(h, to).is_some_and(|r| set(h, r)) {
@@ -233,7 +209,6 @@ fn put(h: HWND, to: Rect, max: bool, undo: &mut Vec<Was>) {
     }
     undo.push(was);
     if crossing {
-        // Đợi app xử lý đổi DPI rồi đo lại viền trên màn hình đích.
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(10));
             if monitor() == target {
@@ -251,7 +226,6 @@ fn put(h: HWND, to: Rect, max: bool, undo: &mut Vec<Was>) {
 
 fn restore(h: HWND, mut p: WINDOWPLACEMENT) {
     p.flags |= WPF_ASYNCWINDOWPLACEMENT;
-    // SAFETY: Bản ghi do Windows trả về cho chính cửa sổ này.
     unsafe {
         let _ = SetWindowPlacement(h, &p);
     }
@@ -270,11 +244,9 @@ mod tests {
     };
     use windows::core::w;
 
-    /// Các cửa sổ thật của chính bài thử, trong suốt và bấm xuyên qua được, chạy vòng tin ở luồng riêng như app khác.
     fn test_windows(count: i32) -> (Vec<WindowId>, u32, std::thread::JoinHandle<()>) {
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            // SAFETY: Cửa sổ của luồng này, tự huỷ khi luồng kết thúc.
             unsafe {
                 SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
                 let make = |i: i32| {
@@ -319,7 +291,6 @@ mod tests {
         let arrange = Arrange::default();
         let screens = vec![(Rect { x: 0, y: 0, w: 1200, h: 800 }, 1.0)];
         arrange.grid(Grid::Halves, 0, &ids, &screens);
-        // SAFETY: Kết thúc vòng tin của luồng thử.
         unsafe { PostThreadMessageW(tid, WM_QUIT, Default::default(), Default::default()).unwrap() };
         thread.join().unwrap();
         assert_eq!(arrange.undo.lock().unwrap().len(), 2);
@@ -327,7 +298,6 @@ mod tests {
 
     #[test]
     fn windows_go_into_the_grid_and_back() {
-        // SAFETY: Chỉ đổi cách tính toạ độ của luồng này và đọc cỡ màn hình.
         let full = unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             Rect { x: 0, y: 0, w: GetSystemMetrics(SM_CXSCREEN), h: GetSystemMetrics(SM_CYSCREEN) }
@@ -352,7 +322,6 @@ mod tests {
         settle();
         assert_eq!(seen(), before);
 
-        // Đang phóng to thì vẫn vào ô được, và hoàn tác là phóng to lại.
         show(hwnd(ids[0]), SW_MAXIMIZE);
         settle();
         arrange.put(&spots, true, &screens);
@@ -370,7 +339,6 @@ mod tests {
         arrange.undo();
         settle();
         let minimized = frame(hwnd(ids[1])).is_none();
-        // SAFETY: Kết thúc vòng tin của luồng thử.
         unsafe { PostThreadMessageW(tid, WM_QUIT, Default::default(), Default::default()).unwrap() };
         thread.join().unwrap();
         assert_eq!(restored, Some(want[1]));

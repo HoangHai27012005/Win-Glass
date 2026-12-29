@@ -1,10 +1,3 @@
-//! Bộ phát bìa album động tách sang tiến trình phụ (`pilune.exe --motion-cover`).
-//!
-//! Tiến trình phụ nạp Media Foundation theo yêu cầu, giải mã H.264 bằng CPU, đưa hình ra swap chain
-//! của WARP rồi gửi handle swap chain qua `stdout`. Tiến trình chính
-//! dùng `DuplicateHandle` + `ICompositorInterop::CreateCompositionSurfaceForHandle` tạo
-//! `CompositionSurfaceBrush`, không nạp bất kỳ DLL Media Foundation nào vào tiến trình chính.
-
 use std::ffi::c_void;
 use std::io::{self, BufRead, BufReader, Write};
 use std::mem::{ManuallyDrop, size_of};
@@ -61,13 +54,11 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WinRT::Composition::ICompositorInterop;
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, s, w};
 
-/// Đối số để `pilune.exe` chạy làm tiến trình phụ giải mã bìa động.
 pub const WORKER_ARG: &str = "--motion-cover";
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const GUARD_PID_ENV: &str = "PILUNE_GUARD_PID";
 
-/// Bộ phát bìa động chạy ngoài tiến trình chính qua `pilune.exe --motion-cover`.
 pub struct ArtPlayer {
     child: Child,
     _job: Option<OwnedHandle>,
@@ -85,8 +76,6 @@ pub struct ArtPlayer {
 }
 
 impl ArtPlayer {
-    /// Khởi chạy tiến trình phụ và yêu cầu mở `path`. Khi có khung đầu tiên (hoặc lỗi),
-    /// gọi `on_state` để luồng giao diện gọi [`Self::poll_ready`].
     pub fn open(
         path: &Path,
         playing: bool,
@@ -95,7 +84,6 @@ impl ArtPlayer {
         Self::spawn(Some(path), playing, on_state)
     }
 
-    /// Khởi tạo D3D và Media Foundation trong lúc chờ tải MP4. Chưa mở nguồn nào.
     pub fn prepare(on_state: impl Fn() + Send + Sync + 'static) -> windows::core::Result<Self> {
         Self::spawn(None, false, on_state)
     }
@@ -147,7 +135,6 @@ impl ArtPlayer {
             return Err(windows::core::Error::new(HRESULT(0x8000_4005u32 as i32), "thiếu stdout"));
         };
 
-        // Nhân bản handle tiến trình con để luồng đọc stdout có thể `DuplicateHandle` an toàn.
         let child_proc_dup = dup_current_handle(HANDLE(child.as_raw_handle()))?;
 
         let pending = Arc::new(Mutex::new(None));
@@ -172,8 +159,6 @@ impl ArtPlayer {
                     let trimmed = line.trim();
                     if let Some((seq, raw_handle, portrait)) = parse_ready_line(trimmed) {
                         let mut local = HANDLE::default();
-                        // SAFETY: `proc_guard` là handle tiến trình con còn sống; `raw_handle` là
-                        // handle DirectComposition swap chain do tiến trình con vừa cấp.
                         let dup = unsafe {
                             DuplicateHandle(
                                 HANDLE(proc_guard.as_raw_handle()),
@@ -187,8 +172,6 @@ impl ArtPlayer {
                         };
                         match dup {
                             Ok(()) if !local.is_invalid() && !local.0.is_null() => {
-                                // SAFETY: DuplicateHandle vừa tạo bản sao thuộc tiến trình này.
-                                // Tự đóng cả khi luồng đọc nhận khung muộn sau khi bảng đã bỏ bộ phát.
                                 let owned = unsafe { OwnedHandle::from_raw_handle(local.0) };
                                 *pending_t.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, owned, portrait));
                                 cb();
@@ -211,7 +194,6 @@ impl ArtPlayer {
                         *g = Some(stat.to_string());
                     }
                 }
-                // Ống stdout đóng: nếu chưa báo lỗi thì đánh dấu tiến trình phụ đã thoát.
                 failed_t.store(true, Ordering::Release);
                 cb();
             })
@@ -239,7 +221,6 @@ impl ArtPlayer {
         })
     }
 
-    /// Chuyển sang file khác trên cùng tiến trình phụ đang chạy (tránh mở tiến trình mới).
     pub fn switch(&mut self, path: &Path, playing: bool) -> bool {
         if self.failed() {
             return false;
@@ -252,8 +233,6 @@ impl ArtPlayer {
         self.send_line(&cmd)
     }
 
-    /// Gọi trên luồng giao diện: nếu tiến trình phụ đã gửi handle swap chain mới, tạo
-    /// `ICompositionSurface` và `CompositionSurfaceBrush` rồi trả về `true`.
     pub fn poll_ready(&mut self, comp: &Compositor) -> bool {
         let taken = self.pending.lock().ok().and_then(|mut g| g.take());
         let Some((seq, raw_h, portrait)) = taken else {
@@ -265,7 +244,6 @@ impl ArtPlayer {
         let local_h = HANDLE(raw_h.as_raw_handle());
         let created = (|| -> windows::core::Result<(ICompositionSurface, CompositionSurfaceBrush)> {
             let interop: ICompositorInterop = comp.cast()?;
-            // SAFETY: `local_h` là handle DirectComposition hợp lệ đã nhân bản sang tiến trình hiện tại.
             let surface = unsafe { interop.CreateCompositionSurfaceForHandle(local_h)? };
             let brush = comp.CreateSurfaceBrushWithSurface(&surface)?;
             brush.SetStretch(CompositionStretch::UniformToFill)?;
@@ -326,7 +304,6 @@ impl ArtPlayer {
         &self.path
     }
 
-    /// Hỏi tiến trình phụ báo thời điểm phát hiện tại (dùng trong bài kiểm tra).
     pub fn request_stat(&mut self) {
         let _ = self.send_line("stat\n");
     }
@@ -402,7 +379,6 @@ fn parse_ready_line(line: &str) -> Option<(u64, usize, bool)> {
 fn attach_kill_on_close_job(child: &Child) -> Option<OwnedHandle> {
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: tạo Job Object vô danh và đặt cờ tắt tiến trình con khi handle job đóng.
     let job = unsafe {
         let h = CreateJobObjectW(None, None).ok()?;
         let owned = OwnedHandle::from_raw_handle(h.0);
@@ -421,7 +397,6 @@ fn attach_kill_on_close_job(child: &Child) -> Option<OwnedHandle> {
 
 fn dup_current_handle(src: HANDLE) -> windows::core::Result<OwnedHandle> {
     let mut out = HANDLE::default();
-    // SAFETY: nhân bản handle tiến trình con trong chính tiến trình hiện tại để chia sẻ sang luồng IPC.
     unsafe {
         let me = GetCurrentProcess();
         DuplicateHandle(me, src, me, &mut out, 0, false, DUPLICATE_SAME_ACCESS)?;
@@ -429,18 +404,9 @@ fn dup_current_handle(src: HANDLE) -> windows::core::Result<OwnedHandle> {
     }
 }
 
-// ============================================================================
-// Tiến trình phụ `--motion-cover`: giải mã H.264 bằng CPU, đưa hình qua WARP
-//
-// Bộ giải mã GPU và driver đồ hoạ chiếm hơn 60 MB, trong khi clip chỉ khoảng 0,2 triệu điểm ảnh. Bộ giải mã
-// H.264 của Windows chạy một luồng CPU cùng swap chain WARP chỉ cần khoảng 16 MB và không đánh thức GPU.
-// ============================================================================
-
 const MF_VERSION: u32 = 0x0002_0070;
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-/// `COMPOSITIONOBJECT_ALL_ACCESS` trong `dcomptypes.h`.
 const SURFACE_ALL_ACCESS: u32 = 3;
-/// Trễ quá mức này (máy vừa ngủ dậy, máy quá tải) thì bỏ qua, không phát dồn để đuổi.
 const LATE: Duration = Duration::from_millis(100);
 
 enum WorkerCmd {
@@ -472,8 +438,6 @@ type CreateMemoryBuffer = unsafe extern "system" fn(u32, *mut *mut c_void) -> HR
 type CreateSample = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
 type CreateReader = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut *mut c_void) -> HRESULT;
 
-/// Các hàm Media Foundation, tra lúc chạy để `pilune.exe` không nạp sẵn DLL của chúng ở tiến trình chính.
-/// DLL ở lại tới khi tiến trình phụ thoát.
 struct Mf {
     create_buffer: CreateMemoryBuffer,
     create_sample: CreateSample,
@@ -482,7 +446,6 @@ struct Mf {
 
 impl Mf {
     fn load() -> windows::core::Result<Self> {
-        // SAFETY: nạp DLL hệ thống; các kiểu hàm khớp khai báo C trong `mfapi.h` và `mfreadwrite.h`.
         unsafe {
             let plat = LoadLibraryW(w!("mfplat.dll"))?;
             let rw = LoadLibraryW(w!("mfreadwrite.dll"))?;
@@ -501,17 +464,14 @@ impl Mf {
     fn reader(&self, path: &str) -> windows::core::Result<IMFSourceReader> {
         let url = HSTRING::from(path);
         let mut raw = ptr::null_mut();
-        // SAFETY: `url` sống suốt lời gọi; `raw` nhận một tham chiếu khi thành công.
         unsafe {
             (self.create_reader)(PCWSTR(url.as_ptr()), ptr::null_mut(), &mut raw).ok()?;
             Ok(IMFSourceReader::from_raw(raw))
         }
     }
 
-    /// Mẫu dùng lại cho mọi khung giải mã ra.
     fn sample(&self, bytes: u32) -> windows::core::Result<(IMFSample, IMFMediaBuffer)> {
         let (mut sample, mut buffer) = (ptr::null_mut(), ptr::null_mut());
-        // SAFETY: mỗi con trỏ nhận một tham chiếu khi hàm tương ứng thành công.
         unsafe {
             (self.create_sample)(&mut sample).ok()?;
             let sample = IMFSample::from_raw(sample);
@@ -523,7 +483,6 @@ impl Mf {
     }
 }
 
-/// Đổi NV12 (BT.709, dải 16–235) sang BGRA. `stride` và `rows` là cỡ thật của mặt phẳng sáng trong `src`.
 fn nv12_to_bgra(src: &[u8], stride: usize, rows: usize, w: usize, out: &mut [u8]) {
     let (luma, chroma) = src.split_at(stride * rows);
     for (y, line) in out.chunks_exact_mut(w * 4).enumerate() {
@@ -546,17 +505,14 @@ fn bgra_pairs(ys: &[u8], uvs: &[u8], line: &mut [u8]) {
     }
 }
 
-/// Như [`bgra_pairs`], mỗi lượt 16 điểm, lệch tối đa 1 mức. Trả về số điểm đã đổi.
 fn bgra_blocks(ys: &[u8], uvs: &[u8], line: &mut [u8]) -> usize {
     use std::arch::x86_64::*;
     let blocks = ys.as_chunks::<16>().0.iter().zip(uvs.as_chunks::<16>().0).zip(line.as_chunks_mut::<64>().0);
-    // SAFETY: SSE2 luôn có trên x86-64. Mỗi khối đọc đúng 16 byte ở hai nguồn và ghi đúng 64 byte.
     unsafe {
         let k = |v: i16| _mm_set1_epi16(v);
         for ((l, uv), px) in blocks {
             let l = _mm_loadu_si128(l.as_ptr().cast());
             let uv = _mm_loadu_si128(uv.as_ptr().cast());
-            // Nhân 128 trước, để `mulhi` giữ được 5 bit lẻ.
             let wide = |c, zero| _mm_slli_epi16::<7>(_mm_sub_epi16(c, k(zero)));
             let u = wide(_mm_and_si128(uv, k(255)), 128);
             let v = wide(_mm_srli_epi16::<8>(uv), 128);
@@ -588,7 +544,6 @@ fn bgra_blocks(ys: &[u8], uvs: &[u8], line: &mut [u8]) -> usize {
 
 fn warp_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let (mut device, mut context) = (None, None);
-    // SAFETY: hai biến ra sống suốt lời gọi; WARP không cần adapter hay module phần mềm.
     unsafe {
         D3D11CreateDevice(
             None,
@@ -605,7 +560,6 @@ fn warp_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     device.zip(context).ok_or_else(|| windows::core::Error::from(E_FAIL))
 }
 
-/// Một clip đang mở: đọc file, giải mã và đưa từng khung ra swap chain.
 struct Clip {
     reader: IMFSourceReader,
     decoder: IMFTransform,
@@ -615,7 +569,6 @@ struct Clip {
     chain: IDXGISwapChain1,
     handle: OwnedHandle,
     size: (usize, usize),
-    /// Bước dòng và số dòng của khung giải mã, luôn tròn 16.
     coded: (usize, usize),
     pixels: Vec<u8>,
     step: Duration,
@@ -625,7 +578,6 @@ struct Clip {
 impl Clip {
     fn open(mf: &Mf, gpu: &(ID3D11Device, ID3D11DeviceContext), path: &str) -> windows::core::Result<Self> {
         let reader = mf.reader(path)?;
-        // SAFETY: mọi đối tượng COM đều vừa tạo, dùng trên đúng luồng này.
         unsafe {
             let input = reader.GetNativeMediaType(VIDEO, 0)?;
             reader.SetCurrentMediaType(VIDEO, None, &input)?;
@@ -638,7 +590,6 @@ impl Clip {
             }
 
             let decoder: IMFTransform = CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?;
-            // Mặc định bộ giải mã mở một luồng mỗi nhân và chờ bằng vòng lặp: tốn CPU gấp bốn lần một luồng.
             decoder.cast::<ICodecAPI>()?.SetValue(&CODECAPI_AVDecNumWorkerThreads, &VARIANT::from(1i32))?;
             let attrs = decoder.GetAttributes()?;
             attrs.SetUINT32(&CODECAPI_AVDecVideoAcceleration_H264, 0)?;
@@ -685,9 +636,7 @@ impl Clip {
         }
     }
 
-    /// Chọn đầu ra NV12, trả về bước dòng và số dòng của khung.
     fn set_output(decoder: &IMFTransform) -> windows::core::Result<(usize, usize)> {
-        // SAFETY: `decoder` đã có kiểu đầu vào; hết kiểu đầu ra thì `GetOutputAvailableType` báo lỗi.
         unsafe {
             let mut i = 0;
             let kind = loop {
@@ -703,9 +652,7 @@ impl Clip {
         }
     }
 
-    /// Giải mã tới khi có một khung mới trong `buffer`.
     fn decode(&mut self) -> windows::core::Result<()> {
-        // SAFETY: các đối tượng COM thuộc `self`; `ManuallyDrop` của mẫu ra được thả đúng một lần sau mỗi lượt gọi.
         unsafe {
             let mut rewound = false;
             loop {
@@ -734,7 +681,6 @@ impl Clip {
                     rewound = false;
                 }
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                    // Bộ giải mã còn giữ 16 khung cuối. Nạp tiếp từ đầu mà không xoá để vòng lặp liền hình.
                     if rewound {
                         return Err(MF_E_END_OF_STREAM.into());
                     }
@@ -749,7 +695,6 @@ impl Clip {
         self.decode()?;
         let (stride, rows) = self.coded;
         let (w, h) = self.size;
-        // SAFETY: vùng đệm chỉ được đọc giữa `Lock` và `Unlock`, đúng độ dài mà Media Foundation báo.
         unsafe {
             let (mut data, mut len) = (ptr::null_mut(), 0);
             self.buffer.Lock(&mut data, None, Some(&mut len))?;
@@ -771,14 +716,12 @@ impl Clip {
     }
 }
 
-/// Điểm vào của tiến trình phụ `pilune.exe --motion-cover`.
 pub fn run_worker() -> ExitCode {
     let emit = |line: String| {
         let mut out = io::stdout().lock();
         let _ = out.write_all(line.as_bytes());
         let _ = out.flush();
     };
-    // SAFETY: khởi tạo COM MTA cho tiến trình phụ. Tiến trình thoát là Windows thu hồi hết, không cần gỡ.
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
         .and_then(|()| Ok((Mf::load()?, warp_device()?)));
@@ -790,7 +733,6 @@ pub fn run_worker() -> ExitCode {
         }
     };
 
-    // Luồng đọc lệnh từ stdin của tiến trình cha; ống đóng (cha chết) thì `rx` báo hết.
     let (tx, rx) = mpsc::channel();
     let args: Vec<String> = std::env::args().collect();
     if let Some(at) = args.iter().position(|a| a == WORKER_ARG)
@@ -812,7 +754,6 @@ pub fn run_worker() -> ExitCode {
     let mut clip: Option<Clip> = None;
     let (mut seq, mut playing, mut due) = (0, false, Instant::now());
     loop {
-        // Đang phát thì chỉ ngó qua hàng lệnh; đứng yên thì ngủ hẳn.
         let cmd = if playing && clip.is_some() {
             match rx.try_recv() {
                 Ok(cmd) => Some(cmd),
@@ -840,7 +781,6 @@ pub fn run_worker() -> ExitCode {
                 emit(format!("stat {at:.3} {}\n", u8::from(!playing)));
                 continue;
             }
-            // Bỏ clip cũ trước khi mở clip mới, để không giữ hai bộ giải mã cùng lúc.
             Some(WorkerCmd::Open { seq: next, play, path }) => {
                 clip = None;
                 (seq, playing, due) = (next, play, Instant::now());
@@ -912,7 +852,6 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(player.last_stat().is_some());
-        // SAFETY: Bản sao handle tiến trình thuộc bài thử, còn sống sau khi bỏ bộ phát.
         let state = || unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) };
         assert_eq!(state(), WAIT_TIMEOUT);
         let start = Instant::now();
@@ -923,7 +862,6 @@ mod tests {
 
     #[test]
     fn converts_padded_nv12_to_opaque_bgra() {
-        // Khung 2 × 2 nằm trong mặt phẳng rộng 4, cao 4: phần đệm không được lọt vào ảnh.
         let frame = |l: u8, u: u8, v: u8| {
             let mut src = vec![255u8; 4 * 4 * 3 / 2];
             for y in 0..2 {
@@ -943,7 +881,6 @@ mod tests {
 
     #[test]
     fn fast_colour_blocks_match_the_plain_formula() {
-        // Mọi cặp màu với độ sáng trải đều, gồm cả giá trị ngoài dải 16–235.
         let uvs: Vec<u8> = (0..=255u8).flat_map(|u| (0..=255u8).flat_map(move |v| [u, v])).collect();
         for shift in [0usize, 5, 11] {
             let ys: Vec<u8> = (0..uvs.len()).map(|i| (i * 17 + shift * 23 + i / 512) as u8).collect();

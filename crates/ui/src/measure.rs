@@ -1,4 +1,3 @@
-//! Đồng hồ riêng của luồng thử. Trừ thời gian khâu con khỏi khâu cha.
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -19,7 +18,6 @@ thread_local! {
 fn cycles() -> u64 {
     use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
     let mut n = 0;
-    // SAFETY: Chỉ đọc bộ đếm của luồng thử.
     unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap() };
     n
 }
@@ -57,7 +55,6 @@ pub fn take() -> BTreeMap<&'static str, (usize, Duration)> {
     STATS.with_borrow_mut(|s| std::mem::take(&mut s.totals))
 }
 
-/// Chỉ ghi tên chặng cố định và thời gian tích luỹ, không ghi đường dẫn hoặc nội dung.
 pub fn startup(stage: &'static str) {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let elapsed = START.get_or_init(Instant::now).elapsed();

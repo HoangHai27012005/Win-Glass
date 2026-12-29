@@ -1,12 +1,9 @@
-//! Đọc hạn mức AI từ kết quả dòng lệnh của từng công cụ và T3 Code.
-
 use std::collections::HashMap;
 
 use serde_json::Value;
 
 use crate::data::{Quota, QuotaKind, QuotaSource, QuotaState, QuotaWindow, Tool, Unix};
 
-/// Đọc kết quả `claude -p --input-format stream-json --output-format stream-json` sau yêu cầu `get_usage`.
 pub fn claude(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
     let objects = parse_json_objects(json);
     if objects.is_empty() {
@@ -111,7 +108,6 @@ fn claude_window(v: &Value, kind: QuotaKind) -> Option<QuotaWindow> {
     Some(QuotaWindow { kind, used, resets_at })
 }
 
-/// Đọc kết quả `codex app-server` cho yêu cầu `account/rateLimits/read`.
 pub fn codex(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
     let objects = parse_json_objects(json);
     if objects.is_empty() {
@@ -152,7 +148,6 @@ pub fn codex(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
     Err(if saw_not_signed_in { QuotaState::NotSignedIn } else { QuotaState::Unreadable })
 }
 
-/// Đọc phần cuối file phiên `.jsonl` của Codex để lấy bản ghi `rate_limits` mới nhất.
 pub fn codex_session(tail: &str, now: Unix) -> Option<Vec<Quota>> {
     for line in tail.lines().rev() {
         if !line.contains("rate_limits") {
@@ -227,7 +222,6 @@ fn codex_window(v: &Value, default_kind: QuotaKind) -> Option<QuotaWindow> {
     Some(QuotaWindow { kind, used, resets_at })
 }
 
-/// Đọc kết quả `agy usage --json`. Chỉ giữ nhóm Gemini của chính hãng, bỏ nhóm Claude/GPT.
 pub fn antigravity(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
     let objects = parse_json_objects(json);
     let Some(root) = objects.into_iter().last() else {
@@ -364,8 +358,6 @@ impl JsonLookup for Value {
     }
 }
 
-/// Trích xuất email hoặc tên tài khoản từ output văn bản của `agy login --status`.
-/// Ví dụ: `"Signed in as alice@example.com (Google OAuth)."` -> `Some("alice@example.com")`.
 pub fn extract_account_hint(status_output: &str) -> Option<String> {
     let trimmed = status_output.trim();
     if trimmed.is_empty() {
@@ -403,7 +395,6 @@ pub fn extract_account_hint(status_output: &str) -> Option<String> {
     None
 }
 
-/// Phần trăm đã dùng có tính tới mốc reset: nếu đã qua `resets_at` thì coi như đã làm mới về `0%`.
 pub fn effective_used(w: &QuotaWindow, now: Unix) -> u8 {
     if now > 0 && w.resets_at.is_some_and(|r| r <= now) {
         0
@@ -444,12 +435,6 @@ fn next_slot_label(existing: &[Quota], incoming_used: &[String]) -> String {
     }
 }
 
-/// Gộp danh sách hạn mức mới của `tool` vào danh sách đã lưu để giữ nhiều tài khoản trên cùng một máy.
-///
-/// - Khi nguồn là `T3Code`, giữ nguyên cách thay thế trực tiếp của T3 Code.
-/// - Khi chưa có tên tài khoản nào (cũ, mới lẫn `active_hint`), thay thế trực tiếp như cũ.
-/// - Khi có tên tài khoản, tài khoản vừa đọc được (`Ok`) đứng đầu; các tài khoản đã lưu khác
-///   còn lại ở trạng thái `QuotaState::Stale` kèm số liệu cũ của chúng.
 pub fn merge_tool_accounts(
     existing: &[Quota],
     tool: Tool,
@@ -502,7 +487,6 @@ pub fn merge_tool_accounts(
             assigned_names.push(q.account.clone());
             updated.push(q);
         } else {
-            // Lỗi khi đang có nhiều tài khoản đã lưu: không xoá lịch sử các tài khoản khác.
             if old_owned.is_empty() {
                 updated.push(q);
             } else {
@@ -541,7 +525,6 @@ pub fn merge_tool_accounts(
     updated
 }
 
-/// Đọc kết quả `t3 usage limits`. Không đưa `email` hay tên cá nhân vào `Quota`.
 pub fn t3(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
     let objects = parse_json_objects(json);
     let Some(root) = objects.into_iter().last() else {
@@ -560,7 +543,6 @@ pub fn t3(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
 
     let root_read_at = root.get("readAt").and_then(parse_unix_value).unwrap_or(now);
 
-    // Đếm số tài khoản theo từng công cụ để chỉ điền `account` khi có nhiều tài khoản cùng loại.
     let mut counts: HashMap<Tool, usize> = HashMap::new();
     for acc in accounts {
         let Some(driver) = acc.get("driver").and_then(Value::as_str) else { continue };
@@ -574,7 +556,6 @@ pub fn t3(json: &str, now: Unix) -> Result<Vec<Quota>, QuotaState> {
         let tool = tool_from_driver(driver);
         let id = amap.get("id").and_then(Value::as_str).unwrap_or("");
         let account = if counts.get(&tool).copied().unwrap_or(0) > 1 {
-            // Lấy phần sau dấu hai chấm của `id` (ví dụ `antigravity_2`), không bao giờ lấy `email`.
             let suffix = id.rsplit_once(':').map_or(id, |(_, s)| s);
             if suffix.contains('@') { String::new() } else { suffix.to_string() }
         } else {
@@ -724,12 +705,10 @@ fn percent_u8(v: &Value) -> Option<u8> {
     Some(n.round().clamp(0.0, 100.0) as u8)
 }
 
-/// Tên gói gọn, không lặp lại tên công cụ: "Claude Pro Subscription" thành "Pro".
 fn format_plan(s: &str) -> Option<String> {
     let s = s.trim();
     let s = s.strip_suffix("Subscription").unwrap_or(s).trim_end();
     let s = s.strip_prefix("Claude ").or_else(|| s.strip_prefix("ChatGPT ")).unwrap_or(s);
-    // "Google account" chỉ là cách đăng nhập, không phải tên gói.
     if s.is_empty() || s == "Google account" {
         return None;
     }
@@ -754,7 +733,6 @@ fn parse_unix_value(v: &Value) -> Option<Unix> {
     v.as_str().and_then(parse_iso_unix)
 }
 
-/// Đọc thời điểm ISO-8601 (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`) thành giây Unix.
 pub fn parse_iso_unix(s: &str) -> Option<Unix> {
     let s = s.trim();
     let b = s.as_bytes();
@@ -810,7 +788,6 @@ fn parse_2digits(d: [u8; 2]) -> Option<i64> {
     Some(i64::from((d[0] - b'0') * 10 + (d[1] - b'0')))
 }
 
-/// Số ngày kể từ 1970-01-01 theo công thức lịch Gregory của Howard Hinnant.
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = year - i64::from(month <= 2);
     let era = y.div_euclid(400);

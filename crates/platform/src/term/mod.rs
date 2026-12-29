@@ -92,7 +92,6 @@ impl Session {
         let wake = Arc::new(wake);
         let output_state = screen.clone();
         let notify = wake.clone();
-        // Dùng luồng ghi để canh hạn đồng bộ, không tạo luồng theo từng mã 2026.
         std::thread::Builder::new().name("pty-write".into()).spawn(move || {
             loop {
                 let deadline = output_state

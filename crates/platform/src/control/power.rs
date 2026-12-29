@@ -1,4 +1,3 @@
-//! Chế độ nguồn, thời lượng pin, Không làm phiền và ánh sáng đêm.
 use pilune_core::t;
 use crate::worker::{PollHandle, Worker};
 use pilune_core::{
@@ -70,7 +69,6 @@ impl PowerPlan {
         let emit = self.emit.clone();
         let active = self.poll.lock().unwrap().as_ref().map(|(_, _, p)| Arc::downgrade(p));
         self.worker.run(move || {
-            // Đóng thẻ ngay sau khi bấm thì lệnh vẫn phải chạy, chỉ khỏi báo lại.
             let mut quiet = None;
             match set {
                 Set::Mode(m) => {
@@ -101,7 +99,6 @@ impl PowerPlan {
             }
             if active.is_some_and(|a| a.strong_count() > 0) {
                 let mut power = read();
-                // Windows đổi ngay nhưng vài trăm mili giây sau mới ghi bản ghi mà `read` đọc.
                 power.quiet = quiet.or(power.quiet);
                 emit(Event::Power(power));
             }
@@ -111,7 +108,6 @@ impl PowerPlan {
 fn remaining(present: bool) -> Option<u32> {
     if !present { return None; }
     let mut p = SYSTEM_POWER_STATUS::default();
-    // SAFETY: Bộ đệm đúng kiểu, chỉ đọc sau khi Windows điền thành công.
     let ok = unsafe { GetSystemPowerStatus(&mut p) }.is_ok();
     (ok && p.ACLineStatus == 0 && p.BatteryFlag & 0x88 == 0 && p.BatteryLifeTime != u32::MAX)
         .then_some(p.BatteryLifeTime / 60)
@@ -124,7 +120,6 @@ fn perf_pc_no_battery() {
     let before = std::env::var_os("PILUNE_BEFORE").is_some();
     crate::worker::measure_poll("PC", 6, 100_000, || remaining(std::hint::black_box(before)));
     let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
-    // SAFETY: Bộ đệm đúng kích thước, chỉ đọc tiến trình kiểm thử.
     unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut mem).cast(), size_of_val(&mem) as u32).unwrap() };
     eprintln!("Private bytes: {}", mem.PrivateUsage);
 }
@@ -149,7 +144,6 @@ fn mode(id: GUID) -> Option<PowerMode> {
 }
 fn overlay(set: Option<PowerMode>) -> Option<PowerMode> {
     type Overlay = unsafe extern "system" fn(*mut GUID) -> u32;
-    // SAFETY: Chỉ nạp DLL hệ thống và giữ nó tới khi gọi xong các hàm nhận GUID.
     unsafe {
         let dll = LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let result = (|| {
@@ -178,15 +172,12 @@ const ROOT: PCWSTR =
 struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
-        // SAFETY: Mỗi Key sở hữu một khoá đã mở thành công.
         unsafe {
             let _ = RegCloseKey(self.0);
         }
     }
 }
-/// Đọc một bản ghi, và ghi đè khi `change` trả bản mới. Trả bản đang nằm trong registry sau đó.
 fn record(suffix: &str, change: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    // SAFETY: Mở khoá đã có, giới hạn kích thước tên và dữ liệu theo bộ đệm cấp sẵn.
     unsafe {
         let mut root = HKEY::default();
         RegOpenKeyExW(HKEY_CURRENT_USER, ROOT, None, KEY_ENUMERATE_SUB_KEYS, &mut root).ok().ok()?;
@@ -226,7 +217,6 @@ fn record(suffix: &str, change: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> Option
 const QUIET_OFF: PCWSTR = w!("Microsoft.QuietHoursProfile.Unrestricted");
 const QUIET_ON: PCWSTR = w!("Microsoft.QuietHoursProfile.PriorityOnly");
 
-/// Đang bật "Không làm phiền" ở mức nào cũng là bật.
 pub(crate) fn quiet() -> Option<bool> {
     read_quiet(&record("windows.data.donotdisturb.quiethourssettings", |_| None)?)
 }
@@ -242,7 +232,6 @@ fn read_quiet(data: &[u8]) -> Option<bool> {
     names("Microsoft.QuietHoursProfile.").then(|| !names("Profile.Unrestricted"))
 }
 
-/// Tự ghi bản ghi thì Windows không để ý, nên nhờ chính thành phần mà trang Cài đặt dùng. Không có tài liệu chính thức.
 fn set_quiet(on: bool) -> Option<()> {
     #[repr(C)]
     struct Vtbl {
@@ -253,8 +242,6 @@ fn set_quiet(on: bool) -> Option<()> {
     const CLASS: GUID = GUID::from_u128(0xf53321fa_34f8_4b7f_b9a3_361877cb94cf);
     const QUIET_HOURS: GUID = GUID::from_u128(0x6bff4732_81ec_4ffb_ae67_b6c1bc29631f);
     let _com = crate::icons::ComGuard::init();
-    // SAFETY: Chỉ gọi khi đối tượng nhận đúng IID. Bảng hàm đã đối chiếu trên Windows 11 26300: hai hàm đầu sau
-    // IUnknown là đọc và đặt mức đang chọn.
     unsafe {
         let object: IUnknown = CoCreateInstance(&CLASS, None, CLSCTX_ALL).ok()?;
         let mut raw = std::ptr::null_mut();
@@ -266,7 +253,6 @@ fn set_quiet(on: bool) -> Option<()> {
 }
 
 fn night(set: Option<bool>) -> Option<bool> {
-    // Có cả bản `bluelightreductionstateperdevice`, nhưng Windows 11 26300 chỉ đọc và ghi bản này.
     let data = record("windows.data.bluelightreduction.bluelightreductionstate", |data| {
         let on = set.filter(|on| read_night(data) == Some(!on))?;
         with_night(data, on, SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
@@ -274,7 +260,6 @@ fn night(set: Option<bool>) -> Option<bool> {
     read_night(&data)
 }
 
-/// Có trường nào lạ thì thôi, để không ghi đè thứ mình không hiểu.
 fn read_night(data: &[u8]) -> Option<bool> {
     let (_, payload) = unwrap(data)?;
     if payload.is_empty() {
@@ -282,7 +267,6 @@ fn read_night(data: &[u8]) -> Option<bool> {
     }
     let body = payload.strip_prefix(BOND)?;
     let (on, mut end) = body.strip_prefix(&[0x10, 0]).map_or((false, body), |b| (true, b));
-    // Trường đầu chỉ có khi người dùng tự bấm, không có khi bật theo lịch.
     for field in [[0xd0, 0x0a], [0xc6, 0x14]] {
         if let Some(mut rest) = end.strip_prefix(&field) {
             number(&mut rest)?;
@@ -302,19 +286,14 @@ fn with_night(data: &[u8], on: bool, now: u64) -> Option<Vec<u8>> {
     p.extend([0xd0, 0x0a, 2, 0xc6, 0x14]);
     push_time(&mut p, (now + UNIX_TO_1601) * 10_000_000);
     p.push(0);
-    // Windows bỏ qua bản ghi không mới hơn bản nó đang có, mà mốc của nó có thể đi trước đồng hồ.
     Some(wrap(&p, now.max(last.saturating_add(2))))
 }
 
-/// Đầu của mỗi khối dữ liệu Bond.
 const BOND: &[u8] = &[0x43, 0x42, 1, 0];
-/// Số giây từ năm 1601 tới năm 1970.
 const UNIX_TO_1601: u64 = 11_644_473_600;
 const HEADER: &[u8] = &[0x43, 0x42, 1, 0, 0x0a, 2, 1, 0, 0x2a, 6];
-/// Bản ghi của tính năng chưa bật lần nào.
 const EMPTY: &[u8] = &[0x43, 0x42, 1, 0, 0x0a, 2, 1, 0, 0x2a, 0x2a, 0, 0, 0];
 
-/// Lấy mốc thời gian và phần ruột của một bản ghi.
 fn unwrap(data: &[u8]) -> Option<(u64, &[u8])> {
     if data == EMPTY {
         return Some((0, &[]));
@@ -326,7 +305,6 @@ fn unwrap(data: &[u8]) -> Option<(u64, &[u8])> {
     (payload.len() == usize::from(*len)).then_some((time, payload))
 }
 
-/// Số viết theo nhóm 7 bit, nhóm thấp trước.
 fn number(rest: &mut &[u8]) -> Option<u64> {
     let n = rest.iter().take(10).position(|b| *b < 128)? + 1;
     let (digits, tail) = rest.split_at(n);
@@ -395,7 +373,6 @@ fn plan_change_succeeded(set_ok: bool, target_id: &str, read_back: &[PlanInfo]) 
 
 fn active_scheme() -> Option<GUID> {
     let mut ptr: *mut GUID = std::ptr::null_mut();
-    // SAFETY: Windows cấp phát `GUID` bằng `LocalAlloc`, đọc giá trị rồi giải phóng ngay bằng `LocalFree`.
     unsafe {
         if PowerGetActiveScheme(None, &mut ptr) != ERROR_SUCCESS || ptr.is_null() {
             return None;
@@ -408,14 +385,12 @@ fn active_scheme() -> Option<GUID> {
 
 fn friendly_name(scheme: &GUID) -> Option<String> {
     let mut bytes = 0u32;
-    // SAFETY: Truy vấn độ dài tên thân thiện của kế hoạch nguồn trước khi cấp bộ đệm.
     let status = unsafe { PowerReadFriendlyName(None, Some(scheme), None, None, None, &mut bytes) };
     if (status != ERROR_SUCCESS && status != ERROR_MORE_DATA) || !(2..=65_536).contains(&bytes) {
         return None;
     }
     let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
     let mut len = (buf.len() * 2) as u32;
-    // SAFETY: Đọc chuỗi UTF-16 vào `buf` đúng kích thước `len` byte.
     let status = unsafe {
         PowerReadFriendlyName(None, Some(scheme), None, None, Some(buf.as_mut_ptr().cast::<u8>()), &mut len)
     };
@@ -434,7 +409,6 @@ pub(crate) fn read_plans() -> Vec<PlanInfo> {
     for index in 0..256u32 {
         let mut scheme = GUID::zeroed();
         let mut size = size_of::<GUID>() as u32;
-        // SAFETY: Bộ đệm `scheme` đủ `size_of::<GUID>()` byte cho `PowerEnumerate(ACCESS_SCHEME)`.
         let status = unsafe {
             PowerEnumerate(
                 None,
@@ -463,7 +437,6 @@ fn set_plan(id: &str) -> (bool, Vec<PlanInfo>) {
     let Some(target) = parse_scheme_guid(id) else {
         return (false, read_plans());
     };
-    // SAFETY: `target` là GUID hợp lệ của kế hoạch nguồn trên ngăn xếp.
     let set_ok = unsafe { PowerSetActiveScheme(None, Some(&target)) } == ERROR_SUCCESS;
     let plans = read_plans();
     let canonical = format_scheme_guid(target);
@@ -484,7 +457,6 @@ mod tests {
         hex.split(' ').map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
     }
 
-    /// Hai bản ghi do chính Windows 11 26300 ghi khi bật rồi tắt trong Cài đặt.
     const NIGHT_ON: &str = "43 42 01 00 0a 02 01 00 2a 06 bd d9 b4 d9 06 2a 2b 0e 15 43 42 01 00 10 00 d0 0a 02 c6 14 \
                             88 c7 e2 a4 b7 f6 e4 ee 01 00 00 00 00";
     const NIGHT_OFF: &str = "43 42 01 00 0a 02 01 00 2a 06 c1 d9 b4 d9 06 2a 2b 0e 13 43 42 01 00 d0 0a 02 c6 14 \
@@ -494,7 +466,6 @@ mod tests {
     fn night_records_match_windows() {
         let (on, off) = (bytes(NIGHT_ON), bytes(NIGHT_OFF));
         assert_eq!((read_night(&on), read_night(&off)), (Some(true), Some(false)));
-        // Ghi vào đúng giây đó thì chỉ khác phần lẻ dưới một giây của mốc bên trong.
         let time = |data: &[u8]| {
             let mut rest = &data[data.len() - 13..];
             number(&mut rest).unwrap() / 10_000_000
@@ -512,13 +483,11 @@ mod tests {
 
     #[test]
     fn records_round_trip_and_unknown_ones_are_left_alone() {
-        // Bật theo lịch thì không có trường "tự bấm".
         let schedule = [BOND, &[0xc6, 0x14, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 1, 0]].concat();
         for mut data in [EMPTY.to_vec(), bytes(NIGHT_OFF), wrap(&schedule, 1_700_000_000)] {
             let mut last = unwrap(&data).unwrap().0;
             for on in [true, false, true] {
                 assert_eq!(read_night(&data), Some(!on));
-                // Bấm hai lần trong cùng một giây thì mốc vẫn phải tiến lên.
                 data = with_night(&data, on, 1_700_000_001).unwrap();
                 assert_eq!(read_night(&data), Some(on));
                 let (time, _) = unwrap(&data).unwrap();
@@ -533,7 +502,6 @@ mod tests {
         }
         let odd = wrap(&[BOND, &[0x10, 0, 0xca, 0x32, 0, 0]].concat(), 1);
         assert!(with_night(&odd, true, 2).is_none());
-        // Mốc hỏng không được làm tràn số.
         assert!(with_night(&wrap(&[BOND, &[0]].concat(), u64::MAX), true, 2).is_some());
     }
 

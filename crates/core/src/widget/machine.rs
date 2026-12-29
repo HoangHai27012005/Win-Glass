@@ -1,5 +1,3 @@
-//! Tiện ích về máy: mạng, độ trễ, ổ đĩa, thùng rác, pin, pin thiết bị, máy chạy được, thời gian dùng máy, nút nhanh.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -13,14 +11,10 @@ use crate::msg::{Action, Card, Effect, Place, Sys};
 use crate::pill::FEEDBACK_MS;
 use crate::settings;
 
-/// Số mẫu tốc độ mạng giữ lại cho biểu đồ 60 giây (mỗi nhịp 2 giây).
 pub const NET_HISTORY: usize = 30;
-/// Số mẫu đường nhỏ của mạng trên thanh.
 const NET_CHIP_SAMPLES: usize = 12;
-/// Số lần ping giữ lại.
 pub const PING_HISTORY: usize = 20;
 const CONFIRM_MS: Ms = 3_000;
-/// Lâu hơn mức này không có tin thì máy vừa ngủ dậy, không cộng vào thời gian dùng máy.
 const SLEPT_MS: Ms = 90_000;
 const USAGE_DAYS: usize = 8;
 
@@ -30,13 +24,10 @@ const GB: f64 = 1_073_741_824.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetSample {
-    /// Tốc độ tải xuống và tải lên (byte/giây).
     pub down: u64,
     pub up: u64,
-    /// Tổng dung lượng đã nhận và đã gửi từ lúc bật máy (byte).
     pub rx_total: u64,
     pub tx_total: u64,
-    /// Tên bộ nối mạng đang có kết nối. Trống khi ngoại tuyến.
     pub adapter: String,
     pub ip: Option<String>,
     pub gateway: Option<String>,
@@ -61,13 +52,10 @@ pub enum PublicIpState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Drive {
-    /// Ví dụ `"C:"`.
     pub letter: String,
-    /// Nhãn ổ đĩa, có thể trống.
     pub label: String,
     pub free: u64,
     pub total: u64,
-    /// Ổ cài Windows.
     pub system: bool,
 }
 
@@ -75,7 +63,6 @@ pub struct Drive {
 pub struct DiskActivity {
     pub read_bps: u64,
     pub write_bps: u64,
-    /// Phần trăm bận, 0 tới 100.
     pub busy: f32,
 }
 
@@ -92,17 +79,11 @@ pub struct BatteryDetail {
     pub percent: u8,
     pub charging: bool,
     pub plugged: bool,
-    /// Số phút còn lại theo Windows ước tính.
     pub remaining_mins: Option<u32>,
-    /// Công suất (mW): dương là đang vào, âm là đang ra.
     pub rate_mw: Option<i32>,
-    /// Năng lượng đang có (mWh).
     pub capacity_mwh: Option<u32>,
-    /// Dung lượng khi đầy hiện tại (mWh).
     pub full_mwh: Option<u32>,
-    /// Dung lượng thiết kế (mWh).
     pub design_mwh: Option<u32>,
-    /// Số lần sạc.
     pub cycles: Option<u32>,
 }
 
@@ -153,7 +134,6 @@ pub struct DeviceBattery {
     pub id: String,
     pub name: String,
     pub kind: DeviceKind,
-    /// `None` là thiết bị không báo pin, hoặc đang ngủ nên chưa hỏi được.
     pub percent: Option<u8>,
     pub level: Option<BatteryLevel>,
     pub charging: bool,
@@ -212,40 +192,29 @@ pub struct State {
 
     pub battery: Option<BatteryDetail>,
     pub bt_batteries: Option<Vec<DeviceBattery>>,
-    /// Chuột và bàn phím nối qua đầu thu USB.
     pub receiver_batteries: Option<Vec<DeviceBattery>>,
     pub about: Option<AboutInfo>,
 
-    /// App đang ở trước và mốc đã cộng tới cho `thoi_gian_may`.
     pub(crate) tracked: Option<(String, Ms)>,
-    /// Ngày đang chọn trong thẻ `thoi_gian_may` (`None` là hôm nay).
     pub(crate) usage_picked: Option<i64>,
-    /// Icon nạp thêm từ danh sách app đã cài khi thẻ `thoi_gian_may` đang mở.
     pub(crate) usage_icons: HashMap<String, Pic>,
     usage_asked: HashSet<String>,
 }
 
-/// Thời gian dùng máy trong một ngày. Chỉ lưu tên app, số giây và 24 giờ, không lưu tiêu đề cửa sổ.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageDay {
-    /// Số ngày từ 1/1/1970 theo giờ địa phương.
     pub day: i64,
-    /// Nhiều nhất đứng trước.
     pub apps: Vec<(String, u32)>,
-    /// Số giây dùng máy trong từng giờ (0..24).
     pub hours: [u32; 24],
 }
 
-/// Phần lưu qua các lần chạy.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
-    /// Tám ngày gần nhất, cũ nhất trước.
     pub usage: Vec<UsageDay>,
 }
 
-/// Số liệu từ `platform`.
 #[derive(Clone, Debug)]
 pub enum Data {
     Net(NetSample),
@@ -261,7 +230,6 @@ pub enum Data {
     About(AboutInfo),
 }
 
-/// Việc người dùng làm trong thẻ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Do {
     CopyDeviceInfo,
@@ -271,13 +239,10 @@ pub enum Do {
     ShowDesktop,
     TouchKeyboard,
     OpenDownloads,
-    /// Chạy lệnh riêng thứ mấy trong `config.nut_nhanh`.
     Run(usize),
-    /// Trỏ hoặc bấm vào cột của một ngày (theo `day_number`) trong thẻ `thoi_gian_may`.
     PickUsageDay(i64),
 }
 
-/// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     DeviceInfo,
@@ -290,7 +255,6 @@ pub enum Ask {
     Run(String),
 }
 
-/// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
         "network" => Some(traffic_face(app)),
@@ -400,7 +364,6 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
                 app.state.pill.show_said(now, crate::t!("Chưa có dự án nào đang mở", "No open projects").into(), FEEDBACK_MS);
                 return;
             }
-            // Người dùng tự bọc `"{project}"` hay không thì đường dẫn cũng chỉ có một cặp nháy.
             let quoted = format!("\"{}\"", path.unwrap_or_default());
             let line = line.replace("\"{project}\"", "{project}").replace("{project}", &quoted);
             app.set_open(None, fx);
@@ -425,8 +388,6 @@ pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
     }
 }
 
-/// Cộng thời gian dùng app từ lần trước. Gọi trước khi xử lý mỗi tin, như `App::code_count`. Có gì mới thì đặt
-/// `app.unsaved`, phần ghi ra file dùng chung với thời gian code.
 pub(crate) fn count(app: &mut App, now: Ms) {
     if app.widgets.machine.bin_confirm_until.is_some_and(|until| now >= until) {
         app.widgets.machine.bin_confirm_until = None;
@@ -464,7 +425,6 @@ pub(crate) fn count(app: &mut App, now: Ms) {
     app.unsaved = true;
 }
 
-/// Nhận icon đã nạp từ `catalog` cho các app đang hiện trong thẻ `thoi_gian_may`.
 pub(crate) fn on_icons(app: &mut App, list: &[(String, Pic)]) {
     if !is_open(app, "screen_time") {
         return;
@@ -477,7 +437,6 @@ pub(crate) fn on_icons(app: &mut App, list: &[(String, Pic)]) {
     }
 }
 
-/// Cập nhật app đang theo dõi và dọn trạng thái tạm khi thẻ đóng. Gọi trong `widgets_after`.
 pub(crate) fn after(app: &mut App, fx: &mut Vec<Effect>) {
     let active = active_app(app);
     if app.widgets.machine.tracked.as_ref().map(|t| &t.0) != active.as_ref() {
@@ -524,7 +483,6 @@ fn request_usage_icons(app: &mut App, fx: &mut Vec<Effect>) {
     }
 }
 
-/// Mốc tiếp theo cần dựng lại, ví dụ hết 3 giây chờ bấm lần hai.
 pub(crate) fn wake(app: &App, now: Ms) -> Option<Ms> {
     app.widgets.machine.bin_confirm_until.filter(|&until| until > now)
 }
@@ -547,8 +505,6 @@ fn push_capped<T>(buf: &mut VecDeque<T>, item: T, cap: usize) {
     }
     buf.push_back(item);
 }
-
-// ---- Mạng ----
 
 fn traffic_face(app: &App) -> Face {
     let st = &app.widgets.machine;
@@ -645,8 +601,6 @@ fn traffic_face(app: &App) -> Face {
     Face { chip, card }
 }
 
-// ---- Độ trễ (Ping) ----
-
 fn ping_tone(ms: Option<u32>) -> Tone {
     match ms {
         None => Tone::Bad,
@@ -729,8 +683,6 @@ fn ping_face(app: &App) -> Face {
     Face { chip, card }
 }
 
-// ---- Ổ đĩa ----
-
 fn disks_face(app: &App) -> Face {
     let st = &app.widgets.machine;
     if st.drives.is_empty() {
@@ -785,8 +737,6 @@ fn used_ratio(free: u64, total: u64) -> f32 {
     }
 }
 
-// ---- Thùng rác ----
-
 fn bin_face(app: &App) -> Face {
     let st = &app.widgets.machine;
     let Some(info) = &st.bin else {
@@ -822,8 +772,6 @@ fn bin_face(app: &App) -> Face {
 
     Face { chip, card: vec![Block::Hero(hero), Block::Buttons(btns)] }
 }
-
-// ---- Pin ----
 
 fn battery_face(app: &App) -> Face {
     let Some(b) = app.widgets.machine.battery else {
@@ -914,9 +862,6 @@ fn battery_face(app: &App) -> Face {
     Face { chip, card }
 }
 
-// ---- Pin thiết bị ----
-
-/// Gộp theo container. Đầu thu và tay cầm có mã riêng nên đối chiếu thêm tên và loại.
 pub fn device_batteries(app: &App) -> Vec<DeviceBattery> {
     let st = &app.widgets.machine;
     let mut list: Vec<DeviceBattery> = Vec::new();
@@ -955,7 +900,6 @@ fn device_batteries_face(app: &App) -> Face {
         };
         (d, unknown)
     }).collect();
-    // Pin yếu nhất đứng trước, thiết bị chưa biết mức pin đứng cuối.
     list.sort_by_key(|(d, _)| (d.sort_rank(), d.name.to_lowercase()));
 
     let settings = Block::Buttons(vec![Button::new(crate::t!("Cài đặt Bluetooth", "Bluetooth settings"), Action::Sys(Sys::SettingsBluetooth))]);
@@ -979,7 +923,6 @@ fn device_batteries_face(app: &App) -> Face {
         BatteryLevel::Medium | BatteryLevel::High | BatteryLevel::Full => Tone::Plain,
     };
 
-    // Trên thanh chỉ có hai thiết bị yếu pin nhất, tên để trong thẻ: cụm rộng quá chỗ trống thì thanh ẩn cả cụm.
     let mut chip: Vec<Bit> = list
         .iter()
         .filter(|(d, _)| d.has_reading())
@@ -1038,7 +981,6 @@ fn device_batteries_face(app: &App) -> Face {
     Face { chip, card }
 }
 
-/// Thiết bị đang sạc.
 const CHARGING: Glyph = Glyph::Icon("f-flash");
 
 pub fn device_icon(kind: DeviceKind) -> &'static str {
@@ -1054,8 +996,6 @@ pub fn device_icon(kind: DeviceKind) -> &'static str {
         DeviceKind::Other => "f-bluetooth",
     }
 }
-
-// ---- Máy chạy được ----
 
 fn uptime_face(app: &App) -> Face {
     let Some(info) = &app.widgets.machine.about else {
@@ -1088,8 +1028,6 @@ fn uptime_face(app: &App) -> Face {
         card: vec![Block::Hero(Hero::new(up, crate::t!("từ lúc bật máy", "since startup"))), Block::Lines(lines)],
     }
 }
-
-// ---- Thời gian dùng máy ----
 
 fn usage_today_num(app: &App) -> i64 {
     if app.clock.year > 0 {
@@ -1192,7 +1130,6 @@ fn screen_time_face(app: &App) -> Face {
     }));
 
     card.push(Block::Section(if is_today { crate::t!("Nhiều nhất hôm nay", "Most used today").into() } else { crate::t!("Nhiều nhất", "Most used").into() }));
-    // Ngày nào cũng chừa đủ chỗ cho ngày nhiều app nhất, để thẻ không cao thấp khi lướt qua các cột.
     let rows = usage.iter().filter(|d| d.day > today_num - 7).map(|d| d.apps.len().min(5)).max().unwrap_or(0).max(1);
     let apps = selected.map_or(&[][..], |d| &d.apps);
     let top_max = apps.first().map_or(1, |a| a.1.max(1)) as f32;
@@ -1232,8 +1169,6 @@ fn screen_time_face(app: &App) -> Face {
     Face { chip: vec![Bit::Text(chip_text, Tone::Plain)], card }
 }
 
-// ---- Nút nhanh ----
-
 fn quick_actions_face(app: &App) -> Face {
     let run = |i| Action::Widget(super::Do::Machine(Do::Run(i)));
     let own: Vec<_> = app.config.quick_commands.commands().enumerate().map(|(i, (name, _))| Button::new(name, run(i))).collect();
@@ -1256,8 +1191,6 @@ fn quick_actions_face(app: &App) -> Face {
     }
     face
 }
-
-// ---- Định dạng ----
 
 fn fmt_decimal1(v: f64) -> String {
     format!("{v:.1}").replace('.', crate::t!(",", "."))
@@ -1527,30 +1460,25 @@ mod tests {
         let f = face(&app, "recycle_bin").unwrap();
         assert!(f.chip.iter().any(|b| matches!(b, Bit::Number(s) if s == "23")));
 
-        // Lần 1: chưa dọn, chỉ bật chờ xác nhận và hẹn wake 3 giây.
         let fx = app.on(1_000, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
         assert!(!fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin(Default::default())))));
         assert_eq!(app.widgets.machine.bin_confirm_until, Some(4_000));
         assert!(fx.contains(&Effect::Wake(Some(4_000))));
 
-        // Quá 3 giây: huỷ xác nhận.
         app.on(4_000, Msg::Event(Event::Wake));
         assert_eq!(app.widgets.machine.bin_confirm_until, None);
 
-        // Lần 1 rồi đóng thẻ: cũng huỷ xác nhận.
         app.on(5_000, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
         assert!(app.widgets.machine.bin_confirm_until.is_some());
         app.on(5_500, Msg::Do(0, Action::Dismiss));
         assert_eq!(app.widgets.machine.bin_confirm_until, None);
 
-        // Bấm 2 lần trong 3 giây: gửi Ask::EmptyBin.
         app.on(6_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("recycle_bin")))));
         app.on(6_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
         let fx = app.on(7_500, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
         assert!(fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin(std::sync::Arc::new(vec![vec![1]]))))));
         assert_eq!(app.widgets.machine.bin_confirm_until, None);
 
-        // Thùng trống: không gửi Ask::EmptyBin.
         app.on(8_000, Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { snapshot: Default::default(), items: 0, bytes: 0 })))));
         let fx = app.on(8_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
         assert!(!fx.contains(&Effect::Widget(widget::Ask::Machine(Ask::EmptyBin(Default::default())))));
@@ -1741,7 +1669,6 @@ mod tests {
         assert_eq!(lines[1].badge, Some(CHARGING));
         assert!(!format!("{:?}", f.card).contains("không báo pin"));
 
-        // An exact percentage overrides a discrete level when two sources share the same container ID.
         machine(&mut app, Data::BtBatteries(vec![
             DeviceBattery { percent: Some(80), ..xbox.clone() },
             xbox.clone(),
@@ -1750,7 +1677,6 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!((merged[0].percent, merged[0].level), (Some(80), None));
 
-        // Two distinct gamepads with the same display name stay separate rows.
         machine(&mut app, Data::BtBatteries(vec![
             DeviceBattery { id: "11111111-0000-0000-0000-000000000001".into(), name: "DualSense".into(), kind: DeviceKind::Gamepad, percent: Some(85), level: None, charging: false },
             DeviceBattery { id: "pad:usb-2".into(), name: "DualSense".into(), kind: DeviceKind::Gamepad, percent: Some(45), level: None, charging: true },
@@ -1779,14 +1705,12 @@ mod tests {
 
     #[test]
     fn screen_time_counts_without_the_widget_skips_idle_away_sleep_and_keeps_8_days() {
-        // Tắt trong Cài đặt thì không đếm.
         let mut off = app_with_bar(&["screen_time"]);
         off.config.screen_time.enabled = false;
         off.on(1_000, Msg::Event(using("c:\\x\\edge.exe", "Edge", "Bí mật riêng tư")));
         off.on(31_000, Msg::Event(using("c:\\x\\code.exe", "VS Code", "main.rs")));
         assert!(off.saved.widgets.machine.usage.is_empty());
 
-        // Đếm cả khi tiện ích không nằm trên thanh, theo app đang ở trước, bỏ idle, away, ngủ; không lưu tiêu đề cửa sổ.
         let mut app = app_with_bar(&[]);
         app.on(1_000, Msg::Event(using("c:\\x\\edge.exe", "Microsoft Edge", "Tiêu đề bí mật")));
         app.on(31_000, Msg::Event(using("c:\\x\\code.exe", "VS Code", "code.rs")));
@@ -1794,7 +1718,6 @@ mod tests {
         app.on(121_000, Msg::Event(Event::Idle(false)));
         app.on(131_000, Msg::Event(Event::Away(true)));
         app.on(191_000, Msg::Event(Event::Away(false)));
-        // Ngủ 1 tiếng (> 90 giây): không cộng.
         app.on(3_791_000, Msg::Event(Event::Clock(clock(24, 11, 5))));
         app.on(3_811_000, Msg::Event(using("c:\\x\\term.exe", "Terminal", "shell")));
 
@@ -1805,11 +1728,9 @@ mod tests {
         assert_eq!(usage[0].hours[11], 20);
         assert!(!format!("{:?}", usage).contains("Tiêu đề bí mật"));
 
-        // Ghi ra file dùng chung `code_save` ở phút chia hết 5.
         let fx = app.on(3_820_000, Msg::Event(Event::Clock(clock(24, 11, 10))));
         assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
 
-        // Qua 8 ngày: chỉ giữ 8 ngày gần nhất.
         app.saved.widgets.machine.usage = (1..=10)
             .map(|d| UsageDay { day: d, apps: vec![("App".into(), 60)], hours: [0; 24] })
             .collect();
@@ -1840,8 +1761,8 @@ mod tests {
         let installed_icon = pic(20);
 
         let mut app = app_with_bar(&["screen_time"]);
-        let today = day_number(2026, 12, 24); // Thứ Năm, 24 tháng 12
-        let yesterday = today - 1; // Thứ Tư, 23 tháng 12
+        let today = day_number(2026, 12, 24);
+        let yesterday = today - 1;
 
         let mut today_hours = [0u32; 24];
         today_hours[9] = 1_800;
@@ -1880,7 +1801,6 @@ mod tests {
             loose: false,
         }];
 
-        // Mở thẻ: mặc định là hôm nay (cột 6).
         app.on(1_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("screen_time")))));
         let f_today = face(&app, "screen_time").unwrap();
         assert!(f_today.card.iter().any(|b| matches!(b, Block::Hero(h) if h.value == "30 phút" && h.note == "hôm nay")));
@@ -1896,7 +1816,6 @@ mod tests {
         let actions = week_chart.actions.as_ref().expect("7 cột phải bấm được");
         assert_eq!(actions.len(), 7);
 
-        // Bấm vào cột hôm qua (chỉ số 5): số lớn, tiêu đề, danh sách app và biểu đồ giờ đều đổi theo ngày đó; chip giữ hôm nay.
         let fx = app.on(2_000, Msg::Do(0, actions[5].clone()));
         assert!(
             fx.contains(&Effect::LoadIcons(vec!["blender.exe".into()])),
@@ -1944,7 +1863,6 @@ mod tests {
             .unwrap();
         assert!(hour_chart.points[15] > 0.9 && hour_chart.points[9] == 0.0, "biểu đồ giờ phải theo ngày đã chọn");
 
-        // Đóng thẻ rồi mở lại -> về hôm nay.
         app.on(3_000, Msg::Do(0, Action::Dismiss));
         app.on(4_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("screen_time")))));
         let f_reopen = face(&app, "screen_time").unwrap();

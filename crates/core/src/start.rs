@@ -1,5 +1,3 @@
-//! Start: ô tìm, app ghim, dự án, file gần đây, tất cả ứng dụng.
-
 use std::collections::{HashMap, HashSet};
 
 use crate::app::{App, Open};
@@ -12,9 +10,7 @@ use crate::settings;
 use crate::widget;
 use crate::windows_pages;
 
-/// Gõ ít hơn chừng này chữ thì chưa tìm file.
 const FIND_FROM: usize = 2;
-/// Dừng gõ từng này thì mới tìm file, vì tìm file chậm hơn hẳn.
 const TYPE_PAUSE_MS: Ms = 80;
 const ICONS_KEPT_MS: Ms = 15_000;
 const NEW_APP_SECS: Unix = 3 * 86_400;
@@ -27,44 +23,29 @@ pub enum View {
     All,
 }
 
-/// Trạng thái của Start. Có chữ trong ô tìm thì hiện `found`, không thì hiện `view`.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
     pub decimal_point: bool,
     pub view: View,
     pub query: String,
-    /// Tăng mỗi lần Pilune tự đổi `query`, để ô tìm biết phải thay chữ đang có trong ô.
     pub refill: u32,
     pub found: Vec<Found>,
-    /// Ô đang chọn: vị trí trong `found`, hoặc trong [`cells`]. `None` khi vừa mở, chưa dùng mũi tên.
     pub picked: Option<usize>,
-    /// Tăng mỗi lần phải cuộn tới `letter` hoặc `picked`.
     pub reveal: u32,
     pub letter: Option<char>,
-    /// App đang mở menu bấm phải. Menu nằm đè lên Start, Start vẫn mở.
     pub menu: Option<String>,
-    /// Khởi động lại hoặc tắt máy đã bấm một lần, chờ bấm lần hai.
     pub confirm: Option<Sys>,
-    /// Chiều cao màn hình đang mở Start, để biết đủ chỗ cho những phần nào.
     pub room: f32,
 
-    /// Mọi app trên máy, xếp theo tên tiếng Việt.
     pub apps: Vec<Installed>,
-    /// App ghim còn cài trên máy, theo thứ tự trong cấu hình.
     pub pinned: Vec<String>,
-    /// App ẩn khỏi "Tất cả" và tìm kiếm, đồng bộ từ `config.start.hidden`.
     pub hidden: Vec<String>,
-    /// Trang chính chỉ hiện app đã ghim, đồng bộ từ `config.start.pinned_only`.
     pub pinned_only: bool,
-    /// Dùng gần nhất đứng trước. Trang chính hiện bốn cái đầu.
     pub repos: Vec<Repo>,
     pub recent: Vec<FileHit>,
-    /// Icon đã nạp, theo `Installed::id`. Bỏ hết 15 giây sau khi đóng Start.
     pub icons: HashMap<String, Pic>,
 
-    /// Icon đã hỏi, kể cả app không có icon, để không hỏi lại mãi.
     asked: HashSet<String>,
-    /// Số của lần tìm file mới nhất.
     turn: u32,
     files: Vec<FileHit>,
     find_at: Option<Ms>,
@@ -97,12 +78,10 @@ impl Start {
     }
 }
 
-/// Số dự án và số file hiện ở trang chính. Màn hình thấp thì bỏ file trước, rồi tới dự án.
 pub fn home_counts(s: &Start) -> (usize, usize) {
     if s.pinned_only {
         return (0, 0);
     }
-    // Số đo lấy từ mockup: ô tìm và hàng dưới, tiêu đề và lưới app ghim, dự án, file.
     let half = |n: usize| n.div_ceil(2) as f32;
     let (repos, files) = (s.repos.len().min(HOME_ROWS), s.recent.len().min(HOME_ROWS));
     let pins = 24.0 + s.pinned.len().div_ceil(6) as f32 * 88.0;
@@ -118,7 +97,6 @@ pub fn home_counts(s: &Start) -> (usize, usize) {
     }
 }
 
-/// Các ô của trang đang hiện, từ trên xuống, kèm hàng và cột. App ghim sáu cột, còn lại hai cột.
 pub fn cells(s: &Start) -> Vec<(u16, u16, Cell)> {
     let mut out = Vec::new();
     if s.view == View::All {
@@ -147,7 +125,6 @@ pub fn cells(s: &Start) -> Vec<(u16, u16, Cell)> {
     out
 }
 
-/// Xếp theo tên tiếng Việt, Đ đứng ngay sau D.
 pub(crate) fn sort(apps: &mut [Installed]) {
     apps.sort_by_cached_key(|a| {
         let l = letter(&a.name);
@@ -156,7 +133,6 @@ pub(crate) fn sort(apps: &mut [Installed]) {
     });
 }
 
-/// Chữ cái để nhóm trong "Tất cả ứng dụng": Đ riêng, số và ký hiệu là '#'.
 pub fn letter(name: &str) -> char {
     let first = name.trim_start().chars().next().unwrap_or('#');
     if matches!(first, 'đ' | 'Đ') {
@@ -166,12 +142,10 @@ pub fn letter(name: &str) -> char {
     if plain.is_ascii_alphabetic() { plain.to_ascii_uppercase() } else { '#' }
 }
 
-/// Cài trong ba ngày qua: có chấm cạnh tên.
 pub fn is_new(app: &Installed, now: Unix) -> bool {
     app.since.is_some_and(|t| now - t < NEW_APP_SECS)
 }
 
-/// Ô gần nhất theo hướng mũi tên. Mỗi hàng có số cột riêng, nên so vị trí theo tỉ lệ chiều ngang.
 fn step(cells: &[(u16, u16, Cell)], view: View, from: Option<usize>, nav: Nav) -> Option<usize> {
     let Some(from) = from.filter(|&i| i < cells.len()) else {
         return (nav == Nav::Down && !cells.is_empty()).then_some(0);
@@ -185,7 +159,6 @@ fn step(cells: &[(u16, u16, Cell)], view: View, from: Option<usize>, nav: Nav) -
     let target = match nav {
         Nav::Left => return side(from.checked_sub(1)),
         Nav::Right => return side(Some(from + 1)),
-        // Lên từ hàng đầu thì trở lại ô tìm.
         Nav::Up if row == 0 => return None,
         Nav::Up => row - 1,
         _ => row + 1,
@@ -291,7 +264,6 @@ impl App {
         }
     }
 
-    /// Xoá ô tìm.
     fn start_clear(&mut self, fx: &mut Vec<Effect>) {
         self.start.refill += 1;
         self.start_type(String::new(), fx);
@@ -306,15 +278,12 @@ impl App {
         if query.is_empty() {
             self.start.files.clear();
         }
-        // File tìm được ở lần trước mà vẫn khớp thì giữ lại, để danh sách không chớp theo từng phím.
         let wanted = search::bare(query);
         self.start.files.retain(|f| search::bare(&f.name).contains(&wanted));
         self.start.picked = None;
         self.start_refind(fx);
     }
 
-    /// Tìm lại khi chữ hoặc nguồn đổi. Dòng người dùng đã chủ động chọn thì giữ, còn dòng đầu luôn là kết quả tốt nhất:
-    /// nếu không, Enter sẽ mở trang web chỉ vì danh sách dự án tới chậm.
     fn start_refind(&mut self, fx: &mut Vec<Effect>) {
         let s = &self.start;
         let kept = s.picked.filter(|i| *i > 0).and_then(|i| s.found.get(i).cloned());
@@ -473,7 +442,6 @@ impl App {
         }
     }
 
-    /// `Esc`: đóng menu, rồi xoá chữ, rồi về trang chính, rồi mới đóng Start. Trả `false` khi Start không mở.
     pub(crate) fn start_back(&mut self, fx: &mut Vec<Effect>) -> bool {
         if !self.start_open() {
             return false;
@@ -503,8 +471,6 @@ impl App {
         fx.push(Effect::EditConfig(Edit::StartPins(pins)));
     }
 
-    /// Tính lại app ghim và đồng bộ danh sách ẩn, chế độ chỉ hiện app ghim từ cấu hình.
-    /// App đã gỡ hoặc đang ẩn thì không hiện, nhưng vẫn giữ trong cấu hình để cài lại hay hiện lại là có.
     pub(crate) fn start_pins(&mut self) {
         self.sync_pins();
         if !self.start.found.is_empty() {
@@ -536,7 +502,6 @@ impl App {
     }
 
     pub(crate) fn start_event(&mut self, ev: Event, fx: &mut Vec<Effect>) {
-        // Dữ liệu đến muộn có thể đẩy ô khác vào vị trí đang chọn.
         let kept = self.start.picked.filter(|_| self.start.found.is_empty()
             && matches!(ev, Event::Installed(_) | Event::Repos(_) | Event::Recent(_)))
             .and_then(|i| {
@@ -551,7 +516,6 @@ impl App {
                 self.start.icons.retain(|id, _| installed.contains(id.as_str()));
                 self.start.apps = apps;
                 self.sync_pins();
-                // Icon của app vừa cập nhật có thể đã đổi.
                 self.start.asked.clear();
                 if self.start_open() {
                     self.load_icons(self.start.pinned.clone(), fx);
@@ -559,7 +523,6 @@ impl App {
                 }
             }
             Event::Icons(list) => {
-                // Trả lời tới sau khi icon đã bị bỏ thì không giữ (giữ lại nếu Desktop Home đang bật).
                 if self.config.home.enabled || self.start_open() || self.start.drop_icons_at.is_some() {
                     self.start.icons.extend(list);
                 }
@@ -569,7 +532,6 @@ impl App {
                     && repos.iter().all(|r| self.start.repos.iter().any(|old| old.path == r.path));
                 self.start.repos = repos;
                 self.start_sources_changed(fx);
-                // Có thêm dự án thì cũng có thêm file để tìm.
                 let searching = self.start.query.trim().chars().count() >= FIND_FROM
                     && self.start.found.iter().any(|f| matches!(f, Found::Web(_)));
                 if !same && searching && self.start.find_at.is_none() {
@@ -597,7 +559,6 @@ impl App {
         }
     }
 
-    /// `open` vừa đổi, `before` là nơi mở trước đó.
     pub(crate) fn start_moved(&mut self, before: Option<&Open>, fx: &mut Vec<Effect>) {
         let was = before.is_some_and(|o| o.place == Place::Start);
         let monitor = match &self.open {
@@ -643,7 +604,6 @@ impl App {
         }
     }
 
-    /// Mốc sớm nhất mà `start_tick` có việc.
     pub(crate) fn start_wake(&self) -> Option<Ms> {
         [self.start.find_at, self.start.drop_icons_at].into_iter().flatten().min()
     }
@@ -680,7 +640,6 @@ mod tests {
         Repo { path: format!("e:\\{name}"), name: name.into(), branch: "main".into(), dirty: 0, ahead: 0, used: 0 }
     }
 
-    /// Tám app, bảy app ghim, ba dự án, hai file, một màn hình cao `h`.
     fn app(h: i32) -> App {
         let mut config = Config::default();
         config.home.enabled = false;
@@ -714,7 +673,6 @@ mod tests {
         let fx = act(&mut app, 10, Action::Hot(Hot::Win));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Start, held: true }));
         assert!(fx.contains(&Effect::LoadStart));
-        // App đã gỡ khỏi máy thì không hiện và không hỏi icon.
         let pins: Vec<String> = (1..8).map(|i| format!("a{i}")).collect();
         assert_eq!(app.start.pinned, pins);
         assert!(fx.contains(&Effect::LoadIcons(pins)));
@@ -722,7 +680,6 @@ mod tests {
 
         act(&mut app, 20, Action::StartButton);
         assert_eq!(app.open, None);
-        // Mở lại trong 15 giây thì icon còn, không hỏi lại.
         let fx = act(&mut app, 30, Action::StartButton);
         assert!(!fx.iter().any(|e| matches!(e, Effect::LoadIcons(_))));
     }
@@ -758,7 +715,6 @@ mod tests {
         assert_eq!(app.start.icons.len(), 1);
         app.on(16_000, Msg::Event(Event::Wake));
         assert!(app.start.icons.is_empty());
-        // Icon tới muộn không được giữ lại.
         app.on(16_100, Msg::Event(Event::Icons(vec![("a1".into(), pic())])));
         assert!(app.start.icons.is_empty());
         assert!(act(&mut app, 17_000, Action::StartButton).iter().any(|e| matches!(e, Effect::LoadIcons(_))));
@@ -780,7 +736,6 @@ mod tests {
         let asked: Vec<_> = fx.iter().filter(|e| matches!(e, Effect::FindFiles(_, q) if q == "dis")).collect();
         assert_eq!(asked.len(), 1);
         assert!(!app.on(500, Msg::Event(Event::Wake)).iter().any(|e| matches!(e, Effect::FindFiles(..))));
-        // Một chữ thì chưa tìm file.
         act(&mut app, 600, Action::StartType("d".into()));
         assert!(!app.on(900, Msg::Event(Event::Wake)).iter().any(|e| matches!(e, Effect::FindFiles(..))));
     }
@@ -818,22 +773,18 @@ mod tests {
         let old = app.start.turn;
         act(&mut app, 110, Action::StartType("disco".into()));
         let turn = app.start.turn;
-        // Câu trả lời của từ khoá cũ bị bỏ.
         app.on(200, Msg::Event(Event::Files(old, vec![file("old.txt")])));
         assert_eq!(app.start.found.len(), 2);
-        // Đang chọn dòng tìm trên web, file chen vào phía trên thì vẫn chọn dòng đó.
         nav(&mut app, &[Nav::Down]);
         app.on(210, Msg::Event(Event::Files(turn, vec![file("disco.mp3")])));
         assert_eq!(app.start.found.len(), 3);
         assert!(matches!(app.start.found[app.start.picked.unwrap()], Found::Web(_)));
-        // Gõ tiếp mà file cũ còn khớp thì nó ở lại, không chớp.
         act(&mut app, 220, Action::StartType("disco.".into()));
         assert!(app.start.found.contains(&Found::File(file("disco.mp3"))));
     }
 
     #[test]
     fn late_sources_beat_the_web_row() {
-        // Mở Start ngay khi vừa khởi động: danh sách app và dự án chưa tới.
         let mut app = App::new(Config::default(), Saved::default());
         act(&mut app, 0, Action::StartButton);
         act(&mut app, 10, Action::StartType("r2".into()));
@@ -846,7 +797,6 @@ mod tests {
         let fx = app.on(310, Msg::Event(Event::Installed(vec![installed("Discord")])));
         assert_eq!((&app.start.found[0], app.start.picked), (&Found::App("discord".into()), Some(0)));
         assert!(fx.iter().any(|e| matches!(e, Effect::LoadIcons(ids) if ids.contains(&"discord".into()))));
-        // Đã chủ động chọn dòng web thì ở nguyên dòng web.
         act(&mut app, 320, Action::StartNav(Nav::Up));
         app.on(330, Msg::Event(Event::Installed(["Discord", "Discover"].map(installed).into())));
         assert!(matches!(app.start.picked.map(|i| &app.start.found[i]), Some(Found::Web(_))));
@@ -859,7 +809,6 @@ mod tests {
         let at_open = app.start.refill;
         act(&mut app, 10, Action::StartType("x".into()));
         assert_eq!(app.start.refill, at_open);
-        // Gõ rồi Esc trong cùng một lượt: chữ về lại rỗng như chưa có gì, nhưng ô tìm phải được bảo xoá.
         app.on(10, Msg::Do(0, Action::Back));
         assert!(app.start.query.is_empty() && app.start.refill > at_open);
         let before = app.start.refill;
@@ -884,14 +833,12 @@ mod tests {
         assert_eq!(nav(&mut app, &[Nav::Down]), Some(Cell::App("a1".into())));
         assert_eq!(nav(&mut app, &[Nav::Right; 5]), Some(Cell::App("a6".into())));
         assert_eq!(nav(&mut app, &[Nav::Right]), Some(Cell::App("a6".into())));
-        // Hàng ghim thứ hai chỉ có một app, rồi tới dự án bên trái.
         assert_eq!(nav(&mut app, &[Nav::Down]), Some(Cell::App("a7".into())));
         assert_eq!(nav(&mut app, &[Nav::Down]), Some(Cell::Repo(0)));
         assert_eq!(nav(&mut app, &[Nav::Right, Nav::Down]), Some(Cell::Repo(2)));
         assert_eq!(nav(&mut app, &[Nav::Down, Nav::Right]), Some(Cell::File(1)));
         assert_eq!(nav(&mut app, &[Nav::Down]), Some(Cell::File(1)));
         assert_eq!(nav(&mut app, &[Nav::Up; 5]), None);
-        // Chưa chọn gì thì Enter không làm gì.
         act(&mut app, 0, Action::StartNav(ENTER));
         assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Start));
     }
@@ -913,7 +860,6 @@ mod tests {
             act(&mut app, 10, Action::StartType("r2".into()));
             let fx = act(&mut app, 20, Action::StartNav(Nav::Enter { ctrl, shift }));
             assert!(fx.contains(&Effect::OpenRepo("e:\\r2".into(), how)));
-            // File lịch sử không được chứa đường dẫn.
             assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.uses.len() == 1 && !s.uses[0].id.contains("r2"))));
             assert_eq!(app.open, None);
         }
@@ -989,7 +935,6 @@ mod tests {
         act(&mut app, 2, Action::StartButton);
         let fx = act(&mut app, 3, Action::StartGo(View::All));
         assert!(fx.iter().any(|e| matches!(e, Effect::LoadIcons(ids) if ids.len() == 9)));
-        // Nhóm A có ba app: hai cái một hàng, cái thứ ba xuống hàng, nhóm D bắt đầu hàng mới.
         let at: Vec<(u16, u16)> = cells(&app.start).iter().map(|c| (c.0, c.1)).collect();
         assert_eq!(at, [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0)]);
         act(&mut app, 4, Action::StartLetter('Đ'));
@@ -1052,7 +997,6 @@ mod tests {
         act(&mut app, 3, Action::StartGo(View::All));
         assert!(!cells(&app.start).iter().any(|(_, _, c)| *c == Cell::App("discord".into())));
 
-        // Ẩn một app đang ghim thì nó biến mất khỏi trang chính, hiện lại thì quay lại.
         act(&mut app, 4, Action::StartGo(View::Home));
         act(&mut app, 5, Action::StartHide("a1".into(), true));
         assert!(!app.start.pinned.contains(&"a1".to_string()));

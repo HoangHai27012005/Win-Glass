@@ -7,7 +7,6 @@ license.workspace = true
 
 [features]
 measure = []
-# Dữ liệu và icon mẫu để dựng ảnh so với mockup.
 sample = []
 
 [lints]

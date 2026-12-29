@@ -1,5 +1,3 @@
-//! Chỗ đặt khung trên màn hình (Việc 17).
-
 use pilune::frames;
 use pilune::view::{Cluster, Cx, LYRIC_W, lyric_room};
 use pilune_core::app::{App, Open, Pill};
@@ -82,7 +80,6 @@ fn clusters_make_room_when_the_pill_opens_up() {
                     assert!(clear, "{shape:?} {w} {place:?}: {c:?} bị che, {r:?} và {pill:?}");
                     assert!(r.x >= 0.0 && r.x + r.w <= w, "{shape:?} {w} {place:?}: {c:?} ra ngoài màn hình");
                 }
-                // Cụm sát pill và cụm trạng thái ở góc phải luôn còn chỗ.
                 assert!(spread.iter().any(|p| p.0 == frames::home(&Card::Tray)));
                 if w >= W {
                     assert!(spread.iter().any(|p| p.0 == frames::home(&Card::Quota)));
@@ -162,7 +159,6 @@ fn an_open_card_stays_where_it_opened() {
     assert!(!frames::same_spot(&Place::Menu(Menu::Pill), &Place::Menu(Menu::Windows)));
 }
 
-/// Các ô của Dock trên màn hình: icon trong ô, và cả ô.
 fn dock_icons(app: &App, ink: &Ink) -> (RectF, Vec<(RectF, f32)>) {
     let (frames, places) = frames::bar(&Cx::new(app, 0, ink), W);
     let cluster = places.iter().find(|p| p.0 == pilune::view::Cluster::Apps).unwrap().1;
@@ -196,7 +192,6 @@ fn dock_icons_grow_under_the_pointer_without_running_away() {
         let (at, zoom) = &grown[i];
         assert!((middle(at) - middle(icon)).abs() < 1.0, "icon {i} chạy khỏi chuột: {icon:?} -> {at:?}");
         assert!((*zoom - 1.65).abs() < 0.01, "icon {i} phóng {zoom}");
-        // Icon bên cạnh nhỏ dần đều hai phía và không đè lên nhau.
         for pair in grown.windows(2) {
             let half = |(r, z): &(RectF, f32)| (middle(r), 11.0 * z);
             let ((a, ra), (b, rb)) = (half(&pair[0]), half(&pair[1]));
@@ -207,7 +202,6 @@ fn dock_icons_grow_under_the_pointer_without_running_away() {
     }
 }
 
-/// Hàng app đứng yên thì vừa, icon phóng to thì rộng ra quá chỗ còn lại: không được mất cụm nào, không được đè lên nhau.
 #[test]
 fn no_cluster_disappears_or_overlaps_while_the_dock_is_zoomed() {
     use pilune_core::msg::Msg;
@@ -227,7 +221,6 @@ fn no_cluster_disappears_or_overlaps_while_the_dock_is_zoomed() {
                 app.config.pill.edge = edge;
                 app.config.bar.left = left.iter().map(|s| s.to_string()).collect();
                 app.config.bar.right = right.iter().map(|s| s.to_string()).collect();
-                // Quét bề rộng màn hình để chỗ trống bên cạnh hàng app đi qua mọi mức, từ dư tới vừa khít.
                 for w in (1240..1700).step_by(13).map(|w| w as f32) {
                     app.monitors[0].rect.w = w as i32;
                     app.dock = None;
@@ -267,7 +260,6 @@ fn previews_open_below_the_dock_and_keep_the_pointer() {
     assert_eq!(f.rect.y, 64.0);
 }
 
-/// Thanh ở dưới là hình lật qua giữa màn hình: cùng cỡ, cùng chỗ theo chiều ngang, mọi thứ mở lên trên.
 #[test]
 fn a_bar_at_the_bottom_mirrors_the_one_on_top() {
     let ink = Ink::new().unwrap();
@@ -299,7 +291,6 @@ fn a_bar_at_the_bottom_mirrors_the_one_on_top() {
     }
 }
 
-/// Alt+Tab là thói quen của mắt: thanh ở đâu thì nó vẫn ở một chỗ, giữa mép trên màn hình.
 #[test]
 fn alt_tab_stays_on_top_wherever_the_bar_is() {
     let ink = Ink::new().unwrap();
@@ -313,7 +304,6 @@ fn alt_tab_stays_on_top_wherever_the_bar_is() {
     assert_eq!(top, bottom);
 }
 
-/// Notch ở dưới là hình lật lại: dính đáy màn hình, bo hai góc trên, vai cong ở hai bên chân.
 #[test]
 fn the_notch_grows_out_of_the_edge_the_bar_is_on() {
     let ink = Ink::new().unwrap();
@@ -339,7 +329,6 @@ fn an_auto_hiding_bar_leaves_a_thin_strip_and_takes_no_room() {
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     app.open = None;
-    // Dải sát mép thay cho vùng nhận chuột ở chỗ trống của thanh nổi.
     let shown = frames::bar(&Cx::new(&app, 0, &ink), W).0.into_iter()
         .filter(|f| f.id != pilune_ui::node::Key::of("bar-space")).count();
     app.config.bar.auto_hide = pilune_core::config::AutoHide::Always;
@@ -366,7 +355,6 @@ fn an_auto_hiding_bar_leaves_a_thin_strip_and_takes_no_room() {
         assert!(up[1..].iter().all(|f| f.from.is_some_and(off) && f.into.is_some_and(off)), "trượt ra từ mép");
         assert_eq!(frames::bar(&Cx::new(&app, 1, &ink), W).0.len(), 1, "màn hình kia vẫn ẩn");
 
-        // Pill nằm giữa thanh thu lại còn một vạch, thanh hiện thì nó hiện theo.
         app.tucked = true;
         assert!(frames::pill(&Cx::new(&app, 0, &ink), W)[0].rect.h > 20.0);
         assert!(frames::pill(&Cx::new(&app, 1, &ink), W)[0].rect.h < 5.0);
@@ -383,7 +371,6 @@ fn clusters_follow_the_order_in_the_config() {
     app.config.bar.right = ["quota", "todos", "no-such-plugin"].map(String::from).into();
     let ids = |app: &App| frames::bar(&Cx::new(app, 0, &ink), W).1.into_iter().map(|p| p.0.id()).collect::<Vec<_>>();
     assert_eq!(ids(&app), ["progress", "apps", "machine", "quota", "todos", "status"]);
-    // Cụm app ở bên trái vẫn phóng to quanh chuột và không chạm vào pill.
     let still = frames::bar(&Cx::new(&app, 0, &ink), W).1;
     let apps = still.iter().find(|p| p.0 == Cluster::Apps).unwrap().1;
     for x in [apps.x + 10.0, apps.x + apps.w * 0.5, apps.x + apps.w - 10.0] {
@@ -395,7 +382,6 @@ fn clusters_follow_the_order_in_the_config() {
     }
 }
 
-/// Pill rộng ra cho lời bài hát thì không được làm mất cụm nào, kể cả khi hàng app đang phóng to.
 #[test]
 fn lyrics_take_only_the_free_space_beside_the_pill() {
     let ink = Ink::new().unwrap();
@@ -462,7 +448,6 @@ fn dock_zoom_with_app_groups_keeps_all_clusters_and_group_card_stays_on_screen()
         }
     }
 
-    // Thẻ hàng nhóm chảy ra từ cụm app, giữ trong màn hình và nhận PreviewEnter/Leave.
     app.monitors[0].rect.w = W as i32;
     app.dock = None;
     let anchor = cluster(&app, &ink, &Card::Group(0));
@@ -731,7 +716,6 @@ notices_on = "active"
     assert!(app.slots_on(2).iter().any(|s| s.running()));
     assert!(app.notice_on(2));
     assert!(!app.notice_on(0));
-    // Màn hình chính không có thanh thì thông báo hiện ở màn hình đầu tiên có thanh.
     app.config.bar.notices_on = pilune_core::config::NoticeScreen::Main;
     app.monitors = vec![app.monitors[0].clone(); 3];
     app.config.bar.hidden_screens = vec!["1".into(), "2".into()];

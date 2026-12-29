@@ -1,5 +1,3 @@
-//! Desktop Home Screen canvas: responsive grid, folders, widgets, edit mode, dock, and page chrome.
-
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WHITE, mix_color};
 use pilune_core::data::WallTab;
 use pilune_core::home::{
@@ -160,13 +158,11 @@ fn app_initial(name: &str) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
-/// Renders an app icon wrapped in a liquid-glass squircle bezel (shared by Home, overlays, widgets, and Drawer).
 pub(crate) fn glass_app_tile(cx: &Cx, id: &str, size: f32) -> Node<Action> {
     let name = cx.app.app_display_name(id);
     glass_app_tile_named(cx, id, &name, size)
 }
 
-/// Same as [`glass_app_tile`] when the caller already resolved the display name.
 pub(crate) fn glass_app_tile_named(cx: &Cx, id: &str, name: &str, size: f32) -> Node<Action> {
     let outer_r = (size * 0.285).round().clamp(8.0, 18.0);
     if size < 30.0 {
@@ -186,7 +182,6 @@ pub(crate) fn glass_app_tile_named(cx: &Cx, id: &str, name: &str, size: f32) -> 
     let inner_sz = (size * 0.74).round();
     let inner_r = (inner_sz * 0.24).round();
     let inner = if let Some(p) = cx.app.app_icon(id) {
-        // Avoid `.radius()` on `Kind::Pic` here: CPU WARP allocates an offscreen PushLayer per rounded icon.
         pic(p, inner_sz, inner_sz)
     } else {
         let bg = fallback_color(id).alpha(0.92);
@@ -204,7 +199,6 @@ pub(crate) fn glass_app_tile_named(cx: &Cx, id: &str, name: &str, size: f32) -> 
         (0.42, t.top.alpha(0.46)),
         (1.0, t.deep.alpha(0.68)),
     ]);
-    // Lightweight single-pass rim instead of multi-pass GlassRim on every icon tile.
     let rim = shape(
         UiShape::Edge {
             width: 1.0,
@@ -399,9 +393,8 @@ fn edit_overlay_controls(
     let item_id = item.item_id().to_string();
     let mut overlays = Vec::new();
 
-    // Top-left remove badge (28x28).
     let remove_btn = row([
-        row([icon("f-subtract", 12.0).color(WHITE)])
+        row([icon("f-subtract", 12.0).color(ink_on(BAD))])
             .size(22.0, 22.0)
             .bg(if locked { BAD.alpha(0.45) } else { BAD })
             .radius(11.0)
@@ -420,7 +413,6 @@ fn edit_overlay_controls(
             .align(Align::Start),
     );
 
-    // Top-right multi-select checkbox for apps (28x28).
     if item.is_app() {
         let selected = cx.app.home.selected.iter().any(|x| x == &item_id);
         let accent = cx.theme().accent;
@@ -461,7 +453,6 @@ fn edit_overlay_controls(
         );
     }
 
-    // Folder resize pill (>= 64x28).
     if let HomeItem::Folder { id, style, .. } = item {
         let next_tag = match style {
             FolderStyle::Large => "2×2",
@@ -723,8 +714,8 @@ fn edit_top_bar(cx: &Cx, screen_w: f32, safe_top: f32, page_count: usize, page_i
     let mut kids = vec![add_page];
     if page_count > 1 {
         let remove_page = row([
-            icon("f-delete", 14.0).color(WHITE),
-            text(t!("Xóa", "Delete"), 13.0, 600).color(WHITE),
+            icon("f-delete", 14.0).color(ink_on(BAD)),
+            text(t!("Xóa", "Delete"), 13.0, 600).color(ink_on(BAD)),
         ])
         .h(Len::Px(32.0))
         .pad(11.0, 0.0, 11.0, 0.0)
@@ -876,8 +867,8 @@ fn selection_bar(cx: &Cx, screen_w: f32, y: f32) -> Frame<Action> {
     .button(t!("Gộp thành thư mục", "Group into folder"), Action::Home(Do::GroupSelected));
 
     let del_btn = row([
-        icon("f-delete", 15.0).color(WHITE),
-        text(t!("Xóa", "Remove"), 13.0, 600).color(WHITE),
+        icon("f-subtract", 15.0).color(ink_on(BAD)),
+        text(t!("Gỡ", "Remove"), 13.0, 600).color(ink_on(BAD)),
     ])
     .h(Len::Px(32.0))
     .pad(12.0, 0.0, 12.0, 0.0)
@@ -886,7 +877,7 @@ fn selection_bar(cx: &Cx, screen_w: f32, y: f32) -> Frame<Action> {
     .hover(BAD)
     .radius(16.0)
     .center()
-    .button(t!("Xóa các mục đã chọn", "Remove selected items"), Action::Home(Do::RemoveSelected));
+    .button(t!("Gỡ các mục đã chọn", "Remove selected items"), Action::Home(Do::RemoveSelected));
 
     let cancel_btn = row([text(t!("Hủy", "Cancel"), 13.0, 600).color(WHITE)])
         .h(Len::Px(32.0))
@@ -1004,7 +995,7 @@ fn page_dots_frame(cx: &Cx, screen_w: f32, y: f32, total_pages: usize, active: u
         let is_active = i == active;
         let dot = Node::new(Kind::Space)
             .size(if is_active { 16.0 } else { 7.0 }, 7.0)
-            .bg(if is_active { WHITE } else { WHITE.alpha(0.38) })
+            .bg(if is_active { WHITE } else { WHITE.alpha(0.50) })
             .radius(3.5);
         kids.push(
             row([dot])
@@ -1015,7 +1006,9 @@ fn page_dots_frame(cx: &Cx, screen_w: f32, y: f32, total_pages: usize, active: u
     }
     kids.push(nav_btn("f-chevron-right", t!("Trang sau", "Next page"), Action::Home(Do::PageStep(1))));
     kids.push(Node::new(Kind::Space).size(1.0, 18.0).bg(WHITE.alpha(0.20)));
-    kids.push(nav_btn("f-chevron-up", t!("Mở Ngăn ứng dụng", "Open App drawer"), Action::Open(Place::Drawer)));
+    if !include_apps {
+        kids.push(nav_btn("f-chevron-up", t!("Mở Ngăn ứng dụng", "Open App drawer"), Action::Open(Place::Drawer)));
+    }
     kids.push(nav_btn("f-chevron-down", t!("Mở Tìm kiếm", "Open Search"), Action::Open(Place::Start)));
     if include_apps {
         kids.push(nav_btn("f-apps", t!("Ngăn ứng dụng", "App drawer"), Action::Open(Place::Drawer)));
@@ -1023,7 +1016,7 @@ fn page_dots_frame(cx: &Cx, screen_w: f32, y: f32, total_pages: usize, active: u
     let gap = 2.0_f32;
     let raw_w = 16.0
         + (count as f32 * 28.0)
-        + ((4 + usize::from(include_apps)) as f32 * 30.0)
+        + (4.0 * 30.0)
         + 1.0
         + (kids.len().saturating_sub(1) as f32 * gap);
     let w = raw_w.min((screen_w - 48.0).max(160.0));
@@ -1112,7 +1105,6 @@ fn toast_frame(cx: &Cx, screen_w: f32, y: f32, msg: &str) -> Frame<Action> {
     frames::decorate(cx, f, true)
 }
 
-/// Builds all frames for the desktop Home Screen canvas.
 pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
     let cfg = &cx.app.config.home;
     let st = &cx.app.home;
@@ -1132,7 +1124,6 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
 
     let mut out = Vec::new();
 
-    // Frame #0: full-screen transparent catch-all backdrop (hosts edit-mode drop grid when editable).
     let mut backdrop = if draggable {
         stack([edit_grid_node(cx, &g, screen_w, page_idx, page_count, reserve_hero)])
             .size(screen_w, screen_h)
@@ -1159,7 +1150,6 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
 
     let slide_from = |r: RectF| (st.page_dir != 0).then(|| transition_from(cfg.transition, st.page_dir, r));
 
-    // Page 0 Hero Header reserves (0, 0, 4, 2) unless a ClockLarge widget already occupies this page.
     if reserve_hero {
         let sc = 4.min(g.cols);
         let sr = 2.min(g.rows);
@@ -1176,7 +1166,6 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
         out.push(frames::decorate(cx, f, false));
     }
 
-    // Compute recommended apps once per home frame build instead of twice.
     let needs_rec = (g.show_dock && !editing)
         || page_items
             .iter()
@@ -1187,7 +1176,6 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
         Vec::new()
     };
 
-    // Shared deterministic layout engine (honors pinned `spots` first, then `auto_fill`).
     let placements = page_opt
         .map(|page| layout_page_items(page, page_idx, cfg.auto_fill, g.cols, g.rows))
         .unwrap_or_default();
@@ -1296,7 +1284,58 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
         }
     }
 
-    // Mode-specific chrome (hide bottom chrome while a fullscreen overlay is open on this monitor).
+    if page_items.is_empty() && !reserve_hero && !editing {
+        let accent = cx.theme().accent;
+        let w = 420.0_f32.min((screen_w - 48.0).max(280.0));
+        let h = 152.0;
+        let grid_h = g.rows as f32 * g.cell_h + g.rows.saturating_sub(1) as f32 * g.gap;
+        let rect = RectF {
+            x: (screen_w - w) * 0.5,
+            y: (g.pad_top + (grid_h - h) * 0.5).max(g.safe_top + 16.0),
+            w,
+            h,
+        };
+        let add_widgets_btn = row([text(t!("Thêm tiện ích", "Add widgets"), 13.0, 600).color(ink_on(accent))])
+            .h(Len::Px(34.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .bg(accent)
+            .hover(accent.alpha(0.86))
+            .radius(17.0)
+            .center()
+            .button(t!("Thêm tiện ích", "Add widgets"), Action::Open(Place::WidgetPicker));
+        let add_apps_btn = row([text(t!("Thêm ứng dụng", "Add apps"), 13.0, 600).color(WHITE)])
+            .h(Len::Px(34.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .bg(WHITE.alpha(0.12))
+            .hover(WHITE.alpha(0.20))
+            .radius(17.0)
+            .center()
+            .button(t!("Thêm ứng dụng", "Add apps"), Action::Open(Place::Drawer));
+        let content = col([
+            icon("f-sparkle", 22.0).color(cx.theme().accent_light),
+            text(t!("Trang trống", "Empty page"), 15.0, 600).color(WHITE),
+            ellipsis(
+                t!(
+                    "Thêm tiện ích trực tiếp hoặc ứng dụng yêu thích vào trang này",
+                    "Add live widgets or favorite apps to this page"
+                ),
+                12.5,
+                500,
+            )
+            .color(MUTED)
+            .max_w(w - 32.0),
+            space().h(Len::Px(6.0)),
+            row([add_widgets_btn, add_apps_btn]).gap(10.0).center(),
+        ])
+        .size(w, h)
+        .pad(16.0, 14.0, 16.0, 14.0)
+        .gap(4.0)
+        .center();
+        let mut f = make_frame(Key::of("home-empty-page"), rect, [24.0; 4], base_glass_fill(cx), Shadow::Small, content);
+        f.from = slide_from(rect);
+        out.push(frames::decorate(cx, f, true));
+    }
+
     let overlay_open = cx.app.open.as_ref().is_some_and(|o| {
         o.monitor == cx.monitor
             && matches!(
@@ -1312,12 +1351,14 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
     let toolbar_y = screen_h - g.safe_bottom - EDIT_TOOLBAR_H - 14.0;
     let toast_y = if editing {
         if !st.selected.is_empty() {
-            toolbar_y - 108.0
+            safe_top + 70.0
         } else {
             toolbar_y - 52.0
         }
+    } else if cfg.show_search {
+        g.search_y - 44.0
     } else {
-        safe_top + 12.0
+        g.dots_y - 44.0
     };
 
     if editing {

@@ -1,6 +1,3 @@
-//! `pilune --bar --keep-taskbar --check`: tự mở mọi trang và thẻ, đo bộ nhớ, in kết quả rồi thoát.
-//! Không lấy quyền gõ, không bấm gì của Windows.
-
 use pilune_core::{t, tf};
 use pilune_core::app::App;
 use pilune_core::config::OpenBy;
@@ -15,7 +12,6 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible};
 
 pub const STEP_MS: u32 = 450;
-/// Mặt vẽ của thẻ được bỏ sau 15 giây, rồi tối đa 15 giây nữa thì trả bộ nhớ.
 const REST_MS: u32 = 32_000;
 
 pub struct Check {
@@ -27,10 +23,8 @@ pub struct Check {
     failed: Vec<String>,
 }
 
-/// Bước kế tiếp: việc cần làm, và chờ bao lâu trước bước sau. `None` là xong.
 pub type Next = Option<(Option<Action>, u32)>;
 
-/// Một chặng dừng: nơi trên thanh, một trang của cửa sổ Cài đặt, hoặc đóng cửa sổ đó.
 #[derive(Clone)]
 enum Stop {
     Place(Place),
@@ -95,7 +89,6 @@ fn stops() -> Vec<Stop> {
         ControlPage::Awake,
     ];
     all.extend(control.map(|page| Place::Card(Card::Control(page))));
-    // Mở thẻ là nguồn số liệu của tiện ích đó chạy thật, đóng thẻ là nó dừng.
     let own = widget::ALL.iter().skip(6).filter(|i| i.page.is_none());
     all.extend(own.map(|i| Place::Card(Card::Widget(i.id))));
     all.extend([Place::Start, Place::Menu(Menu::Windows), Place::Menu(Menu::Pill)]);
@@ -105,7 +98,6 @@ fn stops() -> Vec<Stop> {
     all
 }
 
-/// Tên nơi đang mở để in ra, không kèm mã app vì nó có thể là đường dẫn riêng.
 fn name(place: Option<&Place>) -> String {
     match place {
         Some(Place::Menu(Menu::App(_))) => t!("menu của một app", "app menu").into(),
@@ -117,18 +109,14 @@ fn name(place: Option<&Place>) -> String {
     }
 }
 
-/// Pilune có đang là cửa sổ ở trước hay không.
 fn in_front() -> bool {
     let mut pid = 0;
-    // SAFETY: Chỉ đọc, pid là vùng ghi hợp lệ.
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
     pid == std::process::id()
 }
 
-/// RAM riêng và bộ nhớ cam kết, tính bằng MB.
 fn memory() -> (f64, f64) {
     let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
-    // SAFETY: Bộ đệm đúng kiểu và đúng kích thước đã báo.
     unsafe {
         let _ = GetProcessMemoryInfo(
             GetCurrentProcess(),
@@ -139,10 +127,8 @@ fn memory() -> (f64, f64) {
     (m.PrivateWorkingSetSize as f64 / 1_048_576.0, m.PrivateUsage as f64 / 1_048_576.0)
 }
 
-/// Thời gian CPU của tiến trình, mili giây.
 fn cpu_ms() -> u64 {
     let (mut a, mut b, mut kernel, mut user) = Default::default();
-    // SAFETY: Bốn FILETIME độc lập còn sống tới hết lời gọi.
     unsafe {
         let _ = GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut kernel, &mut user);
     }
@@ -152,11 +138,9 @@ fn cpu_ms() -> u64 {
 
 impl Check {
     pub fn new() -> Self {
-        // SAFETY: Chỉ đọc cửa sổ đang ở trước.
         Self { step: 0, front: unsafe { GetForegroundWindow() }, start: None, cpu: 0, hovering: false, failed: Vec::new() }
     }
 
-    /// Đang thử rê chuột vào pill: chuyển quyền gõ như khi chạy thật để bắt lỗi giành cửa sổ của app khác.
     pub fn hovering(&self) -> bool {
         self.hovering
     }
@@ -166,7 +150,6 @@ impl Check {
         let step = self.step;
         self.step += 1;
         match step {
-            // Lượt đầu làm nóng bộ nhớ đệm chữ và hình, lượt sau mới tính.
             0 => Some((None, 2_500)),
             s if s <= 2 * places.len() => {
                 if s > 1 {
@@ -174,14 +157,12 @@ impl Check {
                 }
                 Some((Some(places[(s - 1) % places.len()].action()), STEP_MS))
             }
-            // Alt+Tab cũng phải làm nóng, vì nó có cửa sổ riêng.
             s if s == 2 * places.len() + 1 => Some((Some(Action::Hot(Hot::Switch { back: false })), 800)),
             s if s == 2 * places.len() + 2 => Some((Some(Action::Hot(Hot::Cancel)), STEP_MS)),
             s if s == 2 * places.len() + 3 => Some((Some(Action::Dismiss), REST_MS)),
             s if s == 2 * places.len() + 4 => {
                 self.start = Some(memory());
                 self.cpu = cpu_ms();
-                // SAFETY: Chỉ hỏi trạng thái cửa sổ của chính mình.
                 let hidden = windows.iter().filter(|w| unsafe { !IsWindowVisible(**w).as_bool() }).count();
                 if hidden > 0 {
                     self.failed.push(tf!("{hidden} cửa sổ không hiện", "{hidden} hidden windows"));
@@ -212,7 +193,6 @@ impl Check {
             }
             s if s == 2 * places.len() + 18 => {
                 let opened = app.open.as_ref().is_some_and(|o| matches!(o.place, Place::Panel(_)) && !o.held);
-                // Pill đang có tin thì cố ý không bung ra.
                 if !opened && app.config.pill.open_by == OpenBy::Hover && !app.pill.is_news() {
                     self.failed.push(t!("trỏ vào pill nhưng bảng không mở", "Hovering did not open panel").into());
                 }
@@ -269,9 +249,7 @@ impl Check {
         }
     }
 
-    /// Mọi lỗi tìm được. Rỗng là đạt.
     pub fn finish(mut self) -> Vec<String> {
-        // SAFETY: Chỉ đọc cửa sổ đang ở trước.
         if self.front != unsafe { GetForegroundWindow() } {
             println!("ghi chú: cửa sổ đang ở trước đã đổi trong lúc kiểm tra");
         }

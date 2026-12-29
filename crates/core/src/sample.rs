@@ -1,5 +1,3 @@
-//! Dữ liệu mẫu giống hệt mockup, để dựng ảnh so với `docs/mockup/reference/`. Không dùng khi chạy thật.
-
 use crate::app::{App, CleanState, Open, Pill};
 use crate::coding::Coding;
 use crate::color::{Color, Theme};
@@ -11,12 +9,10 @@ use crate::widget::Glyph;
 use crate::switch::Switch;
 use crate::t;
 
-/// 14:05, thứ 5, 24/12/2026, giờ Việt Nam.
 pub const NOW: Unix = 1_798_095_900;
 const GB: u64 = 1 << 30;
 const MB: u64 = 1 << 20;
 
-/// `pic` trả về ảnh theo tên icon trong mockup (ví dụ `i-app-vscode`), `cover` là bìa nhạc, `backdrop` là nền đã làm mờ.
 pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     let window = |id, title: &str, active| AppWindow {
         id,
@@ -87,7 +83,6 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
         at: NOW - minutes * 60,
     };
 
-    // Mặc định thật chỉ có app. Ảnh mẫu bày nhiều ô để soi đủ giao diện.
     let list = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
     let mut config = Config::default();
     config.bar.left = list(&["wallpaper", "project", "machine", "quota"]);
@@ -216,7 +211,6 @@ pub fn app(pic: &dyn Fn(&str) -> Pic) -> App {
     app
 }
 
-/// Phần chi tiết của ô GPU, RAM và trang chọn vùng dọn.
 pub fn detail_gpu(pic: &dyn Fn(&str) -> Pic) -> Detail {
     let top = |name: &str, icon: &str, p| TopApp { name: name.into(), icon: Some(Glyph::Pic(pic(icon))), amount: Amount::Percent(p) };
     Detail::Gpu {
@@ -273,14 +267,12 @@ pub fn detail_clean() -> Detail {
     }
 }
 
-/// Start đang mở trên màn chính, giống `docs/mockup/reference/start-home.png`. Các ảnh khác đổi thêm `view`, `query`, `found`.
 pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = app(pic);
     app.config.t3code.enabled = true;
     app.agents = None;
     app.waiting = false;
     app.open = Some(Open { monitor: 0, place: Place::Start, held: true });
-    // Tên, icon, ghim.
     let all: [(&str, &str, bool); 34] = [
         ("Visual Studio Code", "i-app-vscode", true),
         ("T3 Code", "i-app-t3", true),
@@ -355,7 +347,6 @@ pub fn start(pic: &dyn Fn(&str) -> Pic) -> App {
     app
 }
 
-/// Control Center đang mở, giống `docs/mockup/reference/cc-*.png`.
 pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
     let mut app = app(pic);
     app.open = Some(Open { monitor: 0, place: Place::Card(Card::Control(page)), held: true });
@@ -461,7 +452,6 @@ pub fn control(pic: &dyn Fn(&str) -> Pic, page: ControlPage) -> App {
     app
 }
 
-/// Alt+Tab với năm cửa sổ, đang chọn cái thứ hai.
 pub fn switch(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = app(pic);
     app.pill = Pill::Date;
@@ -472,7 +462,6 @@ pub fn switch(pic: &dyn Fn(&str) -> Pic) -> App {
     app
 }
 
-/// Đóng góp trên GitHub, giống bảng ô vuông của mockup.
 const DAYS: [u32; 179] = [
     3, 2, 3, 6, 4, 0, 2, 5, 0, 6, 0, 0, 3, 0, 2, 0, 0, 4, 6, 2, 2, 0, 4, 3, 0, 6, 0, 3,
     0, 0, 5, 5, 6, 3, 3, 6, 0, 3, 0, 5, 0, 0, 6, 3, 7, 5, 0, 0, 2, 3, 3, 7, 5, 3, 3, 2,
@@ -483,7 +472,6 @@ const DAYS: [u32; 179] = [
     9, 12, 9, 0, 14, 0, 0, 13, 12, 0, 13,
 ];
 
-/// Phần của Đợt 3, giống `docs/mockup/reference/{bang3,the3,pill3,thanh3}-*.png`.
 pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
     let mut app = app(pic);
     app.themes[0].thumb = Some(pic("cole-small"));
@@ -521,7 +509,6 @@ pub fn coding(pic: &dyn Fn(&str) -> Pic) -> App {
         since: hours.map(|h| NOW - h * 3_600),
         ports: ports.into(),
     };
-    // Mỗi pixel của cột trong mockup là 18 ms, 0 là không trả lời.
     let site = |name: &str, host: &str, bars: [u32; 16], last: Option<u32>, down: Option<i64>| {
         let mut history: Vec<_> = bars.iter().map(|&px| (px > 0).then_some(px * 18)).collect();
         history[15] = last;

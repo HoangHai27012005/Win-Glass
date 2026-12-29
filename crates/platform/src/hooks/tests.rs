@@ -101,7 +101,6 @@ fn two_clients() {
 
 #[test]
 fn absent() {
-    // Đo hạn gửi cho recv_timeout, không tính thời gian luồng bị Windows tạm ngừng.
     let name = pipe::test_name("absent");
     let mut waited = false;
     let code = relay_wait("claude", move || Ok(name), |rx, limit| {

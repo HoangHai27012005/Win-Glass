@@ -1,19 +1,12 @@
-//! Tách file iCalendar (RFC 5545) thuần Rust: nối dòng gấp, múi giờ, lặp lại và ngoại lệ.
-//!
-//! Chỉ trải sự kiện trong khoảng từ 1 tháng trước tới 13 tháng sau. Không ghi log hay lưu nội dung sự kiện.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::time::{date_of, day_number, days_in, weekday_of, zones};
 use crate::data::Unix;
 
-/// Giới hạn số lần lặp đánh giá cho một `VEVENT` để file ICS bất thường không làm treo CPU.
 const MAX_RRULE_STEPS: usize = 8_000;
-/// Khoảng trải sự kiện: 1 tháng trước (31 ngày) tới 13 tháng sau (396 ngày).
 const WINDOW_BEFORE_DAYS: i64 = 31;
 const WINDOW_AFTER_DAYS: i64 = 396;
 
-/// Ngày giờ chưa quy đổi sang Unix (dùng làm đầu vào cho hàm đổi múi giờ).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalDateTime {
     pub year: i32,
@@ -24,7 +17,6 @@ pub struct LocalDateTime {
     pub second: u8,
 }
 
-/// Một lần diễn ra cụ thể của sự kiện lịch đã trải xong.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CalendarEvent {
     pub title: String,
@@ -32,22 +24,16 @@ pub struct CalendarEvent {
     pub meeting: Option<String>,
     pub location: String,
     pub all_day: bool,
-    /// Ngày bắt đầu (`day_number` theo giờ địa phương).
     pub start_day: i64,
-    /// Ngày kết thúc (`exclusive` khi `all_day`, `inclusive` khi có giờ).
     pub end_day: i64,
     pub start_unix: Unix,
     pub end_unix: Unix,
-    /// Giờ, phút bắt đầu và kết thúc theo giờ địa phương của máy.
     pub start_hm: (u8, u8),
     pub end_hm: (u8, u8),
 }
 
-/// Đổi tên múi giờ IANA phổ biến sang tên múi giờ Windows (`TimeZoneKeyName`).
-/// Nếu đầu vào đã là tên múi giờ Windows quen thuộc thì trả về chính nó.
 pub fn iana_to_windows(tzid: &str) -> Option<&'static str> {
     let clean = tzid.trim().trim_matches('"');
-    // Một số ứng dụng thêm tiền tố như `/mozilla.org/20050126_1/Asia/Tokyo`.
     let key = if let Some(rest) = clean.strip_prefix('/') {
         rest.split_once('/').and_then(|(_, r)| r.split_once('/')).map_or(rest, |(_, r)| r)
     } else {
@@ -56,25 +42,21 @@ pub fn iana_to_windows(tzid: &str) -> Option<&'static str> {
 
     let mapped = match key {
         "UTC" | "Etc/UTC" | "Etc/GMT" | "GMT" | "Z" => Some("UTC"),
-        // Việt Nam và Đông Nam Á
         "Asia/Ho_Chi_Minh" | "Asia/Saigon" | "Asia/Bangkok" | "Asia/Jakarta" | "Asia/Phnom_Penh"
         | "Asia/Vientiane" => Some("SE Asia Standard Time"),
         "Asia/Singapore" | "Asia/Kuala_Lumpur" | "Asia/Manila" | "Asia/Brunei" => Some("Singapore Standard Time"),
         "Asia/Yangon" | "Asia/Rangoon" => Some("Myanmar Standard Time"),
-        // Đông Á
         "Asia/Tokyo" => Some("Tokyo Standard Time"),
         "Asia/Seoul" => Some("Korea Standard Time"),
         "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Chongqing" | "Asia/Macau" | "Asia/Beijing" => {
             Some("China Standard Time")
         }
         "Asia/Taipei" => Some("Taipei Standard Time"),
-        // Nam Á và Trung Á
         "Asia/Kolkata" | "Asia/Calcutta" | "Asia/Mumbai" | "Asia/New_Delhi" => Some("India Standard Time"),
         "Asia/Dhaka" => Some("Bangladesh Standard Time"),
         "Asia/Kathmandu" | "Asia/Katmandu" => Some("Nepal Standard Time"),
         "Asia/Karachi" => Some("Pakistan Standard Time"),
         "Asia/Tashkent" => Some("West Asia Standard Time"),
-        // Trung Đông và Châu Phi
         "Asia/Dubai" | "Asia/Muscat" => Some("Arabian Standard Time"),
         "Asia/Riyadh" | "Asia/Kuwait" => Some("Arab Standard Time"),
         "Asia/Tehran" => Some("Iran Standard Time"),
@@ -84,7 +66,6 @@ pub fn iana_to_windows(tzid: &str) -> Option<&'static str> {
         "Africa/Nairobi" => Some("E. Africa Standard Time"),
         "Africa/Lagos" => Some("W. Central Africa Standard Time"),
         "Africa/Casablanca" => Some("Morocco Standard Time"),
-        // Châu Âu
         "Europe/London" | "Europe/Dublin" | "Europe/Lisbon" | "Europe/Belfast" => Some("GMT Standard Time"),
         "Atlantic/Reykjavik" => Some("Greenwich Standard Time"),
         "Europe/Paris" | "Europe/Madrid" | "Europe/Brussels" | "Europe/Copenhagen" => Some("Romance Standard Time"),
@@ -97,7 +78,6 @@ pub fn iana_to_windows(tzid: &str) -> Option<&'static str> {
         | "Europe/Vilnius" => Some("FLE Standard Time"),
         "Europe/Istanbul" | "Asia/Istanbul" => Some("Turkey Standard Time"),
         "Europe/Moscow" => Some("Russian Standard Time"),
-        // Châu Mỹ
         "America/New_York" | "America/Toronto" | "America/Detroit" | "America/Boston" | "America/Miami"
         | "US/Eastern" => Some("Eastern Standard Time"),
         "America/Chicago" | "America/Winnipeg" | "America/Dallas" | "US/Central" => Some("Central Standard Time"),
@@ -111,7 +91,6 @@ pub fn iana_to_windows(tzid: &str) -> Option<&'static str> {
         "America/Argentina/Buenos_Aires" | "America/Buenos_Aires" => Some("Argentina Standard Time"),
         "America/Santiago" => Some("Pacific SA Standard Time"),
         "America/Bogota" | "America/Lima" => Some("SA Pacific Standard Time"),
-        // Châu Đại Dương
         "Australia/Sydney" | "Australia/Melbourne" | "Australia/Canberra" => Some("AUS Eastern Standard Time"),
         "Australia/Brisbane" => Some("E. Australia Standard Time"),
         "Australia/Perth" => Some("W. Australia Standard Time"),
@@ -122,7 +101,6 @@ pub fn iana_to_windows(tzid: &str) -> Option<&'static str> {
     if mapped.is_some() {
         return mapped;
     }
-    // Outlook và Exchange thường đặt thẳng tên múi giờ Windows trong TZID.
     zones::CITIES.iter().find(|c| c.tz.eq_ignore_ascii_case(key)).map(|c| c.tz)
 }
 
@@ -237,10 +215,6 @@ fn occur_key(
     }
 }
 
-/// Tách nội dung ICS và trải các sự kiện trong khoảng `[today_day - 31, today_day + 396]`.
-///
-/// - `tz_to_unix(win_tz, dt)` đổi giờ địa phương của múi giờ `win_tz` (`None` là giờ máy) sang `Unix`.
-/// - `unix_to_local(unix)` đổi `Unix` sang `(day_number, hour, minute)` theo giờ máy.
 pub fn parse_and_expand(
     text: &str,
     source: &str,
@@ -265,7 +239,6 @@ pub fn parse_and_expand(
     };
     let tz_to_unix = &resolve;
 
-    // Thu thập các RECURRENCE-ID theo UID để loại phiên bản tương ứng khỏi sự kiện gốc (kể cả khi bản ghi đè bị CANCELLED).
     let mut overrides: HashMap<&str, Vec<IcsTime>> = HashMap::new();
     for ev in &raw_events {
         if !ev.uid.is_empty()
@@ -283,7 +256,6 @@ pub fn parse_and_expand(
         let Some(start) = &ev.dtstart else { continue };
         let title = if ev.summary.is_empty() { crate::t!("(Không tiêu đề)", "(Untitled)").to_string() } else { ev.summary.clone() };
 
-        // Độ dài sự kiện: ưu tiên DTEND, sau đó DURATION, cuối cùng mặc định theo RFC 5545.
         let (all_day_span, dur_secs) = if start.all_day {
             let span = if let Some(end) = &ev.dtend {
                 (end.day_num() - start.day_num()).max(1)
@@ -376,7 +348,6 @@ pub fn parse_and_expand(
             }
         }
 
-        // Hợp theo thời điểm. RDATE không tiêu hao COUNT và có thể có độ dài riêng.
         for (occ, end) in &ev.rdates {
             if excluded.insert(occur_key(occ, start.all_day, tz_to_unix)) {
                 emit_one(occ, end.as_ref(), &mut out);
@@ -387,23 +358,19 @@ pub fn parse_and_expand(
         }
         let Some(rrule) = &ev.rrule else { continue };
         let until_unix = rrule.until.as_ref().map(|u| {
-            // UNTIL không ghi múi giờ thì tính theo múi giờ của chính sự kiện.
             let mut u = u.clone();
             if u.tz == DtTz::Floating {
                 u.tz = start.tz.clone();
             }
             if u.all_day {
-                // UNTIL dạng ngày bao gồm hết cả ngày đó.
                 let (ny, nm, nd) = date_of(u.day_num() + 1);
                 u.on_date(ny, nm, nd).to_unix(tz_to_unix) - 1
             } else {
                 u.to_unix(tz_to_unix)
             }
         });
-        // Cộng 1 ngày vào `until_day` vì UNTIL UTC có thể lệch ngày so với giờ gốc trước khi so chính xác theo Unix.
         let until_day = rrule.until.as_ref().map(|u| u.day_num() + 1);
 
-        // Chừa biên 2 ngày do chênh múi giờ giữa giờ gốc sự kiện và giờ máy.
         let hard_end_day = win_end + 2;
         let candidates = expand_rrule(start, rrule, win_start - 2, hard_end_day, until_day);
         let mut seen_count = 0u32;
@@ -436,7 +403,6 @@ pub fn parse_and_expand(
     out
 }
 
-/// Phiên bản gọn cho môi trường thuần Rust (không gọi Windows): dùng bảng độ lệch chuẩn và `local_offset_min`.
 pub fn parse_and_expand_fixed(text: &str, source: &str, today_day: i64, local_offset_min: i16) -> Vec<CalendarEvent> {
     let tz_to_unix = |win_tz: Option<&str>, dt: LocalDateTime| -> Option<Unix> {
         let off = match win_tz {
@@ -458,8 +424,6 @@ pub fn parse_and_expand_fixed(text: &str, source: &str, today_day: i64, local_of
     };
     parse_and_expand(text, source, today_day, &tz_to_unix, &unix_to_local)
 }
-
-// ---- Tách dòng và thuộc tính ICS ----
 
 fn unfold(text: &str) -> Vec<String> {
     let src = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -660,7 +624,6 @@ fn parse_raw_events(text: &str) -> Vec<RawEvent> {
                     cur = Some(RawEvent::default());
                     sub_depth = 0;
                 } else if cur.is_some() {
-                    // Bỏ qua VALARM và các khối lồng bên trong VEVENT.
                     sub_depth += 1;
                 }
             }
@@ -903,8 +866,6 @@ fn parse_rrule(raw: &str) -> Option<RRule> {
     Some(RRule { freq: freq?, interval, count, until, byday, bymonthday, bymonth, bysetpos, wkst })
 }
 
-// ---- Trải RRULE ----
-
 fn expand_rrule(
     start: &IcsTime,
     rule: &RRule,
@@ -922,7 +883,6 @@ fn expand_rrule(
     let mut out = Vec::new();
     let mut steps = 0usize;
 
-    // Đánh số trên cả kỳ, kể cả phần đứng trước DTSTART hoặc sau UNTIL.
     let add_period = |days: Vec<i64>, out: &mut Vec<_>| {
         let len = days.len() as i16;
         for (i, day) in days.into_iter().enumerate() {
@@ -1033,7 +993,6 @@ fn expand_rrule(
                 }
                 let mut days = Vec::new();
                 for &m in &months {
-                    // Không có BYMONTH thì 1MO, -1FR... đếm từ đầu/cuối năm.
                     if rule.bymonth.is_empty() && rule.byday.iter().any(|(n, _)| n.is_some()) {
                         let first = day_number(y, 1, 1);
                         let last = day_number(y, 12, 31);
@@ -1238,7 +1197,7 @@ mod tests {
         assert_eq!(evs.len(), 4, "evs: {evs:?}");
 
         let e1 = evs.iter().find(|e| e.title == "Họp dự án lớn").expect("nối dòng gấp & bỏ VALARM");
-        assert_eq!(e1.start_hm, (14, 30)); // 07:30Z -> 14:30 UTC+7
+        assert_eq!(e1.start_hm, (14, 30));
         assert_eq!(e1.end_hm, (16, 0));
         assert_eq!(e1.location, "Phòng 3A");
 
@@ -1248,11 +1207,11 @@ mod tests {
         assert_eq!(e2.end_day, day_number(2026, 12, 28));
 
         let e3 = evs.iter().find(|e| e.title == "Gọi Tokyo").unwrap();
-        assert_eq!(e3.start_hm, (14, 0)); // 16:00 Tokyo (+9) -> 14:00 VN (+7)
+        assert_eq!(e3.start_hm, (14, 0));
         assert_eq!(e3.end_hm, (14, 45));
 
         let e4 = evs.iter().find(|e| e.title == "Múi giờ lạ").unwrap();
-        assert_eq!(e4.start_hm, (10, 0)); // không biết TZID -> coi là giờ máy
+        assert_eq!(e4.start_hm, (10, 0));
     }
 
     #[test]
@@ -1301,7 +1260,6 @@ END:VEVENT\n\
 END:VCALENDAR\n";
 
         let evs = parse_and_expand_fixed(ics, "Lịch", today, 420);
-        // Standup gốc: 21/12 (T2), 23/12 (T4 - EXDATE bỏ), 25/12 (T6 - RECURRENCE-ID dời sang 10:30), 28/12 (T2).
         let standups: Vec<_> = evs.iter().filter(|e| e.title.starts_with("Standup")).collect();
         assert_eq!(standups.len(), 3, "standups: {standups:?}");
         assert_eq!(standups[0].start_day, day_number(2026, 12, 21));
@@ -1309,19 +1267,15 @@ END:VCALENDAR\n";
         assert_eq!(standups[1].start_hm, (10, 30));
         assert_eq!(standups[2].start_day, day_number(2026, 12, 28));
 
-        // Chốt sổ cuối tháng: 31/12/2026, 31/1/2027, 28/2/2027.
         let closing: Vec<i64> = evs.iter().filter(|e| e.title == "Chốt sổ").map(|e| e.start_day).collect();
         assert_eq!(closing, [day_number(2026, 12, 31), day_number(2027, 1, 31), day_number(2027, 2, 28)]);
 
-        // Thứ 6 đầu tháng (1FR) từ 1/1/2027 tới 10/3/2027: 1/1, 5/2, 5/3.
         let fridays: Vec<i64> = evs.iter().filter(|e| e.title == "Họp thứ sáu đầu").map(|e| e.start_day).collect();
         assert_eq!(fridays, [day_number(2027, 1, 1), day_number(2027, 2, 5), day_number(2027, 3, 5)]);
 
-        // Sinh nhật YEARLY từ 2020: chỉ trải trong [-1 tháng, +13 tháng] -> 25/12/2026 và 25/12/2027.
         let bdays: Vec<i64> = evs.iter().filter(|e| e.title == "Sinh nhật").map(|e| e.start_day).collect();
         assert_eq!(bdays, [day_number(2026, 12, 25), day_number(2027, 12, 25)]);
 
-        // Sự kiện quá cũ ngoài cửa sổ -1 tháng bị lọc bỏ.
         assert!(!evs.iter().any(|e| e.title == "Quá cũ"));
     }
 

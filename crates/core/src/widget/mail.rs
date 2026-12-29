@@ -1,8 +1,3 @@
-//! Tiện ích Thư: đọc số thư chưa đọc và tiêu đề mới nhất qua IMAP (chỉ đọc bằng `EXAMINE`).
-//!
-//! Chứa bộ đọc phản hồi IMAP, giải mã tiêu đề RFC 2047 (B/Q với UTF-8, ISO-8859-1, Windows-1252,
-//! Windows-1258), đoán máy chủ theo tên miền, hội thoại IMAP tách khỏi tầng mạng và phần dựng [`Face`].
-
 use std::io::{Read, Write};
 
 use super::online::news::is_web_url;
@@ -19,7 +14,6 @@ pub const READ_ONLY_NOTE: &str = "Pilune đếm thư chưa đọc và lấy ngư
 pub fn read_only_note() -> &'static str {
     crate::t!(READ_ONLY_NOTE, "Pilune counts unread mail and fetches the sender, subject and date of up to 8 unread messages per account without marking them read.")
 }
-// Dấu @ không thể là tên máy chủ IMAP, kể cả trong cấu hình cũ.
 pub const GOOGLE: &str = "@google";
 pub const MICROSOFT: &str = "@microsoft";
 pub const MAX_PREVIEW: usize = 8;
@@ -27,7 +21,6 @@ pub const MAX_SESSION_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOKENS: usize = 65_536;
 const MAX_NESTING: usize = 16;
 
-/// Thông tin một hòm thư đã phân tích từ cấu hình `[mail].accounts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoxSpec {
     pub email: String,
@@ -36,7 +29,6 @@ pub struct BoxSpec {
     pub webmail: Option<String>,
 }
 
-/// Kết quả phân tích một dòng trong `[mail].accounts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseBox {
     Ok(BoxSpec),
@@ -45,7 +37,6 @@ pub enum ParseBox {
     Invalid(&'static str),
 }
 
-/// Một thư chưa đọc lấy từ tiêu đề IMAP (chỉ giữ trong RAM).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailItem {
     pub uid: u32,
@@ -55,7 +46,6 @@ pub struct MailItem {
     pub date: Unix,
 }
 
-/// Trạng thái đọc của từng hòm thư.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoxStatus {
     Ok,
@@ -66,7 +56,6 @@ pub enum BoxStatus {
     Error(String),
 }
 
-/// Số liệu đã đọc của một hòm thư.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoxReport {
     pub key: String,
@@ -95,7 +84,6 @@ pub enum Data {
     Report(Option<MailReport>),
 }
 
-/// Lỗi từ phiên IMAP. Không bao giờ chứa mật khẩu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MailError {
     AuthFailed,
@@ -107,7 +95,6 @@ pub enum MailError {
     Io(String),
 }
 
-/// Kết quả đọc một hòm thư từ phiên IMAP.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailboxSnapshot {
     pub unread: u32,
@@ -115,7 +102,6 @@ pub struct MailboxSnapshot {
     pub messages: Vec<MailItem>,
 }
 
-/// Một thành phần đã tách từ phản hồi IMAP.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImapToken {
     Atom(String),
@@ -124,7 +110,6 @@ pub enum ImapToken {
     List(Vec<ImapToken>),
 }
 
-/// Một phản hồi hoàn chỉnh của máy chủ IMAP (có thể gồm nhiều literal `{n}`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImapResponse {
     Untagged(Vec<ImapToken>),
@@ -139,9 +124,6 @@ pub enum TagStatus {
     Bad,
 }
 
-// ---- Phân tích cấu hình và đoán máy chủ ----
-
-/// Tách địa chỉ thư từ một dòng cấu hình (`"ten@congty.vn imap.congty.vn"` -> `"ten@congty.vn"`).
 pub fn email_of_entry(entry: &str) -> String {
     entry.split_whitespace().next().unwrap_or("").to_string()
 }
@@ -153,7 +135,6 @@ pub fn entry_key(entry: &str) -> String {
     }
 }
 
-/// Phân tích một dòng trong `[mail].accounts`: `"ten@gmail.com"` hoặc `"ten@congty.vn imap.congty.vn"`.
 pub fn parse_box(entry: &str) -> ParseBox {
     let mut parts = entry.split_whitespace();
     let Some(email) = parts.next() else {
@@ -270,8 +251,6 @@ fn infer_provider(domain: &str) -> Option<(&'static str, &'static str, &'static 
     }
 }
 
-// ---- Giải mã RFC 2047 ----
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Charset {
     Utf8,
@@ -281,7 +260,6 @@ enum Charset {
 }
 
 fn parse_charset(raw: &str) -> Charset {
-    // Bỏ phần ngôn ngữ RFC 2231 nếu có (`utf-8*vi`).
     let name = raw.split('*').next().unwrap_or(raw).trim();
     if name.eq_ignore_ascii_case("iso-8859-1")
         || name.eq_ignore_ascii_case("iso_8859-1")
@@ -305,7 +283,6 @@ fn parse_charset(raw: &str) -> Charset {
     }
 }
 
-/// Giải mã chuỗi tiêu đề theo RFC 2047 (`=?charset?B|Q?...?=`), nối các đoạn mã hoá liền nhau.
 pub fn decode_rfc2047(input: &str) -> String {
     let input = &input[..input.floor_char_boundary(1000)];
     let b = input.as_bytes();
@@ -338,7 +315,6 @@ pub fn decode_rfc2047(input: &str) -> String {
             i = end;
             continue;
         }
-        // Khoảng trắng giữa hai đoạn mã hoá liền nhau bị bỏ theo RFC 2047 mục 6.2.
         if pending.is_some() && is_rfc2047_ws(b[i]) {
             let mut j = i;
             while j < b.len() && is_rfc2047_ws(b[j]) {
@@ -350,7 +326,6 @@ pub fn decode_rfc2047(input: &str) -> String {
             }
         }
         flush(&mut pending, &mut out);
-        // Copy nguyên một ký tự UTF-8 hợp lệ (không cắt giữa ký tự có dấu).
         let ch = input.get(i..).and_then(|s| s.chars().next()).unwrap_or('\u{FFFD}');
         out.push(ch);
         i += ch.len_utf8();
@@ -364,7 +339,6 @@ fn is_rfc2047_ws(byte: u8) -> bool {
 }
 
 fn parse_encoded_word(b: &[u8], start: usize) -> Option<(Charset, Vec<u8>, usize)> {
-    // Dạng `=?charset?enc?text?=`
     let b = &b[..b.len().min(start + 200)];
     let rest = b.get(start + 2..)?;
     let q1 = rest.iter().position(|&c| c == b'?')?;
@@ -528,11 +502,11 @@ fn decode_charset(cs: Charset, raw: &[u8]) -> String {
 
 fn tone_index(c: char) -> Option<usize> {
     match c {
-        '\u{0300}' => Some(0), // huyền
-        '\u{0301}' => Some(1), // sắc
-        '\u{0303}' => Some(2), // ngã
-        '\u{0309}' => Some(3), // hỏi
-        '\u{0323}' => Some(4), // nặng
+        '\u{0300}' => Some(0),
+        '\u{0301}' => Some(1),
+        '\u{0303}' => Some(2),
+        '\u{0309}' => Some(3),
+        '\u{0323}' => Some(4),
         _ => None,
     }
 }
@@ -567,9 +541,6 @@ fn compose_vi(base: char, tone: usize) -> Option<char> {
     TABLE.iter().find(|(b, _)| *b == base).map(|(_, arr)| arr[tone])
 }
 
-// ---- Tiêu đề From / Subject / Date ----
-
-/// Lấy tên người gửi (hoặc địa chỉ nếu không có tên) từ trường `From:`.
 pub fn parse_from_header(raw: &str) -> String {
     let decoded = decode_rfc2047(raw.trim());
     let s = decoded.trim();
@@ -705,7 +676,6 @@ fn parse_hms(tok: &str) -> Option<(u8, u8, u8)> {
     Some((h, m, s.min(59)))
 }
 
-/// Đọc IMAP `INTERNALDATE` (`"25-Dec-2026 07:05:12 +0000"`) thành giây Unix.
 fn parse_internaldate(s: &str) -> Option<Unix> {
     let mut parts = s.split_whitespace();
     let dmy = parts.next()?;
@@ -723,7 +693,6 @@ fn parse_internaldate(s: &str) -> Option<Unix> {
     Some(day_number(year, month, day) * 86_400 + i64::from(h) * 3_600 + i64::from(m) * 60 + i64::from(sec) - offset)
 }
 
-/// Đọc trường `Date:` chuẩn RFC 2822 (`"Fri, 25 Dec 2026 14:05:12 +0700"`) thành giây Unix.
 fn parse_date_header(s: &str) -> Option<Unix> {
     let rest = s.split_once(',').map_or(s, |x| x.1);
     let toks: Vec<&str> = rest.split_whitespace().collect();
@@ -742,15 +711,12 @@ fn parse_date_header(s: &str) -> Option<Unix> {
     Some(day_number(year, month, day) * 86_400 + i64::from(h) * 3_600 + i64::from(m) * 60 + i64::from(sec) - offset)
 }
 
-// ---- Bộ đọc phản hồi IMAP ----
-
 #[derive(Clone, Debug)]
 enum WirePiece {
     Text(Vec<u8>),
     Literal(Vec<u8>),
 }
 
-/// Đọc một dòng/phản hồi IMAP hoàn chỉnh từ lát byte (dùng cho test và bộ đọc thuần).
 pub fn parse_imap_line(raw: &[u8]) -> Option<ImapResponse> {
     if raw.len() > MAX_SESSION_BYTES {
         return None;
@@ -792,7 +758,6 @@ fn strip_crlf(s: &[u8]) -> &[u8] {
     s.strip_suffix(b"\r").unwrap_or(s)
 }
 
-/// Kiểm tra cuối dòng có literal `{n}` (hoặc `{n+}`) hay không.
 fn trailing_literal_len(line: &[u8]) -> Option<(&[u8], usize)> {
     let body = line.strip_suffix(b"}")?;
     let body = body.strip_suffix(b"+").unwrap_or(body);
@@ -806,7 +771,6 @@ fn trailing_literal_len(line: &[u8]) -> Option<(&[u8], usize)> {
     Some((prefix, len))
 }
 
-// Phần sau mã trạng thái là lời nhắn tự do, kể cả khi kết thúc bằng {n}.
 fn status_atom(line: &[u8]) -> Option<&str> {
     let code = line.strip_prefix(b"* ")?.split(u8::is_ascii_whitespace).next()?;
     ["OK", "NO", "BAD", "BYE", "PREAUTH"].into_iter().find(|s| code.eq_ignore_ascii_case(s.as_bytes()))
@@ -829,7 +793,6 @@ fn parse_wire_pieces(pieces: &[WirePiece]) -> Option<ImapResponse> {
         let toks = parse_token_list(&mut cursor, 0)?;
         return Some(ImapResponse::Untagged(toks));
     }
-    // Phản hồi có nhãn: `<tag> OK|NO|BAD [text]`
     let line = String::from_utf8_lossy(first);
     let mut parts = line.splitn(3, ' ');
     let tag = parts.next()?.trim();
@@ -937,7 +900,7 @@ fn parse_token_list(c: &mut PieceCursor<'_>, depth: usize) -> Option<Vec<ImapTok
 }
 
 fn read_quoted(c: &mut PieceCursor<'_>) -> String {
-    let _ = c.next_byte(); // bỏ dấu `"` mở
+    let _ = c.next_byte();
     let mut raw = Vec::new();
     let mut escaped = false;
     while let Some(b) = c.next_byte() {
@@ -973,9 +936,6 @@ fn read_atom(c: &mut PieceCursor<'_>) -> String {
     String::from_utf8_lossy(&raw).into_owned()
 }
 
-// ---- Đóng gói tham số lệnh IMAP (không lộ mật khẩu) ----
-
-/// Trả `Ok(chuỗi ngoặc kép đã thoát)` nếu toàn ASCII in được, hoặc `Err(bytes)` để gửi dạng literal `{n}`.
 pub fn format_imap_arg(value: &str) -> Result<String, Vec<u8>> {
     let bytes = value.as_bytes();
     if bytes.iter().all(|&b| (0x20..=0x7E).contains(&b)) {
@@ -993,8 +953,6 @@ pub fn format_imap_arg(value: &str) -> Result<String, Vec<u8>> {
         Err(bytes.to_vec())
     }
 }
-
-// ---- Hội thoại IMAP tách khỏi tầng kết nối ----
 
 struct ImapConn<'a, S> {
     stream: &'a mut S,
@@ -1052,7 +1010,6 @@ impl<'a, S: Read + Write> ImapConn<'a, S> {
     }
 
     fn read_exact_bytes(&mut self, len: usize) -> Result<Vec<u8>, MailError> {
-        // Kiểm tra trước để không cấp phát bộ nhớ lớn khi máy chủ gửi `{n}` giả.
         let buffered = self.buf.len().saturating_sub(self.pos);
         let need_from_net = len.saturating_sub(buffered);
         if self.total_read.saturating_add(need_from_net) > self.max_bytes {
@@ -1132,7 +1089,6 @@ impl<'a, S: Read + Write> ImapConn<'a, S> {
     }
 }
 
-/// Thực hiện một lượt đọc IMAP chỉ đọc (`LOGIN`, `EXAMINE INBOX`, `UID SEARCH UNSEEN`, `UID FETCH`, `LOGOUT`).
 pub fn fetch_mailbox<S: Read + Write>(
     stream: &mut S,
     email: &str,
@@ -1141,7 +1097,6 @@ pub fn fetch_mailbox<S: Read + Write>(
 ) -> Result<MailboxSnapshot, MailError> {
     let mut conn = ImapConn::new(stream, max_bytes);
 
-    // 1. Đọc lời chào từ máy chủ.
     let greeting = conn.read_response()?;
     let ImapResponse::Untagged(toks) = greeting else {
         return Err(MailError::Protocol(crate::t!("máy chủ thư không gửi lời chào hợp lệ", "invalid server greeting").into()));
@@ -1150,7 +1105,6 @@ pub fn fetch_mailbox<S: Read + Write>(
         return Err(MailError::Protocol(crate::t!("máy chủ thư từ chối kết nối", "mail server refused connection").into()));
     }
 
-    // 2. Đăng nhập bằng LOGIN (mật khẩu có ký tự đặc biệt gửi bằng chuỗi thoát hoặc literal).
     conn.write_all(b"A001 LOGIN ")?;
     conn.send_arg(email)?;
     conn.write_all(b" ")?;
@@ -1175,7 +1129,6 @@ pub fn fetch_mailbox<S: Read + Write>(
         TagStatus::Bad => return Err(MailError::Protocol(crate::t!("máy chủ không chấp nhận đăng nhập", "login rejected").into())),
     }
 
-    // 3. Mở INBOX ở chế độ chỉ đọc (EXAMINE, tuyệt đối không dùng SELECT).
     conn.write_all(b"A002 EXAMINE INBOX\r\n")?;
     let (status, _, examine_lines) = conn.read_until_tag("A002")?;
     if status != TagStatus::Ok {
@@ -1189,7 +1142,6 @@ pub fn fetch_mailbox<S: Read + Write>(
         })
         .unwrap_or(0);
 
-    // 4. Đếm toàn bộ thư chưa đọc bằng UID SEARCH UNSEEN.
     conn.write_all(b"A003 UID SEARCH UNSEEN\r\n")?;
     let (status, _, search_lines) = conn.read_until_tag("A003")?;
     if status != TagStatus::Ok {
@@ -1211,7 +1163,6 @@ pub fn fetch_mailbox<S: Read + Write>(
     uids.dedup();
     let unread = uids.len() as u32;
 
-    // 5. Lấy tiêu đề tối đa 8 thư chưa đọc mới nhất bằng BODY.PEEK (không đánh dấu đã đọc).
     let mut messages = Vec::new();
     if !uids.is_empty() {
         let start = uids.len().saturating_sub(MAX_PREVIEW);
@@ -1232,7 +1183,6 @@ pub fn fetch_mailbox<S: Read + Write>(
         messages.truncate(MAX_PREVIEW);
     }
 
-    // 6. Đăng xuất gọn gàng (bỏ qua lỗi nếu máy chủ tự đóng ngay sau LOGOUT).
     let _ = conn.write_all(b"A005 LOGOUT\r\n");
     let _ = conn.read_until_tag("A005");
 
@@ -1240,7 +1190,6 @@ pub fn fetch_mailbox<S: Read + Write>(
 }
 
 fn parse_fetch_item(toks: &[ImapToken], box_email: &str) -> Option<MailItem> {
-    // Dạng `* <seq> FETCH (UID ... INTERNALDATE "..." BODY[...] {n}...)`
     let kw = toks.get(1)?;
     if !matches!(kw, ImapToken::Atom(a) if a.eq_ignore_ascii_case("FETCH")) {
         return None;
@@ -1286,8 +1235,6 @@ fn parse_fetch_item(toks: &[ImapToken], box_email: &str) -> Option<MailItem> {
         date,
     })
 }
-
-// ---- Mặt hiển thị trên thanh và trong thẻ ----
 
 pub fn face(app: &App, id: &str) -> Option<Face> {
     if id != "mail" {
@@ -1547,31 +1494,22 @@ mod tests {
 
     #[test]
     fn decodes_rfc2047_b_q_charsets_and_joins_adjacent_words() {
-        // UTF-8 Base64 + nối đoạn liền nhau (kể cả ký tự UTF-8 nhiều byte bị cắt ngang).
         let vi = "Báo cáo tuần mới";
         let bytes = vi.as_bytes();
-        // Cắt giữa ký tự tiếng Việt 'á' (byte 1..3).
         let p1 = b64(&bytes[..2]);
         let p2 = b64(&bytes[2..]);
         let joined = format!("=?UTF-8?B?{p1}?=   \r\n =?UTF-8?B?{p2}?=");
         assert_eq!(decode_rfc2047(&joined), vi);
 
-        // UTF-8 Q-encoding với dấu gạch dưới làm dấu cách.
         assert_eq!(decode_rfc2047("=?utf-8?Q?Xin_ch=C3=A0o_b=E1=BA=A1n?="), "Xin chào bạn");
 
-        // ISO-8859-1.
         assert_eq!(decode_rfc2047("=?ISO-8859-1?Q?Caf=E9_cr=E8me?="), "Café crème");
 
-        // Windows-1252 (Euro 0x80 và ngoặc kép cong 0x93/0x94).
         assert_eq!(decode_rfc2047("=?windows-1252?Q?Gi=E1_=80100_=93m=F8i=94?="), "Giá €100 “møi”");
 
-        // Windows-1258 (Tiếng Việt tổ hợp: e + sắc 0xEC, o + ơ 0xF5 + hỏi 0xD2, đ 0xF0, ₫ 0xFE).
-        // "đơn hàng 50₫": đ(F0) ơ(F5) n ' ' h a huyền(CC) n g ' ' 5 0 ₫(FE)
         assert_eq!(decode_rfc2047("=?windows-1258?Q?=F0=F5n_ha=CCng_50=FE?="), "đơn hàng 50₫");
-        // "Tiếng Việt": T i e^(EA) sắc(EC) n g ' ' V i e^(EA) nặng(F2) t
         assert_eq!(decode_rfc2047("=?windows-1258?Q?Ti=EA=ECng_Vi=EA=F2t?="), "Tiếng Việt");
 
-        // Khoảng trắng giữa đoạn mã hoá và chữ thường phải giữ lại.
         assert_eq!(decode_rfc2047("Re: =?UTF-8?Q?H=E1=BB=8Dp?= nhóm"), "Re: Họp nhóm");
     }
 
@@ -1601,7 +1539,6 @@ mod tests {
         let ImapResponse::Untagged(toks) = quoted else { panic!("phải là untagged") };
         assert!(toks.iter().any(|t| matches!(t, ImapToken::List(v) if v == &[ImapToken::Quoted("a\"b\\c".into())])));
 
-        // Fuzz bằng byte giả ngẫu nhiên có hạt giống cố định: không được sập ở mọi hàm giải mã/đọc.
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = || {
             seed ^= seed << 13;
@@ -1657,7 +1594,6 @@ mod tests {
             r.read_line(&mut line).unwrap();
             assert!(line.starts_with("A004 UID FETCH "), "{line}");
             assert!(line.contains("BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]"), "{line}");
-            // Chỉ hỏi tối đa 8 thư mới nhất (12..=19).
             assert!(!line.contains("10,") && !line.contains("11,"), "chỉ fetch 8 thư mới nhất: {line}");
 
             let hdr19 = concat!(
@@ -1699,7 +1635,6 @@ mod tests {
 
     #[test]
     fn fake_imap_server_handles_literal_password_auth_failure_disconnect_and_oversized_reply() {
-        // 1. Sai mật khẩu với mật khẩu có ký tự ngoài ASCII gửi bằng literal: báo AuthFailed, không lộ mật khẩu.
         let secret = "mật-khẩu-bí-mật-999";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1722,20 +1657,17 @@ mod tests {
         assert_eq!(err, MailError::AuthFailed);
         assert!(!format!("{err:?}").contains(secret));
 
-        // 2. Đứt kết nối giữa chừng.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let _ = s.write_all(b"* OK Ready\r\n");
-            // Đóng ngay không trả lời LOGIN.
         });
         let mut client = TcpStream::connect(addr).unwrap();
         let err = fetch_mailbox(&mut client, "a@gmail.com", "pass", MAX_SESSION_BYTES).unwrap_err();
         srv.join().unwrap();
         assert!(matches!(err, MailError::Io(_) | MailError::Protocol(_)));
 
-        // 3. Trả lời quá dài vượt giới hạn cỡ dữ liệu.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = thread::spawn(move || {
@@ -1754,12 +1686,10 @@ mod tests {
         let mut app = App::new(Config::default(), Saved::default());
         app.clock = Clock { unix: 1_798_182_300, year: 2026, month: 12, day: 25, weekday: 4, hour: 14, minute: 5 };
 
-        // Chưa cài hòm thư nào.
         let f0 = app.face("mail").unwrap();
         assert!(f0.card.iter().any(|b| matches!(b, Block::Note(s) if s == READ_ONLY_NOTE)));
         assert!(f0.card.iter().any(|b| matches!(b, Block::Buttons(_))));
 
-        // Hết thư mới.
         app.config.mail.accounts = vec!["an@gmail.com".into()];
         let rep0 = MailReport {
             boxes: vec![BoxReport {
@@ -1786,7 +1716,6 @@ mod tests {
         assert!(f1.chip.iter().any(|b| matches!(b, Bit::Text(s, Tone::Muted) if s == "hết thư mới")));
         assert!(f1.card.iter().any(|b| matches!(b, Block::Buttons(bs) if bs.iter().any(|x| x.action == Action::Url("https://mail.google.com/".into())))));
 
-        // Nhiều hòm thư và có thư chưa đọc.
         app.config.mail.accounts = vec!["an@gmail.com".into(), "an@congty.vn imap.congty.vn".into()];
         let rep2 = MailReport {
             boxes: vec![
@@ -1833,7 +1762,6 @@ mod tests {
         app.on(2, Msg::Event(Event::Widget(WidgetData::Mail(Data::Report(Some(rep2))))));
         let f2 = app.face("mail").unwrap();
         assert!(f2.chip.iter().any(|b| matches!(b, Bit::Number(n) if n == "9")));
-        // Có khối dòng liệt kê từng hòm thư và khối thư mới nhất tối đa 8 thư.
         let line_blocks: Vec<&Vec<crate::widget::Line>> = f2
             .card
             .iter()
@@ -1950,7 +1878,6 @@ mod tests {
         });
         app.config.mail.accounts = boxes.iter().map(|b| b.key.clone()).collect();
         let mut report = MailReport { boxes: boxes.into() };
-        // Từng số đếm hợp lệ theo kiểu trả về, tổng có thể vượt u32.
         report.boxes[0].unread = u32::MAX;
         report.boxes[0].total = u32::MAX;
         event(&mut app, 0, Data::Report(Some(report)), &mut vec![]);

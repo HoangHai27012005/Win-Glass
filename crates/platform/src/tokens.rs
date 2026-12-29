@@ -1,5 +1,3 @@
-//! Số token Claude Code dùng hôm nay.
-
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
@@ -41,7 +39,6 @@ pub struct TokenCount {
 }
 
 impl TokenCount {
-    /// `use_t3`: hỏi lệnh `t3 usage tokens`, không thì cộng từ lịch sử phiên của Claude Code.
     pub fn start(_worker: &Worker, use_t3: bool, emit: Emit) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
@@ -126,9 +123,6 @@ fn read_t3_tokens(cancel: &dyn Fn() -> bool) -> Option<Tokens> {
     (out.code == Some(0)).then(|| parse_t3_tokens(&out.stdout, now_unix())).flatten()
 }
 
-// ---- Đọc lịch sử phiên Claude Code (*.jsonl) theo phần mới thêm ----
-
-/// Chỉ giải mã mốc giờ, mã tin, tên model và số trong `usage`; không đọc nội dung tin nhắn.
 #[derive(Deserialize)]
 struct ClaudeLine {
     timestamp: Option<String>,
@@ -255,8 +249,6 @@ enum LineRead {
     Eof,
 }
 
-/// Đọc một dòng kết thúc bằng `\n`. Dòng dài quá `max_line` bị bỏ không cấp thêm bộ nhớ;
-/// dòng chưa kết thúc bằng `\n` ở cuối file trả `Incomplete` để giữ nguyên vị trí đọc.
 fn read_bounded_line(reader: &mut BufReader<File>, out: &mut Vec<u8>, max_line: usize) -> LineRead {
     out.clear();
     let mut total = 0usize;
@@ -314,8 +306,6 @@ fn collect_jsonl(dir: &Path, depth: u8, day_start: Unix, out: &mut Vec<(PathBuf,
     }
 }
 
-// ---- Đọc kết quả `t3 usage tokens` ----
-
 fn parse_t3_tokens(bytes: &[u8], now: Unix) -> Option<Tokens> {
     let root: Value = serde_json::from_slice(bytes).ok()?;
     let from = root
@@ -333,7 +323,6 @@ fn parse_t3_tokens(bytes: &[u8], now: Unix) -> Option<Tokens> {
             let Some(t) = b.get("totals") else { continue };
             found_claude = true;
             let num = |k: &str| t.get(k).and_then(Value::as_u64).unwrap_or(0);
-            // `reasoningTokens` đã nằm trong `outputTokens` của `t3 usage tokens`.
             used = used
                 .saturating_add(num("uncachedInputTokens"))
                 .saturating_add(num("outputTokens"))
@@ -361,14 +350,11 @@ fn parse_t3_tokens(bytes: &[u8], now: Unix) -> Option<Tokens> {
     Some(Tokens { used, cached, from })
 }
 
-// ---- Thời gian ----
-
 pub(crate) fn now_unix() -> Unix {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as Unix)
 }
 
 fn local_day_start() -> Unix {
-    // SAFETY: GetLocalTime không nhận con trỏ ngoài; đổi 00:00:00 địa phương sang UTC rồi FILETIME.
     unsafe {
         let mut local = GetLocalTime();
         (local.wHour, local.wMinute, local.wSecond, local.wMilliseconds) = (0, 0, 0, 0);
@@ -395,7 +381,6 @@ fn parse_date_utc(s: &str) -> Option<Unix> {
         .flatten()
 }
 
-/// Đọc thời điểm ISO-8601 (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`) thành giây Unix.
 pub(crate) fn parse_iso_unix(s: &str) -> Option<Unix> {
     let s = s.trim();
     let b = s.as_bytes();
@@ -440,7 +425,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
-
 
 #[test]
 fn session_usage_ignores_sidechains_and_totals() {
@@ -787,7 +771,7 @@ mod tests {
         fs::write(proj.join("sess-1.jsonl"), content).unwrap();
         fs::write(sub.join("agent-1.jsonl"), format!("{}\n", line("2026-12-24T02:00:00Z", "m2", "r3", 1, 2, 3, 50))).unwrap();
 
-        let day_start = 1_798_070_400; // 2026-12-24T00:00:00Z
+        let day_start = 1_798_070_400;
         let mut scanner = ClaudeScanner::default();
         assert_eq!(
             scanner.scan(&tmp.0, day_start, MAX_LINE_BYTES),

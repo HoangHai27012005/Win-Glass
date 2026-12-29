@@ -1,5 +1,3 @@
-//! Lưu danh sách icon khay hiện tại, giữ khoá ổn định và tái dùng `Pic` khi ảnh không đổi.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -124,7 +122,6 @@ impl Store {
             || self.fallback.iter().any(|f| f.entry.key == stable_key)
     }
 
-    // Đổi hình hoặc chú thích không làm thay đổi nơi nhận cú nhấp.
     pub fn targets_change(&self, m: &IconMsg) -> bool {
         if m.op != Op::Modify {
             return m.op != Op::SetFocus;
@@ -148,7 +145,6 @@ impl Store {
         self.apply_icon(m, bmp, None, proc_of)
     }
 
-    /// Áp dụng một tin khay. Chỉ gửi Event::Tray khi danh sách hiển thị đổi.
     pub fn apply_icon(
         &mut self,
         mut m: IconMsg,
@@ -163,7 +159,6 @@ impl Store {
         }
 
         let Some(idx) = self.live.iter().position(|old| old.msg.key == m.key) else {
-            // Icon bị lỡ lúc khởi động: tin sửa có đủ cách báo bấm thì coi như thêm mới.
             let missed = m.op == Op::Modify && m.callback.is_some() && m.icon.is_some();
             if m.op != Op::Add && !missed {
                 return m.op == Op::Modify && self.refresh_fallback(&m, bmp, proc_of);
@@ -175,7 +170,6 @@ impl Store {
             }
             let stable_key = build_stable_key(&m.key, meta.exe.as_deref());
 
-            // Nếu trước đó đang dùng bản lưu registry cho cùng app thì thay thế và giữ nguyên TrayId.
             let mut reused_id = None;
             let mut reused_pic: Option<Pic> = None;
             let mut replaced_fallback = false;
@@ -268,7 +262,6 @@ impl Store {
         }
     }
 
-    /// App chỉ báo hình hoặc tên mới mà không báo cách bấm: cập nhật bản lưu đang hiện.
     fn refresh_fallback(&mut self, m: &IconMsg, bmp: Option<Bitmap>, proc_of: impl Fn(isize) -> ProcMeta) -> bool {
         let exe = proc_of(m.hwnd).exe.map(|s| s.to_ascii_lowercase());
         let key = build_stable_key(&m.key, exe.as_deref());
@@ -291,7 +284,6 @@ impl Store {
         changed
     }
 
-    /// Nạp bản lưu registry cho các app đang chạy nhưng chưa gửi lại icon sau 3 giây.
     pub fn apply_fallback(&mut self, entries: Vec<FallbackEntry>) -> bool {
         let mut changed = false;
         for entry in entries {
@@ -305,7 +297,6 @@ impl Store {
         changed
     }
 
-    /// Dọn icon của cửa sổ đã chết hoặc tiến trình fallback đã thoát.
     pub fn drop_dead(
         &mut self,
         win_alive: impl Fn(isize) -> bool,
@@ -317,7 +308,6 @@ impl Store {
         before != self.len()
     }
 
-    /// Kiểm tra xem còn icon nào của cửa sổ hoặc tiến trình đã chết hay không.
     pub fn has_dead(
         &self,
         win_alive: impl Fn(isize) -> bool,
@@ -327,7 +317,6 @@ impl Store {
             || self.fallback.iter().any(|f| !proc_alive(f.entry.pid))
     }
 
-    /// Danh sách đầy đủ các icon đang hiện để gửi qua `Event::Tray`.
     pub fn snapshot(&self) -> Vec<TrayIcon> {
         let mut out = Vec::with_capacity(self.len());
         for e in &self.live {
@@ -365,7 +354,6 @@ impl Store {
         out
     }
 
-    /// Bảng tra nhanh mục tiêu bấm theo `TrayId` để xử lý bấm ngay trên luồng gọi.
     pub fn click_targets(&self) -> HashMap<TrayId, ClickTarget> {
         let mut map = HashMap::with_capacity(self.live.len() + self.fallback.len());
         for e in &self.live {
@@ -400,7 +388,6 @@ impl Store {
         map
     }
 
-    /// Tra vị trí màn hình cho `Shell_NotifyIconGetRect`: có ô riêng thì trả ô đó, ẩn thì trả ô mũi tên (`ARROW`).
     pub fn resolve_rect(&self, query_key: &IconKey, placed: &HashMap<TrayId, Rect>) -> Option<Rect> {
         let id = self
             .live
@@ -428,7 +415,6 @@ impl Store {
         placed.get(&id).filter(valid).or_else(|| placed.get(&ARROW).filter(valid)).copied()
     }
 
-    /// Dùng trong test để kiểm tra thông tin callback của icon thật theo thứ tự bắt đầu từ 1.
     #[cfg(test)]
     pub fn get_live(&self, index: usize) -> Option<(isize, u32, Option<u32>)> {
         self.live

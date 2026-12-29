@@ -1,6 +1,3 @@
-//! Nguồn dữ liệu và thao tác cho cửa sổ Trình quản lý tác vụ:
-//! Tiến trình, Hiệu năng, Lịch sử (1 mẫu/phút trên `worker.rs`), Kết nối TCP/UDP, và Khởi động.
-
 pub mod history;
 pub mod net;
 pub mod startup;
@@ -100,13 +97,10 @@ use crate::worker::Worker;
 
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
 
-// ---- Kiểm tra cửa sổ bị thu nhỏ hoặc bị che kín hoàn toàn ----
-
 struct GdiRgn(HRGN);
 impl Drop for GdiRgn {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
-            // SAFETY: HRGN do `CreateRectRgnIndirect` cấp, chỉ giải phóng một lần.
             unsafe {
                 let _ = DeleteObject(self.0.into());
             }
@@ -114,12 +108,10 @@ impl Drop for GdiRgn {
     }
 }
 
-/// Trả `true` khi cửa sổ bị ẩn, thu nhỏ hoặc bị các cửa sổ đặc nằm trên che kín hoàn toàn.
 pub fn is_minimized_or_occluded(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {
         return true;
     }
-    // SAFETY: Chỉ đọc trạng thái hiển thị, vị trí và danh sách Z-order của cửa sổ.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return true;
@@ -151,7 +143,6 @@ pub fn is_minimized_or_occluded(hwnd: HWND) -> bool {
                     && cloaked != 0;
                 if !is_cloaked {
                     let ex = GetWindowLongW(cur, GWL_EXSTYLE) as u32;
-                    // Lớp phủ trong suốt (kể cả pill của Pilune) có khung rất rộng mà không che gì.
                     let opaque = if ex & (WS_EX_TRANSPARENT.0 | WS_EX_NOREDIRECTIONBITMAP.0) != 0 {
                         false
                     } else if (ex & WS_EX_LAYERED.0) != 0 {
@@ -189,8 +180,6 @@ pub fn is_minimized_or_occluded(hwnd: HWND) -> bool {
     false
 }
 
-// ---- Mức ưu tiên (5 mức an toàn, không có Realtime) ----
-
 fn priority_from_win32(raw: u32) -> Option<ProcPriority> {
     match PROCESS_CREATION_FLAGS(raw) {
         IDLE_PRIORITY_CLASS => Some(ProcPriority::Idle),
@@ -212,7 +201,6 @@ fn priority_to_win32(p: ProcPriority) -> PROCESS_CREATION_FLAGS {
     }
 }
 
-/// Đặt mức ưu tiên an toàn cho tiến trình sau khi kiểm tra đúng `(pid, start)` và không trọng yếu.
 pub fn set_process_priority(
     pid: u32,
     expected_start: u64,
@@ -227,7 +215,6 @@ pub fn set_process_priority(
     if handle_is_critical(raw) || handle_start_time(raw) != Some(expected_start) {
         return Err(t!("tiến trình đã thay đổi hoặc là tiến trình hệ thống trọng yếu", "Process changed or is critical"));
     }
-    // SAFETY: `raw` có quyền `PROCESS_SET_INFORMATION` và chỉ đặt 1 trong 5 mức ưu tiên an toàn.
     unsafe {
         SetPriorityClass(raw, priority_to_win32(priority))
             .map_err(|_| t!("không đổi được mức ưu tiên", "Cannot change priority"))
@@ -236,15 +223,12 @@ pub fn set_process_priority(
 
 fn handle_is_elevated(h: HANDLE) -> bool {
     let mut tok = HANDLE::default();
-    // SAFETY: Mở token chỉ đọc của tiến trình; đóng ngay bằng `OwnedHandle`.
     let Ok(()) = (unsafe { OpenProcessToken(h, TOKEN_QUERY, &mut tok) }) else {
         return false;
     };
-    // SAFETY: `tok` vừa được mở thành công từ `OpenProcessToken`, chuyển quyền đóng cho `OwnedHandle`.
     let _guard = unsafe { OwnedHandle::from_raw_handle(tok.0) };
     let mut elev = TOKEN_ELEVATION::default();
     let mut ret = 0u32;
-    // SAFETY: `elev` khớp kích thước `TOKEN_ELEVATION`.
     unsafe {
         GetTokenInformation(
             tok,
@@ -258,17 +242,13 @@ fn handle_is_elevated(h: HANDLE) -> bool {
     }
 }
 
-// ---- Cửa sổ hiển thị và phát hiện cửa sổ treo trong một lượt EnumWindows ----
-
 struct WindowScan {
     visible: HashSet<u32>,
     hung: HashSet<u32>,
 }
 
 unsafe extern "system" fn scan_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    // SAFETY: `lparam` trỏ tới `WindowScan` sống suốt lời gọi đồng bộ `EnumWindows`.
     let scan = unsafe { &mut *(lparam.0 as *mut WindowScan) };
-    // SAFETY: Chỉ đọc thuộc tính hiển thị và `IsHungAppWindow` của cửa sổ cấp cao.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return BOOL(1);
@@ -329,18 +309,14 @@ unsafe extern "system" fn scan_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 fn scan_windows() -> WindowScan {
     let mut scan = WindowScan { visible: HashSet::new(), hung: HashSet::new() };
-    // SAFETY: `scan` nằm trên stack suốt lời gọi `EnumWindows`.
     unsafe {
         let _ = EnumWindows(Some(scan_window_proc), LPARAM((&raw mut scan) as isize));
     }
     scan
 }
 
-// ---- Bảng cổng TCP/UDP theo PID và kiểm tra GetPerTcpConnectionEStats ----
-
 pub(super) fn tcp_table<T: Copy>(af: u32, offset: usize) -> Vec<T> {
     let mut size = 0u32;
-    // SAFETY: Hỏi kích thước bộ đệm cần cho `GetExtendedTcpTable`.
     if unsafe { GetExtendedTcpTable(None, &mut size, false, af, TCP_TABLE_OWNER_PID_ALL, 0) }
         != ERROR_INSUFFICIENT_BUFFER.0
         || size == 0
@@ -350,7 +326,6 @@ pub(super) fn tcp_table<T: Copy>(af: u32, offset: usize) -> Vec<T> {
     for _ in 0..3 {
         let mut buf = vec![0u32; (size as usize).div_ceil(4) + 16];
         let mut cap = (buf.len() * 4) as u32;
-        // SAFETY: `buf` căn 4 byte và đủ `cap` byte.
         let err = unsafe {
             GetExtendedTcpTable(
                 Some(buf.as_mut_ptr().cast()),
@@ -363,7 +338,6 @@ pub(super) fn tcp_table<T: Copy>(af: u32, offset: usize) -> Vec<T> {
         };
         if err == 0 {
             let n = (buf[0] as usize).min((cap as usize).saturating_sub(offset) / size_of::<T>());
-            // SAFETY: Đã kiểm tra kích thước `cap` chứa đủ `n` phần tử `T` sau `offset`.
             return unsafe {
                 std::slice::from_raw_parts(buf.as_ptr().cast::<u8>().add(offset).cast::<T>(), n)
             }
@@ -379,7 +353,6 @@ pub(super) fn tcp_table<T: Copy>(af: u32, offset: usize) -> Vec<T> {
 
 pub(super) fn udp_table<T: Copy>(af: u32, offset: usize) -> Vec<T> {
     let mut size = 0u32;
-    // SAFETY: Hỏi kích thước bộ đệm cần cho `GetExtendedUdpTable`.
     if unsafe { GetExtendedUdpTable(None, &mut size, false, af, UDP_TABLE_OWNER_PID, 0) }
         != ERROR_INSUFFICIENT_BUFFER.0
         || size == 0
@@ -389,7 +362,6 @@ pub(super) fn udp_table<T: Copy>(af: u32, offset: usize) -> Vec<T> {
     for _ in 0..3 {
         let mut buf = vec![0u32; (size as usize).div_ceil(4) + 16];
         let mut cap = (buf.len() * 4) as u32;
-        // SAFETY: `buf` căn 4 byte và đủ `cap` byte.
         let err = unsafe {
             GetExtendedUdpTable(
                 Some(buf.as_mut_ptr().cast()),
@@ -402,7 +374,6 @@ pub(super) fn udp_table<T: Copy>(af: u32, offset: usize) -> Vec<T> {
         };
         if err == 0 {
             let n = (buf[0] as usize).min((cap as usize).saturating_sub(offset) / size_of::<T>());
-            // SAFETY: Đã kiểm tra kích thước `cap` chứa đủ `n` phần tử `T` sau `offset`.
             return unsafe {
                 std::slice::from_raw_parts(buf.as_ptr().cast::<u8>().add(offset).cast::<T>(), n)
             }
@@ -487,7 +458,6 @@ fn to_mib_row(r: &MIB_TCPROW_OWNER_PID) -> MIB_TCPROW_LH {
     row
 }
 
-/// Kiểm tra quyền gọi `SetPerTcpConnectionEStats` (Windows đòi quyền Quản trị; thiếu quyền trả `Err(ERROR_ACCESS_DENIED)`).
 pub fn probe_tcp_estats_support() -> Result<bool, u32> {
     let rows = tcp_table::<MIB_TCPROW_OWNER_PID>(
         u32::from(AF_INET.0),
@@ -495,11 +465,9 @@ pub fn probe_tcp_estats_support() -> Result<bool, u32> {
     );
     let estab = MIB_TCP_STATE_ESTAB.0 as u32;
     let Some(sample) = rows.iter().find(|r| r.dwState == estab) else {
-        // Không có kết nối TCP ESTABLISHED nào: thử trên một hàng TCP trống để kiểm tra quyền quản trị của API.
         let mut row = MIB_TCPROW_LH::default();
         row.Anonymous.dwState = estab;
         let rw = TCP_ESTATS_DATA_RW_v0 { EnableCollection: 1 };
-        // SAFETY: Truyền đúng kích thước `TCP_ESTATS_DATA_RW_v0`.
         let code = unsafe {
             let bytes = std::slice::from_raw_parts(
                 (&raw const rw).cast::<u8>(),
@@ -515,7 +483,6 @@ pub fn probe_tcp_estats_support() -> Result<bool, u32> {
     };
     let row = to_mib_row(sample);
     let rw = TCP_ESTATS_DATA_RW_v0 { EnableCollection: 1 };
-    // SAFETY: Truyền đúng kích thước `TCP_ESTATS_DATA_RW_v0` cho kết nối đang sống.
     let code = unsafe {
         let bytes = std::slice::from_raw_parts(
             (&raw const rw).cast::<u8>(),
@@ -550,7 +517,6 @@ impl PerProcNet {
         let estab = MIB_TCP_STATE_ESTAB.0 as u32;
         let mut alive = HashSet::new();
         let rw = TCP_ESTATS_DATA_RW_v0 { EnableCollection: 1 };
-        // SAFETY: Lát cắt byte trỏ tới `rw` sống suốt hàm.
         let rw_bytes = unsafe {
             std::slice::from_raw_parts(
                 (&raw const rw).cast::<u8>(),
@@ -569,7 +535,6 @@ impl PerProcNet {
             alive.insert(key);
             let row = to_mib_row(r);
             if !self.enabled.contains(&key) {
-                // SAFETY: Kích hoạt đếm byte trên kết nối TCP hiện có.
                 let code = unsafe {
                     SetPerTcpConnectionEStats(&row, TcpConnectionEstatsData, rw_bytes, 0, 0)
                 };
@@ -584,7 +549,6 @@ impl PerProcNet {
                 }
             }
             let mut rod = TCP_ESTATS_DATA_ROD_v0::default();
-            // SAFETY: Bộ đệm đầu ra khớp đúng kích thước `TCP_ESTATS_DATA_ROD_v0`.
             let code = unsafe {
                 let rod_bytes = std::slice::from_raw_parts_mut(
                     (&raw mut rod).cast::<u8>(),
@@ -617,12 +581,9 @@ impl PerProcNet {
     }
 }
 
-// ---- CPU từng nhân + phân biệt nhân mạnh (P) và nhân tiết kiệm (E) + xung nhịp ----
-
 fn read_cpu_name() -> String {
     let mut buf = [0u16; 128];
     let mut bytes = (buf.len() * 2) as u32;
-    // SAFETY: Đọc chuỗi tên CPU từ registry HKLM vào bộ đệm cục bộ.
     let ok = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -642,16 +603,13 @@ fn read_cpu_name() -> String {
     String::from_utf16_lossy(&buf[..end]).trim().to_string()
 }
 
-/// Đọc lớp hiệu năng (`EfficiencyClass`) của từng luồng CPU để phân biệt P-core và E-core trên chip lai.
 fn read_core_kinds(total_logical: usize) -> (Vec<CoreKind>, bool) {
     let mut needed = 0u32;
-    // SAFETY: Hỏi kích thước bộ đệm cho `GetLogicalProcessorInformationEx`.
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut needed) };
     if needed == 0 {
         return (vec![CoreKind::Standard; total_logical], false);
     }
     let mut buf = vec![0u8; needed as usize];
-    // SAFETY: `buf` đủ `needed` byte.
     let ok = unsafe {
         GetLogicalProcessorInformationEx(
             RelationProcessorCore,
@@ -668,7 +626,6 @@ fn read_core_kinds(total_logical: usize) -> (Vec<CoreKind>, bool) {
     let mut offset = 0usize;
     let limit = (needed as usize).min(buf.len());
     while offset + size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() <= limit {
-        // SAFETY: Kiểm tra biên rồi đọc header không cần căn lề bằng `read_unaligned`.
         let info = unsafe {
             buf.as_ptr()
                 .add(offset)
@@ -680,7 +637,6 @@ fn read_core_kinds(total_logical: usize) -> (Vec<CoreKind>, bool) {
             break;
         }
         if info.Relationship == RelationProcessorCore {
-            // SAFETY: Đã kiểm tra `Relationship == RelationProcessorCore`.
             let proc_rel = unsafe { info.Anonymous.Processor };
             let eff = proc_rel.EfficiencyClass;
             let mask = proc_rel.GroupMask[0].Mask;
@@ -720,7 +676,6 @@ fn read_cpu_mhz(count: usize) -> (u32, u32) {
         return (0, 0);
     }
     let mut out = vec![PROCESSOR_POWER_INFORMATION::default(); count];
-    // SAFETY: `out` đủ chỗ cho `count` phần tử `PROCESSOR_POWER_INFORMATION`.
     let status = unsafe {
         CallNtPowerInformation(
             ProcessorInformation,
@@ -763,7 +718,6 @@ impl CoreSampler {
         let n = self.kinds.len().max(1);
         let mut buf = vec![SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default(); n];
         let mut ret = 0u32;
-        // SAFETY: `buf` đủ kích thước cho toàn bộ luồng CPU logic.
         let status = unsafe {
             NtQuerySystemInformation(
                 SystemProcessorPerformanceInformation,
@@ -783,7 +737,6 @@ impl CoreSampler {
         for (i, item) in buf[..got].iter().enumerate() {
             let cur = (item.IdleTime, item.KernelTime, item.UserTime);
             let usage = if let Some(&(pi, pk, pu)) = self.prev.get(i) {
-                // KernelTime đã bao gồm IdleTime theo quy ước của Windows.
                 let di = (cur.0 - pi).max(0) as i128;
                 let dk = (cur.1 - pk).max(0) as i128;
                 let du = (cur.2 - pu).max(0) as i128;
@@ -812,8 +765,6 @@ impl CoreSampler {
     }
 }
 
-// ---- RAM: tốc độ và số khe từ SMBIOS (GetSystemFirmwareTable 'RSMB', không cần WMI hay quyền quản trị) ----
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RamHardware {
     pub speed_mts: u32,
@@ -835,7 +786,6 @@ fn smbios_mem_type(code: u8) -> &'static str {
 }
 
 pub(crate) fn parse_smbios_ram(raw: &[u8]) -> RamHardware {
-    // Tiêu đề RawSMBIOSData: 8 byte đầu gồm phiên bản và `Length: u32` ở byte 4..8.
     if raw.len() < 8 {
         return RamHardware::default();
     }
@@ -853,12 +803,10 @@ pub(crate) fn parse_smbios_ram(raw: &[u8]) -> RamHardware {
         }
         let body = &table[pos..pos + len];
         if kind == 16 && len >= 15 {
-            // Physical Memory Array (Type 16): offset 0x0D là NumberOfMemoryDevices (u16).
             let devs = u16::from_le_bytes([body[0x0D], body[0x0E]]);
             out.slots_total = out.slots_total.saturating_add(devs);
         } else if kind == 17 && len >= 21 {
             type17_count = type17_count.saturating_add(1);
-            // Memory Device (Type 17): offset 0x0C là Size (u16, 0 = trống, 0xFFFF = không rõ).
             let sz = u16::from_le_bytes([body[0x0C], body[0x0D]]);
             let ext_sz = if len >= 32 {
                 u32::from_le_bytes([body[0x1C], body[0x1D], body[0x1E], body[0x1F]])
@@ -896,7 +844,6 @@ pub(crate) fn parse_smbios_ram(raw: &[u8]) -> RamHardware {
                 }
             }
         }
-        // Nhảy qua phần chuỗi kết thúc bằng hai byte 0 liên tiếp.
         let mut next = pos + len;
         while next + 1 < table.len() {
             if table[next] == 0 && table[next + 1] == 0 {
@@ -918,13 +865,11 @@ pub(crate) fn parse_smbios_ram(raw: &[u8]) -> RamHardware {
 
 fn read_ram_hardware() -> RamHardware {
     let sig = FIRMWARE_TABLE_PROVIDER(u32::from_be_bytes(*b"RSMB"));
-    // SAFETY: Hỏi kích thước bảng SMBIOS trước rồi cấp phát đúng cỡ.
     let size = unsafe { GetSystemFirmwareTable(sig, 0, None) };
     if size == 0 || size > 4 * 1024 * 1024 {
         return RamHardware::default();
     }
     let mut buf = vec![0u8; size as usize];
-    // SAFETY: `buf` đủ `size` byte.
     let got = unsafe { GetSystemFirmwareTable(sig, 0, Some(&mut buf)) };
     if got == 0 {
         return RamHardware::default();
@@ -938,17 +883,13 @@ fn read_perf_info() -> Option<PERFORMANCE_INFORMATION> {
         cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
         ..Default::default()
     };
-    // SAFETY: Đã đặt `cb` khớp kích thước `PERFORMANCE_INFORMATION`.
     unsafe { GetPerformanceInfo(&mut pi, pi.cb).ok()? };
     Some(pi)
 }
 
-// ---- Ổ đĩa: tốc độ đọc/ghi, bận %, độ trễ trung bình (ms), dung lượng trống ----
-
 struct FileHandle(HANDLE);
 impl Drop for FileHandle {
     fn drop(&mut self) {
-        // SAFETY: Handle mở từ `CreateFileW`, chỉ đóng một lần.
         unsafe {
             let _ = CloseHandle(self.0);
         }
@@ -986,7 +927,6 @@ impl DiskSampler {
         let refresh_space = self.tick.is_multiple_of(10);
         self.tick = self.tick.wrapping_add(1);
 
-        // SAFETY: Trả mặt nạ bit 26 ký tự ổ đĩa.
         let mask = unsafe { GetLogicalDrives() };
         let mut by_dev: HashMap<u32, DiskSampleRaw> = HashMap::new();
 
@@ -996,13 +936,11 @@ impl DiskSampler {
             }
             let letter = format!("{}:", (b'A' + i) as char);
             let root = HSTRING::from(format!("{letter}\\"));
-            // SAFETY: `root` là chuỗi UTF-16 kết thúc NUL.
             if unsafe { GetDriveTypeW(&root) } != DRIVE_FIXED {
                 continue;
             }
             if refresh_space || !self.space_cache.contains_key(&letter) {
                 let (mut free, mut total) = (0u64, 0u64);
-                // SAFETY: Con trỏ đầu ra hợp lệ.
                 if unsafe { GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None) }
                     .is_ok()
                 {
@@ -1012,7 +950,6 @@ impl DiskSampler {
             let (free, total) = self.space_cache.get(&letter).copied().unwrap_or((0, 0));
 
             let device = HSTRING::from(format!(r"\\.\{letter}"));
-            // SAFETY: Mở thiết bị với `dwDesiredAccess = 0` để gọi `IOCTL_DISK_PERFORMANCE` không cần quyền quản trị.
             let Ok(h) = (unsafe {
                 CreateFileW(
                     &device,
@@ -1029,7 +966,6 @@ impl DiskSampler {
             let h = FileHandle(h);
             let mut perf = DISK_PERFORMANCE::default();
             let mut returned = 0u32;
-            // SAFETY: Bộ đệm khớp kích thước `DISK_PERFORMANCE`.
             let ok = unsafe {
                 DeviceIoControl(
                     h.0,
@@ -1090,7 +1026,6 @@ impl DiskSampler {
                     let d_time = (cur.read_time - old.read_time).max(0) as u64
                         + (cur.write_time - old.write_time).max(0) as u64;
                     if d_ops > 0 {
-                        // `ReadTime` và `WriteTime` có đơn vị 100 ns -> chia 10.000 ra ms.
                         latency_ms = ((d_time as f64 / d_ops as f64) / 10_000.0) as f32;
                     }
                 }
@@ -1114,8 +1049,6 @@ impl DiskSampler {
     }
 }
 
-// ---- Từng card mạng đang hoạt động ----
-
 #[derive(Clone)]
 struct NetAdapterStatic {
     luid: u64,
@@ -1130,7 +1063,6 @@ fn ipv4_of(sa: &SOCKET_ADDRESS) -> Option<Ipv4Addr> {
     if sa.lpSockaddr.is_null() || (sa.iSockaddrLength as usize) < size_of::<SOCKADDR_IN>() {
         return None;
     }
-    // SAFETY: Đã kiểm tra khác null và đủ kích thước `SOCKADDR_IN`.
     unsafe {
         if (*sa.lpSockaddr).sa_family != AF_INET {
             return None;
@@ -1146,7 +1078,6 @@ fn enumerate_active_nets() -> Vec<NetAdapterStatic> {
     let mut size = 16_384u32;
     let mut buf = vec![0u8; size as usize];
     for _ in 0..3 {
-        // SAFETY: Truyền bộ đệm đủ `size` byte cho `GetAdaptersAddresses`.
         let rc = unsafe {
             GetAdaptersAddresses(
                 AF_INET.0 as u32,
@@ -1169,7 +1100,6 @@ fn enumerate_active_nets() -> Vec<NetAdapterStatic> {
     let mut out = Vec::new();
     let mut ptr = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     while !ptr.is_null() {
-        // SAFETY: Con trỏ nằm trong `buf`.
         let a = unsafe { &*ptr };
         ptr = a.Next;
         if a.OperStatus != IfOperStatusUp {
@@ -1178,7 +1108,6 @@ fn enumerate_active_nets() -> Vec<NetAdapterStatic> {
         let mut ip = String::new();
         let mut u = a.FirstUnicastAddress;
         while !u.is_null() {
-            // SAFETY: Nút nằm trong `buf`.
             let node = unsafe { &*u };
             if let Some(addr) = ipv4_of(&node.Address) {
                 ip = addr.to_string();
@@ -1192,7 +1121,6 @@ fn enumerate_active_nets() -> Vec<NetAdapterStatic> {
         let mut gateway = String::new();
         let mut g = a.FirstGatewayAddress;
         while !g.is_null() {
-            // SAFETY: Nút nằm trong `buf`.
             let node = unsafe { &*g };
             if let Some(addr) = ipv4_of(&node.Address) {
                 gateway = addr.to_string();
@@ -1203,7 +1131,6 @@ fn enumerate_active_nets() -> Vec<NetAdapterStatic> {
         let mut dns = Vec::new();
         let mut d = a.FirstDnsServerAddress;
         while !d.is_null() && dns.len() < 2 {
-            // SAFETY: Nút nằm trong `buf`.
             let node = unsafe { &*d };
             if let Some(addr) = ipv4_of(&node.Address) {
                 let s = addr.to_string();
@@ -1213,11 +1140,8 @@ fn enumerate_active_nets() -> Vec<NetAdapterStatic> {
             }
             d = node.Next;
         }
-        // SAFETY: Chuỗi UTF-16 kết thúc NUL nằm trong `buf`.
         let name = unsafe { a.FriendlyName.to_string().unwrap_or_default() };
-        // SAFETY: Chuỗi UTF-16 kết thúc NUL nằm trong `buf`.
         let desc = unsafe { a.Description.to_string().unwrap_or_default() };
-        // SAFETY: `Value` là toàn bộ 64 bit của union `NET_LUID_LH`.
         let luid = unsafe { a.Luid.Value };
         out.push(NetAdapterStatic { luid, name, desc, ipv4: ip, gateway, dns });
     }
@@ -1248,7 +1172,6 @@ impl NetSampler {
                 InterfaceLuid: NET_LUID_LH { Value: a.luid },
                 ..Default::default()
             };
-            // SAFETY: `row` hợp lệ trên stack.
             if unsafe { GetIfEntry2(&mut row) } != ERROR_SUCCESS || row.OperStatus != IfOperStatusUp {
                 continue;
             }
@@ -1280,8 +1203,6 @@ impl NetSampler {
     }
 }
 
-// ---- Chữ ký số Authenticode và dòng lệnh (đọc lười trên luồng nền khi chọn) ----
-
 fn extract_pkcs7_signer(path: &str, embedded: bool) -> Option<String> {
     let wide = encode_wide_nul(path);
     let mut store = HCERTSTORE::default();
@@ -1291,7 +1212,6 @@ fn extract_pkcs7_signer(path: &str, embedded: bool) -> Option<String> {
     } else {
         CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED
     };
-    // SAFETY: Đọc chữ ký PKCS#7 chỉ đọc từ file PE hoặc file `.cat`.
     let ok = unsafe {
         CryptQueryObject(
             CERT_QUERY_OBJECT_FILE,
@@ -1315,7 +1235,6 @@ fn extract_pkcs7_signer(path: &str, embedded: bool) -> Option<String> {
     struct Cleanup(HCERTSTORE, *mut c_void);
     impl Drop for Cleanup {
         fn drop(&mut self) {
-            // SAFETY: Đóng store và msg do `CryptQueryObject` cấp.
             unsafe {
                 let _ = CertCloseStore(Some(self.0), 0);
                 let _ = CryptMsgClose(Some(self.1));
@@ -1325,14 +1244,12 @@ fn extract_pkcs7_signer(path: &str, embedded: bool) -> Option<String> {
     let _guard = Cleanup(store, msg);
 
     let mut needed = 0u32;
-    // SAFETY: Hỏi kích thước `CMSG_SIGNER_INFO`.
     if unsafe { CryptMsgGetParam(msg, CMSG_SIGNER_INFO_PARAM, 0, None, &mut needed) }.is_err()
         || needed < size_of::<CMSG_SIGNER_INFO>() as u32
     {
         return None;
     }
     let mut buf = vec![0u8; needed as usize];
-    // SAFETY: `buf` đủ `needed` byte.
     if unsafe {
         CryptMsgGetParam(
             msg,
@@ -1346,14 +1263,12 @@ fn extract_pkcs7_signer(path: &str, embedded: bool) -> Option<String> {
     {
         return None;
     }
-    // SAFETY: `buf` chứa `CMSG_SIGNER_INFO` hợp lệ vừa ghi bởi `CryptMsgGetParam`.
     let signer = unsafe { &*(buf.as_ptr().cast::<CMSG_SIGNER_INFO>()) };
     let cert_info = CERT_INFO {
         Issuer: signer.Issuer,
         SerialNumber: signer.SerialNumber,
         ..Default::default()
     };
-    // SAFETY: Tra chứng thư người ký trong `store` vừa mở.
     let cert = unsafe {
         CertFindCertificateInStore(
             store,
@@ -1368,7 +1283,6 @@ fn extract_pkcs7_signer(path: &str, embedded: bool) -> Option<String> {
         return None;
     }
     let mut name_buf = [0u16; 256];
-    // SAFETY: Đọc tên hiển thị đơn giản của người ký rồi giải phóng context chứng thư.
     let len = unsafe {
         let n = CertGetNameStringW(
             cert,
@@ -1388,12 +1302,10 @@ fn extract_pkcs7_signer(path: &str, embedded: bool) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Kiểm tra chữ ký số cục bộ (`WinVerifyTrust` không truy cập mạng, có dự phòng catalog cho file Windows).
 pub fn read_file_signature(path: &str) -> SigInfo {
     if path.is_empty() || !std::path::Path::new(path).is_file() {
         return SigInfo::Unknown;
     }
-    // 1. Thử chữ ký nhúng trực tiếp trong PE trước.
     if let Some(signer) = extract_pkcs7_signer(path, true) {
         return if verify_trust_local(path, None) {
             SigInfo::Signed(signer)
@@ -1401,7 +1313,6 @@ pub fn read_file_signature(path: &str) -> SigInfo {
             SigInfo::Unsigned
         };
     }
-    // 2. Nhiều file gốc của Windows được ký qua danh mục (.cat): tra catalog cục bộ bằng wintrust.dll.
     if let Some(cat_path) = find_catalog_for_file(path)
         && let Some(signer) = extract_pkcs7_signer(&cat_path, false)
     {
@@ -1417,11 +1328,9 @@ pub fn read_file_signature(path: &str) -> SigInfo {
 #[cfg(test)]
 thread_local! { static DLL_REFS: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
 
-/// `wintrust.dll` chỉ nằm trong bộ nhớ khi đang xem chữ ký.
 struct WinTrust(windows::Win32::Foundation::HMODULE);
 impl WinTrust {
     fn load() -> Option<Self> {
-        // SAFETY: Chỉ nạp đúng thư viện của Windows từ System32.
         let dll = unsafe { LoadLibraryExW(w!("wintrust.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
         #[cfg(test)]
         DLL_REFS.set(DLL_REFS.get() + 1);
@@ -1430,7 +1339,6 @@ impl WinTrust {
 }
 impl Drop for WinTrust {
     fn drop(&mut self) {
-        // SAFETY: Trả đúng một tham chiếu đã nạp, mọi hàm lấy từ thư viện đã gọi xong.
         let _ = unsafe { windows::Win32::Foundation::FreeLibrary(self.0) };
         #[cfg(test)]
         DLL_REFS.set(DLL_REFS.get() - 1);
@@ -1452,7 +1360,6 @@ fn find_catalog_for_file(path: &str) -> Option<String> {
     }
 
     let wide = encode_wide_nul(path);
-    // SAFETY: Mở file chỉ đọc để tính băm SHA-256 cho Windows Catalog.
     let Ok(file) = (unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
@@ -1469,7 +1376,6 @@ fn find_catalog_for_file(path: &str) -> Option<String> {
     let file = FileHandle(file);
 
     let dll = WinTrust::load()?;
-    // SAFETY: Các hàm đúng chữ ký của `wintrust.dll`, thư viện còn nạp tới hết hàm này.
     unsafe {
         macro_rules! sym {
             ($name:literal, $ty:ty) => {
@@ -1528,14 +1434,13 @@ fn find_catalog_for_file(path: &str) -> Option<String> {
 }
 
 fn verify_trust_local(file_path: &str, cat_path: Option<&str>) -> bool {
-    // Kiểm tra chữ ký số cục bộ không kết nối mạng (`WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL`).
     type WinVerifyTrustFn = unsafe extern "system" fn(HWND, *mut GUID, *mut c_void) -> i32;
     const WTD_UI_NONE: u32 = 2;
     const WTD_REVOKE_NONE: u32 = 0;
     const WTD_CHOICE_FILE: u32 = 1;
     const WTD_STATEACTION_VERIFY: u32 = 1;
     const WTD_STATEACTION_CLOSE: u32 = 2;
-    const WTD_PROV_FLAGS: u32 = 0x0000_0010 | 0x0000_1000; // WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL
+    const WTD_PROV_FLAGS: u32 = 0x0000_0010 | 0x0000_1000;
 
     #[repr(C)]
     struct WinTrustFileInfo {
@@ -1566,7 +1471,6 @@ fn verify_trust_local(file_path: &str, cat_path: Option<&str>) -> bool {
     let cat_w = cat_path.map(encode_wide_nul);
 
     let Some(dll) = WinTrust::load() else { return false };
-    // SAFETY: Gọi `WinVerifyTrust` cục bộ với con trỏ struct sống suốt lời gọi rồi đóng state data ngay.
     unsafe {
         let Some(addr) = GetProcAddress(dll.0, s!("WinVerifyTrust")) else {
             return false;
@@ -1580,7 +1484,6 @@ fn verify_trust_local(file_path: &str, cat_path: Option<&str>) -> bool {
             pg_known_subject: std::ptr::null(),
         };
         let (choice, ptr): (u32, *mut c_void) = if let Some(ref cat_buf) = cat_w {
-            // Với file ký qua catalog, kiểm tra chữ ký số của chính file `.cat` cục bộ.
             file_info.pcwsz_file_path = PCWSTR(cat_buf.as_ptr());
             (WTD_CHOICE_FILE, (&raw mut file_info).cast())
         } else {
@@ -1621,15 +1524,12 @@ pub fn read_cmdline(pid: u32, expected_start: u64) -> Option<String> {
     (!cmd.is_empty()).then_some(cmd)
 }
 
-// ---- Nguồn theo dõi 1 giây/lần trên một luồng duy nhất ----
-
 struct WatchCtrl {
     mode: WatchMode,
     generation: u64,
     sig_cache: HashMap<String, SigInfo>,
     refresh_now: bool,
     dirty_meta: HashSet<(u32, u64)>,
-    /// Luồng đọc còn sống. Luồng tự hạ cờ trong cùng lần giữ khoá mà nó thấy `Off`, nên không bao giờ có hai luồng.
     running: bool,
 }
 
@@ -1758,7 +1658,6 @@ impl TaskMgr {
         st.mode = mode;
         match mode {
             WatchMode::Off => {
-                // Không chờ luồng: lần đọc đầu còn lấy icon của mấy trăm app, chờ là đứng giao diện.
                 self.ctrl.1.notify_all();
                 st.dirty_meta.clear();
                 st.generation = st.generation.wrapping_add(1);
@@ -1789,7 +1688,6 @@ impl TaskMgr {
         let ctrl = self.ctrl.clone();
         let generation = ctrl.0.lock().unwrap().generation;
         self.worker.run(move || {
-            // Cửa sổ đã đóng thì thôi, kể cả khi một cửa sổ mới vừa mở lại.
             let valid = |s: &WatchCtrl| s.generation == generation && s.mode != WatchMode::Off;
             let low = path.to_ascii_lowercase();
             let hit = {
@@ -1800,7 +1698,6 @@ impl TaskMgr {
             let cmdline = read_cmdline(pid, start);
             let signature = hit.unwrap_or_else(|| {
                 let sig = read_file_signature(&path);
-                // Cùng khoá với watch, không giữ khoá trong lúc Windows tra chữ ký.
                 let mut state = ctrl.0.lock().unwrap();
                 if valid(&state) && !low.is_empty() {
                     if state.sig_cache.len() >= 64 { state.sig_cache.clear(); }
@@ -2039,7 +1936,6 @@ impl TaskWatcher {
             };
             self.next_io.insert(key, (r.disk_read, r.disk_write));
 
-            // Chỉ mở handle đúng 1 lần khi thấy `(pid, start)` mới, hoặc khi người dùng vừa đổi Eco/Ưu tiên.
             if r.pid > 4 {
                 let need_refresh = dirty.contains(&key);
                 if let Some(meta) = self.pid_meta.get_mut(&key) {
@@ -2048,7 +1944,6 @@ impl TaskWatcher {
                     {
                         let raw = HANDLE(h.as_raw_handle());
                         meta.eco = handle_is_eco(raw);
-                        // SAFETY: Đọc lớp ưu tiên của handle còn sống.
                         meta.priority = priority_from_win32(unsafe { GetPriorityClass(raw) });
                     }
                 } else {
@@ -2061,7 +1956,6 @@ impl TaskWatcher {
                             let critical = handle_is_critical(raw);
                             let eco = handle_is_eco(raw);
                             let elevated = handle_is_elevated(raw);
-                            // SAFETY: Đọc lớp ưu tiên của handle còn sống.
                             let priority = priority_from_win32(unsafe { GetPriorityClass(raw) });
                             let aumid = handle_aumid(raw);
                             (path, aumid, critical, eco, elevated, priority)
@@ -2143,7 +2037,6 @@ impl TaskWatcher {
             });
         }
 
-        // Không cấp phát hoặc sắp xếp lại danh sách khi đã tra hết các exe.
         pending.sort_unstable_by(|&a, &b| {
             out[b].has_window.cmp(&out[a].has_window)
                 .then_with(|| out[b].cpu.total_cmp(&out[a].cpu))
@@ -2167,7 +2060,6 @@ impl TaskWatcher {
         crate::procs::trim_exes(&mut self.exe_meta, self.pid_meta.values().map(|m| m.lower_path.clone()));
         eco_store.prune(alive);
 
-        // Số liệu hệ thống cho 5 ô đầu trang và trang Hiệu năng.
         let (cpu_pct, cores) = self.core_sampler.sample();
         let mem = ram().unwrap_or_default();
         let disks = self.disk_sampler.sample(now);
@@ -2185,7 +2077,6 @@ impl TaskWatcher {
             .iter()
             .fold(0u64, |acc, n| acc.saturating_add(n.recv_bps).saturating_add(n.sent_bps));
 
-        // Chỉ truy vấn KMT chi tiết cho từng GPU khi đang ở trang Hiệu năng để trang Tiến trình nhẹ < 8 ms.
         let (gpu_summary, perf) = if perf_page {
             let pi = read_perf_info();
             let page_size = pi.map_or(4096u64, |p| p.PageSize as u64);
@@ -2218,7 +2109,6 @@ impl TaskWatcher {
                 });
             }
             let (mhz, max_mhz) = read_cpu_mhz(self.cpus as usize);
-            // SAFETY: Không có tham số.
             let uptime_secs = unsafe { GetTickCount64() } / 1_000;
             let total_threads: u32 = out.iter().map(|p| p.threads).sum();
             let total_handles: u32 = out.iter().map(|p| p.handles).sum();
@@ -2293,7 +2183,6 @@ impl TaskWatcher {
                         let critical = handle_is_critical(raw);
                         let eco = handle_is_eco(raw);
                         let elevated = handle_is_elevated(raw);
-                        // SAFETY: Đọc lớp ưu tiên của handle còn sống.
                         let priority = priority_from_win32(unsafe { GetPriorityClass(raw) });
                         let aumid = handle_aumid(raw);
                         (path, aumid, critical, eco, elevated, priority)
@@ -2341,7 +2230,6 @@ impl TaskWatcher {
         }
         self.pid_meta.retain(|&(pid, start), _| proc_map.get(&pid).is_some_and(|p| p.start == start));
         crate::procs::trim_exes(&mut self.exe_meta, self.pid_meta.values().map(|m| m.lower_path.clone()));
-        // Chỉ tra những tiến trình thực sự có kết nối, kể cả khi mở thẳng trang này.
         let mut list = net::read_connections(&proc_map);
         let mut left = ICON_BATCH;
         for conn in list.iter_mut().filter(|c| c.icon.is_none()) {
@@ -2359,7 +2247,6 @@ impl TaskWatcher {
 fn run_watch(ctrl: Arc<(Mutex<WatchCtrl>, Condvar)>, emit: Emit, eco: Arc<EcoStore>) {
     let _com = ComGuard::init();
     let mut watcher = TaskWatcher::new();
-    // Khởi động mốc đầu cho CPU, ổ đĩa, mạng và GPU để mẫu đầu tiên gửi lên có số thật.
     let _ = watcher.read_once(&eco, false, &HashSet::new());
 
     {
@@ -2390,7 +2277,6 @@ fn run_watch(ctrl: Arc<(Mutex<WatchCtrl>, Condvar)>, emit: Emit, eco: Arc<EcoSto
                         return;
                     }
                     WatchMode::Paused => {
-                        // Tạm dừng khi thu nhỏ / bị che kín / đang ở trang tĩnh: ngủ hẳn trên Condvar, tốn 0% CPU.
                         watcher.gpu_adapters.clear();
                         st = ctrl.1.wait(st).unwrap();
                     }
@@ -2418,7 +2304,6 @@ fn run_watch(ctrl: Arc<(Mutex<WatchCtrl>, Condvar)>, emit: Emit, eco: Arc<EcoSto
 
         let wait = TICK_INTERVAL.saturating_sub(tick_start.elapsed());
         let st = ctrl.0.lock().unwrap();
-        // Đổi sang tạm dừng hay tắt thì dậy ngay, đầu vòng lặp xử lý.
         let _ = ctrl
             .1
             .wait_timeout_while(st, wait, |s| {
@@ -2426,7 +2311,6 @@ fn run_watch(ctrl: Arc<(Mutex<WatchCtrl>, Condvar)>, emit: Emit, eco: Arc<EcoSto
             })
             .unwrap();
     }
-    // Thoát khỏi hàm là toàn bộ `watcher` (bộ đệm, PerfLib, adapter, cache icon/meta) được trả sạch.
 }
 
 #[cfg(test)]
@@ -2468,7 +2352,6 @@ mod tests {
         use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
         fn cycles() -> u64 {
             let mut n = 0;
-            // SAFETY: Chỉ đọc bộ đếm luồng thử.
             unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap() };
             n
         }
@@ -2518,7 +2401,6 @@ mod tests {
         use windows::Win32::System::Threading::*;
         let mark = |name: &str| {
             let [count, keys, events, _] = crate::catalog::measure_shell::counts();
-            // SAFETY: Đọc bộ đếm của chính tiến trình thử.
             let gdi = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
             let kib = crate::snap::process_memory_bytes().0 / 1024;
             println!("{name} {kib} KiB {count} handle {gdi} GDI {keys} Key {events} Event");
@@ -2572,7 +2454,6 @@ mod tests {
             drop(data);
             if [1, 10, 50].contains(&i) { mark(&i.to_string()); }
         }
-        // Chỉ theo dõi ảnh riêng của phiên, bỏ qua icon chung dùng suốt tiến trình.
         let pics: Vec<_> = w.exe_meta.values()
             .filter_map(|em| em.icon.as_ref()?.as_ref())
             .map(|pic| Arc::downgrade(&pic.0))
@@ -2609,9 +2490,7 @@ mod tests {
 
     #[test]
     fn smbios_parser_extracts_speed_slots_and_type() {
-        // Tạo bảng SMBIOS giả gồm Type 16 (4 khe) + 2 thanh Type 17 DDR5 5600 MT/s + 2 khe trống.
         let mut table = Vec::new();
-        // Type 16 (len 23): offset 0x0D = 4 khe.
         let mut t16 = vec![0u8; 23];
         t16[0] = 16;
         t16[1] = 23;
@@ -2624,8 +2503,8 @@ mod tests {
             t17[0] = 17;
             t17[1] = 36;
             if populated {
-                t17[0x0C..0x0E].copy_from_slice(&16_384u16.to_le_bytes()); // 16 GB
-                t17[0x12] = 0x22; // DDR5
+                t17[0x0C..0x0E].copy_from_slice(&16_384u16.to_le_bytes());
+                t17[0x12] = 0x22;
                 t17[0x15..0x17].copy_from_slice(&5600u16.to_le_bytes());
                 t17[0x20..0x22].copy_from_slice(&5600u16.to_le_bytes());
             }
@@ -2673,7 +2552,6 @@ mod tests {
         assert!(perf.ram.total > 0);
         assert!(!perf.disks.is_empty());
 
-        // Đọc lười dòng lệnh của chính mình và chữ ký số của cmd.exe (không in đường dẫn riêng tư).
         let cmd = read_cmdline(self_pid, me.start);
         assert!(cmd.is_some_and(|s| !s.is_empty()));
         let sig = read_file_signature(r"C:\Windows\System32\cmd.exe");
@@ -2696,7 +2574,6 @@ mod tests {
         for prio in ProcPriority::ALL {
             set_process_priority(pid, start, prio).expect("đặt mức ưu tiên trên tiến trình con thử nghiệm phải thành công");
             let h = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, pid).unwrap();
-            // SAFETY: Đọc lại lớp ưu tiên vừa đặt.
             let got = priority_from_win32(unsafe { GetPriorityClass(HANDLE(h.as_raw_handle())) });
             assert_eq!(got, Some(prio));
         }
@@ -2712,7 +2589,6 @@ mod tests {
         let estats = probe_tcp_estats_support();
         let ram_mb = || -> f64 {
             let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
-            // SAFETY: Đọc PrivateWorkingSetSize của tiến trình test.
             unsafe {
                 let _ = GetProcessMemoryInfo(
                     GetCurrentProcess(),
@@ -2727,13 +2603,11 @@ mod tests {
         let eco = EcoStore::default();
         let ram_before = ram_mb();
         let mut w = TaskWatcher::new();
-        // Làm nóng đủ để nạp xong toàn bộ cache icon top.
         for _ in 0..8 {
             let _ = w.read_once(&eco, false, &HashSet::new());
         }
         let ram_open = ram_mb();
 
-        // Đo chi tiết từng bước thành phần trong một nhịp đọc ổn định.
         let t_nt = Instant::now();
         let nt_rows = query_system_processes(&mut w.buf).unwrap();
         let d_nt = t_nt.elapsed().as_secs_f64() * 1_000.0;

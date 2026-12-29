@@ -1,4 +1,3 @@
-//! Hòm thư trong trang Lịch. Dùng ô gõ và nút có sẵn của Cài đặt.
 use super::*;
 use pilune_core::data::Secret;
 use pilune_core::msg::Nav;

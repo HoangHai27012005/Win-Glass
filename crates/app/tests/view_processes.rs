@@ -1,7 +1,3 @@
-//! Kiểm tra giao diện và dựng ảnh cho trang Tiến trình trong thẻ Máy tính và công tắc nằm im trong Cài đặt.
-//!
-//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì ảnh PNG được ghi vào đó để soi bằng mắt.
-
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
 use pilune_core::msg::{Action, Card, Event, Msg, Place, Tab};
@@ -16,7 +12,6 @@ const MB: u64 = 1 << 20;
 fn sample_procs(ink: &Ink) -> Vec<RawProc> {
     let p = |name: &str| Some(sample_pic(ink, name));
     vec![
-        // Ứng dụng có cửa sổ + tiến trình con cùng app.
         RawProc {
             pid: 4120,
             ppid: 1000,
@@ -107,7 +102,6 @@ fn sample_procs(ink: &Ink) -> Vec<RawProc> {
             critical: false,
             eco: false,
         },
-        // Chạy nền (có chiếc lá tiết kiệm).
         RawProc {
             pid: 6200,
             ppid: 1000,
@@ -144,7 +138,6 @@ fn sample_procs(ink: &Ink) -> Vec<RawProc> {
             critical: false,
             eco: false,
         },
-        // Windows.
         RawProc {
             pid: 880,
             ppid: 600,
@@ -256,7 +249,6 @@ fn check_and_save(name: &str, ink: &Ink, node: &Node<Action>, max_w: f32) -> Lai
 fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
     let ink = Ink::new().unwrap();
 
-    // 1. Ba nhóm Ứng dụng, Chạy nền, Windows + gộp con + chiếc lá tiết kiệm.
     let mut app = setup_app(&ink);
     let node_groups = view::card(&Cx::new(&app, 0, &ink), &Card::Machine(Tab::Procs));
     let laid_groups = check_and_save("process-group", &ink, &node_groups, 600.0);
@@ -274,7 +266,6 @@ fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
         assert!(txt.contains(want), "thiếu `{want}`: {txt}");
     }
 
-    // 2. Mở chi tiết một dòng (VS Code) và bung tiến trình con.
     let vscode_key = ProcKey { pid: 4120, start: 10_000 };
     app.on(1_200, Msg::Do(0, Action::Procs(Do::Select(Some(vscode_key)))));
     app.on(1_250, Msg::Do(0, Action::Procs(Do::ToggleExpand(vscode_key))));
@@ -294,14 +285,12 @@ fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
         assert!(txt_detail.contains(want), "thiếu `{want}` trong chi tiết: {txt_detail}");
     }
 
-    // Kiểm tra tiến trình hệ thống quan trọng (dwm.exe) KHÔNG có nút Kết thúc.
     let dwm_key = ProcKey { pid: 880, start: 500 };
     app.on(1_300, Msg::Do(0, Action::Procs(Do::Select(Some(dwm_key)))));
     let node_dwm = view::card(&Cx::new(&app, 0, &ink), &Card::Machine(Tab::Procs));
     let txt_dwm = texts(&node_dwm).join("|");
     assert!(txt_dwm.contains("880") && !txt_dwm.contains("Kết thúc"), "dwm không được có nút Kết thúc: {txt_dwm}");
 
-    // 3. Kết quả tìm "File đang bị giữ".
     app.on(
         1_400,
         Msg::Do(0, Action::Procs(Do::Drop(vec![r"C:\Users\ban\Documents\bao-cao.docx".into()]))),
@@ -328,7 +317,6 @@ fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
         assert!(txt_lock.contains(want), "thiếu `{want}` trong File đang bị giữ: {txt_lock}");
     }
 
-    // 4. Các tab CPU / RAM với 4 ô tab mới (đặt cạnh để soi bố cục không bị chèn chữ).
     let mut app_cpu = sample::app(&|name| sample_pic(&ink, name));
     let node_cpu = view::card(&Cx::new(&app_cpu, 0, &ink), &Card::Machine(Tab::Cpu));
     let laid_cpu = check_and_save("card-pc-cpu-4tab", &ink, &node_cpu, 600.0);
@@ -339,7 +327,6 @@ fn procs_tab_renders_groups_detail_file_lock_and_machine_tiles_cleanly() {
     let laid_ram = check_and_save("card-pc-ram-4tab", &ink, &node_ram, 600.0);
     assert_eq!(laid_ram.rect.w, 380.0);
 
-    // 5. Trang Dọn RAM trong Cài đặt có công tắc "Cho phần Windows đã thay nằm im".
     let s = Settings { tab: SetTab::Memory, ..Settings::default() };
     let f = pilune::frames::settings(&Cx::new(&app_cpu, 0, &ink), &s);
     let node_set = f.content.fill(f.fill);

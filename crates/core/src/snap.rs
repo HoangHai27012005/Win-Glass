@@ -1,5 +1,3 @@
-//! Chụp màn hình: chọn vùng trên nhiều màn hình, vẽ chú thích, hoàn tác và lịch sử.
-
 use crate::app::App;
 use crate::color::Color;
 use crate::data::{Bitmap, MonitorInfo, Ms, Pic, Rect, Unix, WindowId};
@@ -8,10 +6,8 @@ use crate::msg::{Action, Effect, Sys};
 use crate::pill::{FEEDBACK_MS, News};
 use crate::widget::{Block, Button, Face, Glyph, Line};
 
-/// Số điểm ảnh tối thiểu khi kéo mới coi là kéo chọn vùng thay vì bấm chọn cửa sổ.
 const DRAG_THRESHOLD_PX: i32 = 4;
 
-/// Tổ hợp phím do người dùng đặt trong `[screenshot] shortcut`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     pub ctrl: bool,
@@ -21,8 +17,6 @@ pub struct Shortcut {
     pub vk: u16,
 }
 
-/// Đọc chuỗi phím tắt như `"Ctrl+Shift+S"`, `"Alt+F2"`, `"PrintScreen"`.
-/// Phím chữ/số đơn lẻ không kèm phím phụ bị từ chối để tránh chặn lúc gõ.
 pub fn parse_shortcut(text: &str) -> Option<Shortcut> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -59,7 +53,6 @@ pub fn parse_shortcut(text: &str) -> Option<Shortcut> {
     Some(Shortcut { ctrl, alt, shift, win, vk: code })
 }
 
-/// Trả `(virtual_key, cho_phep_khong_can_phim_phu)`.
 fn parse_key_token(tok: &str) -> Option<(u16, bool)> {
     if tok.len() == 1 {
         let b = tok.as_bytes()[0];
@@ -87,50 +80,36 @@ fn parse_key_token(tok: &str) -> Option<(u16, bool)> {
     }
 }
 
-/// Ảnh đã đóng băng của một màn hình theo toạ độ pixel thật.
 pub struct MonitorShot {
     pub info: MonitorInfo,
     pub bitmap: Bitmap,
 }
 
-/// Một cửa sổ thấy được trên màn hình, theo thứ tự từ trên xuống dưới (z-order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowBox {
     pub hwnd: WindowId,
     pub rect: Rect,
 }
 
-/// Giai đoạn của phiên chụp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Đang rê chuột hoặc kéo để chọn vùng.
     Selecting,
-    /// Đã chốt vùng, sẵn sàng vẽ chú thích và xuất ảnh.
     Editing,
 }
 
-/// Hành động từ giao diện gửi cho `App`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Do {
-    /// Mở lại một ảnh đã lưu trong lịch sử để vẽ tiếp.
     Reopen(String),
 }
 
-/// Việc `platform` / `app` cần làm cho tính năng chụp.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     Rename(String,Option<String>),
-    /// Bắt đầu chụp màn hình (đóng băng mọi màn hình rồi mở khung chọn vùng).
     Start,
-    /// Mở lại ảnh từ đường dẫn lịch sử để vẽ.
     Reopen(String),
-    /// Đọc lại danh sách 20 ảnh gần nhất từ `%LOCALAPPDATA%\Pilune\chup\`.
     LoadHistory,
 }
 
-// ---- Vẽ chú thích và hoàn tác ----
-
-/// Sáu màu vẽ cố định: Đỏ, Vàng, Xanh lá, Xanh dương, Trắng, Đen.
 pub const PALETTE: [Color; 6] = [
     Color::rgb(0xef4444),
     Color::rgb(0xfacc15),
@@ -140,7 +119,6 @@ pub const PALETTE: [Color; 6] = [
     Color::rgb(0x18181b),
 ];
 
-/// Bảy công cụ vẽ trực tiếp lên vùng chọn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToolKind {
     #[default]
@@ -177,7 +155,6 @@ impl ToolKind {
     }
 }
 
-/// Ba cỡ nét vẽ.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StrokeSize {
     Thin,
@@ -230,7 +207,6 @@ impl StrokeSize {
     }
 }
 
-/// Một hình vẽ theo toạ độ pixel cục bộ của vùng đã cắt.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Annotation {
     Arrow { from: (f32, f32), to: (f32, f32), color: Color, width: f32 },
@@ -251,7 +227,6 @@ pub struct TextDraft {
     pub size: f32,
 }
 
-/// Trạng thái vẽ và hoàn tác/làm lại (`Ctrl+Z`, `Ctrl+Y`).
 #[derive(Clone, Debug, Default)]
 pub struct Editor {
     pub tool: ToolKind,
@@ -493,8 +468,6 @@ fn normalize_box_annotation(a: &Annotation) -> Annotation {
     c
 }
 
-/// Kết xuất toàn bộ hình vẽ (và xoá hẳn pixel gốc ở vùng làm mờ) lên bản sao của ảnh nền.
-/// `stamp_text` cho phép tầng `app` vẽ chữ tiếng Việt bằng DirectWrite; nếu trả `None` sẽ dùng font điểm ảnh dự phòng.
 pub fn render_annotated<F>(base: &Bitmap, items: &[Annotation], mut stamp_text: F) -> Bitmap
 where
     F: FnMut(&str, f32, Color) -> Option<Bitmap>,
@@ -548,7 +521,6 @@ fn blend_pixel(dst: &mut Bitmap, x: i32, y: i32, color: Color, alpha: f32) {
     dst.px[i + 3] = 255;
 }
 
-/// Blit ảnh BGRA nhân sẵn alpha (`stamp`) lên `dst` tại `(ox, oy)`.
 fn blit_premul(dst: &mut Bitmap, stamp: &Bitmap, ox: i32, oy: i32) {
     let dw = dst.w as i32;
     let dh = dst.h as i32;
@@ -581,7 +553,6 @@ fn blit_premul(dst: &mut Bitmap, stamp: &Bitmap, ox: i32, oy: i32) {
     }
 }
 
-/// Làm mờ ô vuông phá huỷ hoàn toàn dữ liệu pixel gốc bên trong từng khối `block × block`.
 fn apply_mosaic(dst: &mut Bitmap, x: f32, y: f32, w: f32, h: f32, block: u32) {
     let bw = dst.w as i32;
     let bh = dst.h as i32;
@@ -673,7 +644,6 @@ fn draw_polyline(dst: &mut Bitmap, points: &[(f32, f32)], color: Color, width: f
     }
 }
 
-/// Bút dạ: dùng mặt nạ vùng bao để một nét kéo dài không bị chồng alpha đậm lên chính nó.
 fn draw_highlighter(dst: &mut Bitmap, points: &[(f32, f32)], color: Color, width: f32) {
     if points.is_empty() {
         return;
@@ -765,7 +735,6 @@ fn draw_arrow(dst: &mut Bitmap, from: (f32, f32), to: (f32, f32), color: Color, 
     let shaft_end = (to.0 - ux * (head_len * 0.72), to.1 - uy * (head_len * 0.72));
     draw_capsule(dst, from, shaft_end, (width * 0.5).max(1.0), color);
 
-    // Đầu mũi tên tam giác đặc khử răng cưa.
     let left = (base.0 - uy * head_w, base.1 + ux * head_w);
     let right = (base.0 + uy * head_w, base.1 - ux * head_w);
     fill_triangle(dst, to, left, right, color);
@@ -868,7 +837,6 @@ where
     }
 }
 
-/// Font điểm ảnh 5×7 gọn dùng khi chạy test thuần trong `pilune-core` không có DirectWrite.
 fn glyph_5x7(c: char) -> [u8; 7] {
     match c.to_ascii_uppercase() {
         '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
@@ -914,7 +882,6 @@ fn draw_fallback_text(dst: &mut Bitmap, ox: i32, oy: i32, text: &str, color: Col
     }
 }
 
-/// Một mục trong lịch sử 20 ảnh chụp gần nhất.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryItem {
     pub path: String,
@@ -930,24 +897,17 @@ pub enum Source {File(String),Clip(Pic)}
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub enum Preset {Send,Large,Small,Jpeg,Png}
 
-/// Tin từ tầng chụp báo về `App`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SnapEvent {
     Renamed(Option<(String,String)>),
     Converted(String,String),
-    /// Đã chép ảnh vào clipboard và lưu bản lịch sử tại đường dẫn này.
     Copied(String),
-    /// Đã lưu ảnh ra thư mục người dùng, kèm đường dẫn bản lịch sử (nếu có).
     Saved { path: String, history: Option<String> },
-    /// Đã nhận chữ bằng OCR.
     OcrDone { words: usize },
-    /// Lỗi hoặc thông báo ngắn (ví dụ máy chưa có gói ngôn ngữ OCR).
     Notice(String),
-    /// Danh sách 20 ảnh gần nhất đã đọc từ ổ đĩa.
     History(Vec<HistoryItem>),
 }
 
-/// Trạng thái chọn vùng (tách khỏi Windows để kiểm thử trên nhiều màn hình, DPI và toạ độ âm).
 #[derive(Clone, Debug)]
 pub struct SelectionState {
     pub bounds: Rect,
@@ -1004,7 +964,6 @@ impl SelectionState {
         self.hovered_window = self.window_at(x, y);
     }
 
-    /// Trả `true` nếu đã chốt được vùng hợp lệ và chuyển sang `Phase::Editing`.
     pub fn pointer_up(&mut self, x: i32, y: i32) -> bool {
         if self.phase != Phase::Selecting {
             return false;
@@ -1027,7 +986,6 @@ impl SelectionState {
         }
     }
 
-    /// Phím `F`: chọn trọn màn hình đang chứa con trỏ chuột.
     pub fn select_current_monitor(&mut self) -> bool {
         if self.phase != Phase::Selecting {
             return false;
@@ -1046,7 +1004,6 @@ impl SelectionState {
         true
     }
 
-    /// Vùng đang sáng lên trong lúc chọn (vùng kéo hiện tại hoặc cửa sổ đang trỏ).
     pub fn active_rect(&self) -> Option<Rect> {
         match self.phase {
             Phase::Editing => self.region,
@@ -1060,12 +1017,10 @@ impl SelectionState {
         }
     }
 
-    /// Màn hình chứa điểm `(x, y)` theo pixel thật.
     pub fn monitor_at(&self, x: i32, y: i32) -> Option<&MonitorInfo> {
         self.monitors.iter().find(|m| rect_contains(m.rect, x, y))
     }
 
-    /// Tỉ lệ DPI của màn hình chứa điểm `(x, y)`.
     pub fn scale_at(&self, x: i32, y: i32) -> f32 {
         self.monitor_at(x, y)
             .or_else(|| self.monitors.first())
@@ -1084,7 +1039,6 @@ pub fn rect_contains(r: Rect, x: i32, y: i32) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-/// Khung bao quanh mọi màn hình theo pixel thật (hỗ trợ toạ độ âm).
 pub fn virtual_bounds(monitors: &[MonitorInfo]) -> Rect {
     let Some(first) = monitors.first() else {
         return Rect { x: 0, y: 0, w: 0, h: 0 };
@@ -1102,7 +1056,6 @@ pub fn virtual_bounds(monitors: &[MonitorInfo]) -> Rect {
     Rect { x: left, y: top, w: (right - left).max(0), h: (bottom - top).max(0) }
 }
 
-/// Chuẩn hoá hai điểm thành hình chữ nhật có bề rộng và chiều cao không âm, kẹp trong `bounds`.
 pub fn rect_from_points(a: (i32, i32), b: (i32, i32), bounds: Rect) -> Rect {
     let min_x = bounds.x;
     let min_y = bounds.y;
@@ -1115,7 +1068,6 @@ pub fn rect_from_points(a: (i32, i32), b: (i32, i32), bounds: Rect) -> Rect {
     Rect { x: x0, y: y0, w: (x1 - x0).max(0), h: (y1 - y0).max(0) }
 }
 
-/// Giao của hai hình chữ nhật, `None` nếu không giao nhau.
 pub fn rect_intersect(a: Rect, b: Rect) -> Option<Rect> {
     let x0 = a.x.max(b.x);
     let y0 = a.y.max(b.y);
@@ -1124,7 +1076,6 @@ pub fn rect_intersect(a: Rect, b: Rect) -> Option<Rect> {
     (x1 > x0 && y1 > y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
 }
 
-/// Cắt một vùng theo toạ độ màn hình ảo từ các ảnh màn hình đã đóng băng (hỗ trợ nhiều màn hình, DPI khác nhau, toạ độ âm).
 pub fn crop_virtual(shots: &[MonitorShot], region: Rect) -> Bitmap {
     let w = region.w.max(0) as u32;
     let h = region.h.max(0) as u32;
@@ -1132,7 +1083,6 @@ pub fn crop_virtual(shots: &[MonitorShot], region: Rect) -> Bitmap {
         return Bitmap { w: 0, h: 0, px: Vec::new() };
     }
     let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
-    // Phần trống ngoài màn hình vẫn có alpha 255 để không tạo vết trong suốt khi ghép nhiều màn khác cỡ.
     for p in px.as_chunks_mut::<4>().0 {
         p[3] = 255;
     }
@@ -1162,7 +1112,6 @@ pub fn crop_virtual(shots: &[MonitorShot], region: Rect) -> Bitmap {
     Bitmap { w, h, px }
 }
 
-/// Đọc ô vuông `side × side` BGRA quanh điểm `(x, y)` trên ảnh đã đóng băng để dùng cho kính lúp `picker.rs`.
 pub fn sample_loupe(shots: &[MonitorShot], x: i32, y: i32, side: usize) -> Vec<u8> {
     let half = side as i32 / 2;
     let mut out = vec![0u8; side * side * 4];
@@ -1189,7 +1138,6 @@ pub fn sample_loupe(shots: &[MonitorShot], x: i32, y: i32, side: usize) -> Vec<u
     out
 }
 
-/// Mặt thẻ của tiện ích "Ảnh chụp": nút chụp nhanh và 20 ảnh gần nhất để bấm mở lại phần vẽ.
 pub fn face(app: &App) -> Face {
     let mut card = vec![Block::Buttons(vec![
         Button::new(crate::t!("Chụp màn hình", "Screenshot"), Action::Sys(Sys::Screenshot)).main(),
@@ -1242,7 +1190,6 @@ impl App {
             }
             SnapEvent::Converted(label,path) => self.state.pill.push(now, News::Converted(label,path), false),
             SnapEvent::Copied(path) => {
-                // Người dùng vừa chủ động chụp nên luôn hiện phản hồi trên pill, kể cả đang tập trung.
                 self.state.pill.push(now, News::SnapCopied(path), false);
             }
             SnapEvent::Saved { .. } => {
@@ -1313,12 +1260,9 @@ mod tests {
             solid_shot(left, [10, 20, 200, 255]),
             solid_shot(right, [220, 50, 30, 255]),
         ];
-        // Vùng chọn bắc ngang mép giữa màn hình trái (toạ độ âm, 150%) và màn chính (0,0, 100%).
         let cropped = crop_virtual(&shots, Rect { x: -20, y: 10, w: 40, h: 20 });
         assert_eq!((cropped.w, cropped.h), (40, 20));
-        // Cột 0..20 nằm trên màn hình trái (x = -20..-1).
         assert_eq!(&cropped.px[0..4], &[10, 20, 200, 255]);
-        // Cột 20..40 nằm trên màn hình phải (x = 0..19).
         let mid = 20 * 4;
         assert_eq!(&cropped.px[mid..mid + 4], &[220, 50, 30, 255]);
     }
@@ -1333,12 +1277,10 @@ mod tests {
         ];
         let area = sample_loupe(&shots, 0, 5, 5);
         assert_eq!(area.len(), 5 * 5 * 4);
-        // Hàng giữa (dy=0, y=5): x = -2,-1 lấy từ trái; x = 0,1,2 lấy từ phải.
         let row = 2 * 5 * 4;
         assert_eq!(&area[row..row + 4], &[1, 2, 3, 255]);
         assert_eq!(&area[row + 4..row + 8], &[1, 2, 3, 255]);
         assert_eq!(&area[row + 8..row + 12], &[4, 5, 6, 255]);
-        // Ngoài màn hình (y < 0) phải là 0.
         let edge = sample_loupe(&shots, 0, 0, 5);
         assert_eq!(&edge[0..4], &[0, 0, 0, 0]);
     }
@@ -1355,7 +1297,6 @@ mod tests {
         assert_eq!(st.scale_at(-500, 200), 1.5);
         assert_eq!(st.scale_at(100, 200), 1.0);
 
-        // Trỏ vào vùng giao hai cửa sổ: chọn cửa sổ nằm trên (hwnd 1).
         st.pointer_move(-1200, 300);
         assert_eq!(st.hovered_window, Some(Rect { x: -1600, y: 100, w: 800, h: 600 }));
         st.pointer_down(-1200, 300);
@@ -1363,7 +1304,6 @@ mod tests {
         assert_eq!(st.phase, Phase::Editing);
         assert_eq!(st.region, Some(Rect { x: -1600, y: 100, w: 800, h: 600 }));
 
-        // Kéo ngược từ dưới-phải lên trên-trái qua ranh giới hai màn hình.
         let mut st2 = SelectionState::new(
             vec![mon(0, 0, 2560, 1440, 1.0), mon(-1920, 0, 1920, 1080, 1.5)],
             vec![],
@@ -1373,7 +1313,6 @@ mod tests {
         assert!(st2.pointer_up(-50, 50));
         assert_eq!(st2.region, Some(Rect { x: -50, y: 50, w: 150, h: 150 }));
 
-        // Phím F lấy trọn màn hình chứa con trỏ.
         let mut st3 = SelectionState::new(
             vec![mon(0, 0, 2560, 1440, 1.0), mon(-1920, 0, 1920, 1080, 1.5)],
             vec![],
@@ -1394,35 +1333,29 @@ mod tests {
 
         let mut app = App::new(Config::default(), Saved::default());
 
-        // Mặc định dung = "pilune": Sys::Screenshot mở chụp của Pilune.
         let fx = app.on(10, Msg::Do(0, Action::Sys(Sys::Screenshot)));
         assert!(fx.contains(&Effect::Snap(Ask::Start)));
         assert!(!fx.contains(&Effect::Sys(Sys::Screenshot)));
 
-        // Tìm "chụp" trong Start ra kết quả đầu tiên là Chụp màn hình và chạy được.
         app.on(20, Msg::Do(0, Action::StartButton));
         app.on(30, Msg::Do(0, Action::StartType("chụp".into())));
         assert_eq!(app.start.found.first(), Some(&Found::Setting(Setting::Screenshot)));
         let fx = app.on(40, Msg::Do(0, Action::StartRun(0)));
         assert!(fx.contains(&Effect::Snap(Ask::Start)));
 
-        // Đổi sang dung = "windows": dùng công cụ của Windows như cũ.
         app.config.screenshot.tool = SnapTool::Windows;
         let fx = app.on(50, Msg::Do(0, Action::Sys(Sys::Screenshot)));
         assert!(fx.contains(&Effect::Sys(Sys::Screenshot)));
         assert!(!fx.contains(&Effect::Snap(Ask::Start)));
 
-        // Phím nóng Hot::Snap luôn gọi chụp Pilune.
         let fx = app.on(60, Msg::Do(0, Action::Hot(Hot::Snap)));
         assert!(fx.contains(&Effect::Snap(Ask::Start)));
 
-        // Chép xong -> pill hiện SnapCopied, bấm vào pill mở lại phần vẽ.
         app.on(70, Msg::Event(Event::Snap(SnapEvent::Copied(r"C:\tmp\a.png".into()))));
         assert_eq!(app.pill, Pill::SnapCopied(r"C:\tmp\a.png".into()));
         let fx = app.on(80, Msg::Do(0, Action::PillClick));
         assert!(fx.contains(&Effect::Snap(Ask::Reopen(r"C:\tmp\a.png".into()))));
 
-        // Mở thẻ "screenshot" nạp lịch sử đúng lúc mở (không đọc lúc rảnh).
         let fx = app.on(90, Msg::Do(0, Action::Open(Place::Card(Card::Widget("screenshot")))));
         assert!(fx.contains(&Effect::Snap(Ask::LoadHistory)));
     }
@@ -1432,7 +1365,6 @@ mod tests {
         let mut ed = Editor::default();
         assert_eq!(ed.next_number(), 1);
 
-        // Chấm 3 số thứ tự 1, 2, 3.
         ed.tool = ToolKind::Number;
         ed.pointer_down(20.0, 20.0);
         ed.pointer_down(60.0, 20.0);
@@ -1440,7 +1372,6 @@ mod tests {
         assert_eq!(ed.items.len(), 3);
         assert_eq!(ed.next_number(), 4);
 
-        // Ctrl+Z bỏ số 3 -> số tiếp theo quay về 3; Ctrl+Y khôi phục số 3.
         assert!(ed.undo());
         assert_eq!(ed.items.len(), 2);
         assert_eq!(ed.next_number(), 3);
@@ -1448,7 +1379,6 @@ mod tests {
         assert_eq!(ed.items.len(), 3);
         assert_eq!(ed.next_number(), 4);
 
-        // Undo rồi vẽ mới -> xoá nhánh redo.
         assert!(ed.undo());
         ed.tool = ToolKind::Rect;
         ed.pointer_down(10.0, 10.0);
@@ -1457,7 +1387,6 @@ mod tests {
         assert!(!ed.can_redo());
         assert_eq!(ed.items.len(), 3);
 
-        // Gõ chữ rồi xác nhận.
         ed.tool = ToolKind::Text;
         ed.pointer_down(30.0, 90.0);
         for c in "ABC".chars() {
@@ -1472,7 +1401,6 @@ mod tests {
     #[test]
     fn export_draws_all_seven_tools_and_mosaic_destroys_original_pixels() {
         let (w, h) = (320u32, 240u32);
-        // Nền caro hai màu tương phản mạnh ở vùng làm mờ (20..100, 20..100), phần còn lại màu xám đậm.
         let mut px = vec![0u8; (w * h * 4) as usize];
         for y in 0..h {
             for x in 0..w {
@@ -1504,7 +1432,6 @@ mod tests {
             [out.px[i], out.px[i + 1], out.px[i + 2], out.px[i + 3]]
         };
 
-        // 1. Vùng làm mờ: mọi điểm ảnh trong cùng một ô 16×16 phải đồng nhất (không còn caro gốc 0/255).
         let block_col = at(20, 20);
         for y in 20..36 {
             for x in 20..36 {
@@ -1514,7 +1441,6 @@ mod tests {
         assert_ne!(block_col, [0, 0, 255, 255], "không được còn điểm ảnh gốc màu đỏ");
         assert_ne!(block_col, [255, 255, 0, 255], "không được còn điểm ảnh gốc màu lơ");
 
-        // 2. Các vùng có hình vẽ đều khác nền xám [40, 40, 40, 255].
         let has_diff = |x0: u32, y0: u32, x1: u32, y1: u32| {
             (y0..y1).any(|y| (x0..x1).any(|x| at(x, y) != [40, 40, 40, 255]))
         };

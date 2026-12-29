@@ -1,7 +1,3 @@
-//! Kiểm thử bố cục, vùng bấm và ảnh dựng của Kho tạm (Đợt 6 việc 12).
-//!
-//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì các ảnh PNG được ghi vào đó để soi bằng mắt.
-
 use std::path::Path;
 
 use pilune::view::Cx;
@@ -94,7 +90,6 @@ fn renders_all_clip_states_and_checks_layout() {
     let ink = Ink::new().unwrap();
     let mut app = rich_clips_app(&ink);
 
-    // 1. Danh sách đủ loại: kiểm tra đủ 7 nút lọc, tên miền đậm + phần sau nhạt.
     let (list_node, list_laid) = check_and_save(&ink, &app, "store-list");
     let mut saw_host = false;
     let mut saw_rest = false;
@@ -115,7 +110,6 @@ fn renders_all_clip_states_and_checks_layout() {
     assert!(saw_host && saw_rest, "liên kết phải tách tên miền đậm và phần sau nhạt");
     assert_eq!(filters_found, FILTERS.len());
 
-    // Mục chữ không có icon file, chữ bắt đầu đúng chỗ ảnh của các hàng khác, kể cả từ mục 10 không có số.
     let left = |want: &dyn Fn(&Node<Action>) -> bool| {
         let mut x = Vec::new();
         walk_laid(&list_node, &list_laid, &mut |n, l| if want(n) { x.push(l.rect.x) });
@@ -126,7 +120,6 @@ fn renders_all_clip_states_and_checks_layout() {
     assert_eq!((texts.len(), shots.len()), (2, 2));
     assert!(texts.iter().chain(&shots).all(|x| (x - texts[0]).abs() < 0.5), "{texts:?} {shots:?}");
 
-    // 2. Trang Đã ghim: chỉ hiện 2 mục ghim.
     app.on(20, Msg::Do(0, Action::Clip(ClipDo::Filter(Filter::Pinned))));
     let (pin_node, pin_laid) = check_and_save(&ink, &app, "store-pinned");
     let mut row_count = 0usize;
@@ -137,7 +130,6 @@ fn renders_all_clip_states_and_checks_layout() {
     });
     assert_eq!(row_count, 2, "lọc Đã ghim phải chỉ hiện đúng 2 mục đã ghim");
 
-    // 3. Xem trước JSON với kết quả định dạng hiện trước rồi mới chép.
     app.on(30, Msg::Do(0, Action::Clip(ClipDo::Filter(Filter::All))));
     app.on(40, Msg::Do(0, Action::Clip(ClipDo::Preview(10))));
     app.on(
@@ -167,13 +159,11 @@ fn renders_all_clip_states_and_checks_layout() {
     assert!(has_copy_result, "xem trước kết quả biến đổi phải có nút Chép kết quả");
     assert_eq!(fix_btns, 11, "xem trước chữ phải có đủ 11 nút biến đổi");
 
-    // 4. Xem trước ảnh phóng 150%.
     app.on(70, Msg::Do(0, Action::Clip(ClipDo::Preview(4))));
     app.on(80, Msg::Event(Event::ClipBody(4, Some(ClipBody::Image(sample_pic(&ink, "bierstadt-small"))))));
     app.on(90, Msg::Do(0, Action::Clip(ClipDo::Zoom(1))));
     check_and_save(&ink, &app, "store-preview-image");
 
-    // 5. Thanh hoàn tác 5 giây sau khi xoá một mục.
     app.on(100, Msg::Do(0, Action::Clip(ClipDo::ClosePreview)));
     app.on(110, Msg::Do(0, Action::ClipDrop(5)));
     check_and_save(&ink, &app, "store-undo");

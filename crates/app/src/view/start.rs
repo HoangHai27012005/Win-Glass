@@ -1,5 +1,3 @@
-//! Start: ô tìm, app ghim, dự án, file gần đây, tất cả ứng dụng, kết quả tìm và khung chi tiết.
-
 use pilune_core::{t, tf};
 use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
 use pilune_core::data::{FileHit, FileKind, Installed, Pic, Repo};
@@ -18,13 +16,10 @@ use pilune_ui::node::{
 use super::{Cx, ellipsis};
 
 pub const START_W: f32 = 646.0;
-/// Bề rộng khi đang tìm để chia hai cột: danh sách kết quả bên trái và khung chi tiết bên phải.
 pub const START_SEARCH_W: f32 = 760.0;
 const PAD: f32 = 20.0;
 const INNER: f32 = START_W - 2.0 * PAD;
-/// Lưới app ghim rộng hơn phần còn lại 8 px mỗi bên, để icon thẳng lề với chữ.
 const GRID: f32 = INNER + 16.0;
-/// Dòng kết quả thò ra ngoài lề trái từng này, để nền của dòng đang chọn ôm lấy icon thẳng lề.
 const OUT: f32 = 9.0;
 const DETAIL_W: f32 = 232.0;
 const SPLIT_GAP: f32 = 14.0;
@@ -37,12 +32,10 @@ const LIST_H: f32 = 452.0;
 const HOT: Color = WHITE.alpha(0.11);
 const CHIP: Color = WHITE.alpha(0.12);
 
-/// Bề rộng hiện tại của Start: giữ nguyên [`START_W`] ở trang chính và Tất cả, nới sang [`START_SEARCH_W`] khi tìm.
 pub fn start_width(cx: &Cx) -> f32 {
     if cx.app.start.found.is_empty() { START_W } else { START_SEARCH_W }
 }
 
-/// Nội dung Start. Trang nào đang hiện thì đọc trong `cx.app.start`.
 pub fn start(cx: &Cx) -> Node<Action> {
     let s = &cx.app.start;
     let w = start_width(cx);
@@ -54,7 +47,6 @@ pub fn start(cx: &Cx) -> Node<Action> {
     } else {
         ("start/home", home(cx), 0.0)
     };
-    // Đang gõ thì danh sách đổi liên tục: mờ chéo, không trượt ngang.
     let motion = if foot > 0.0 { Motion::Slide } else { motion };
     let mut kids = vec![search_box(cx), col([body]).w(Len::Px(w)).key(Key::of(name), motion)];
     if foot > 0.0 {
@@ -63,7 +55,6 @@ pub fn start(cx: &Cx) -> Node<Action> {
         kids.push(footer(cx));
     }
     let page = col(kids).w(Len::Px(w));
-    // Menu của một app nằm ở cửa sổ khác, nên bấm vào chỗ trống của Start phải tự đóng nó.
     if s.menu.is_none() {
         return page;
     }
@@ -127,8 +118,6 @@ fn heading(s: &str) -> Node<Action> {
     row([text(s, 13.0, 600).color(MUTED)]).h(Len::Px(16.25)).pad(2.0, 0.0, 2.0, 0.0)
 }
 
-// ---- Trang chính ----
-
 fn home(cx: &Cx) -> Node<Action> {
     let s = &cx.app.start;
     let (repos, files) = home_counts(s);
@@ -157,7 +146,6 @@ fn home(cx: &Cx) -> Node<Action> {
         kids.push(inset(8.0, two_columns(rows.collect())));
     }
     let mut body = col(kids);
-    // Ghim rất nhiều app thì cuộn được, hàng dưới luôn thấy.
     let room = s.room - 24.0 - 64.0 - 72.0;
     if s.room > 0.0 && layout(cx.ink, &body, START_W, f32::INFINITY).rect.h > room {
         body = body.max_h(room).key(Key::of("start-home-scroll"), Motion::Slide).scroll();
@@ -172,7 +160,6 @@ fn below(top: f32, n: Node<Action>) -> Node<Action> {
     col([n]).pad(0.0, top, 0.0, 0.0)
 }
 
-/// Một phần của trang, thụt vào đúng lề.
 fn inset(top: f32, n: Node<Action>) -> Node<Action> {
     col([n]).pad(PAD, top, PAD, 0.0)
 }
@@ -184,7 +171,6 @@ fn two_columns(cells: Vec<Node<Action>>) -> Node<Action> {
 fn pinned(cx: &Cx, i: usize, id: &str, hot: bool) -> Node<Action> {
     let name = app_name(cx, id);
     let label = Node::new(Kind::Text(super::single_line(name), TextStyle { lines: 2, ..TextStyle::new(12.0, 500) }));
-    // Khoá để trượt khi đổi chỗ, và để menu biết mọc ra từ đâu.
     col([app_icon(cx, id, 34.0), label.max_w(GRID / 6.0 - 8.0).justify(Align::Center)])
         .size(GRID / 6.0, 88.0)
         .align(Align::Center)
@@ -222,7 +208,6 @@ fn repo(cx: &Cx, r: &Repo, at: Option<usize>, hot: bool) -> Node<Action> {
     let badge = row([icon("k-branch", 19.0)]).size(27.0, 27.0).center().bg(CHIP).radius(8.0);
     let mut kids = vec![badge, two_lines(&r.name, &repo_state(r))];
     if hot {
-        // Icon thật của app nếu đã có sẵn trong bộ nhớ, không thì icon một màu.
         let tool = |names: [&str; 2], plain: &'static str, label: &str, how| {
             let known = cx.app.start.apps.iter().find(|a| names.contains(&a.name.as_str()));
             let image = known.and_then(|a| cx.app.start.icons.get(&a.id));
@@ -265,7 +250,6 @@ fn file_icon(kind: FileKind) -> &'static str {
     }
 }
 
-/// Nơi chứa và lúc mở gần nhất, ví dụ "du-an-web, 20 phút".
 fn file_state(cx: &Cx, f: &FileHit) -> String {
     let when = f.used.map(|at| fmt::ago(at, cx.app.unix()));
     let when = when.as_deref().map(|w| w.strip_suffix(t!(" trước", " ago")).unwrap_or(w));
@@ -282,8 +266,6 @@ fn file(cx: &Cx, f: &FileHit, hot: bool) -> Node<Action> {
         .hover(HOT)
         .button(&f.name, Action::FileOpen(f.path.clone()))
 }
-
-// ---- Tất cả ứng dụng ----
 
 fn every_app(cx: &Cx) -> Node<Action> {
     let s = &cx.app.start;
@@ -316,7 +298,6 @@ fn every_app(cx: &Cx) -> Node<Action> {
             .button(tf!("Tới chữ {}", "Jump to {}", g.0), Action::StartLetter(g.0))
     });
     let letters = col(letters.collect::<Vec<_>>()).justify(Align::Between).h(Len::Px(h));
-    // Mỗi nhóm một lớp có khoá, để bấm cột chữ thì cuộn tới được.
     let sections = groups.iter().enumerate().map(|(n, (l, apps))| {
         let head = row([text(l.to_string(), 13.0, 600).color(MUTED)])
             .h(Len::Px(16.25))
@@ -351,7 +332,6 @@ fn listed(cx: &Cx, i: usize, app: &Installed) -> Node<Action> {
     if is_new(app, cx.app.unix()) {
         kids.extend([name, blank(6.0, 6.0).bg(cx.theme().accent).radius(3.0)]);
     } else {
-        // Đặt sẵn cỡ để khỏi phải đo chữ của vài trăm app.
         kids.push(name.grow().h(Len::Px(17.5)));
     }
     let n = row(kids)
@@ -362,7 +342,6 @@ fn listed(cx: &Cx, i: usize, app: &Installed) -> Node<Action> {
         .hover(HOT)
         .button(&app.name, Action::AppOpen(app.id.clone()))
         .on(Gesture::Right, Action::StartMenu(Some(app.id.clone())));
-    // Chỉ dòng đang chọn hoặc đang mở menu mới cần khoá: hàng trăm lớp riêng thì tốn bộ nhớ vô ích.
     let menu = cx.app.start.menu.as_ref() == Some(&app.id);
     let n = if hot { n.bg(HOT) } else { n };
     match (hot, menu) {
@@ -372,8 +351,6 @@ fn listed(cx: &Cx, i: usize, app: &Installed) -> Node<Action> {
     }
 }
 
-// ---- Kết quả tìm và khung chi tiết ----
-
 fn found(cx: &Cx) -> Node<Action> {
     let s = &cx.app.start;
     let picked = s.picked.unwrap_or(0).min(s.found.len().saturating_sub(1));
@@ -382,7 +359,6 @@ fn found(cx: &Cx) -> Node<Action> {
         .radius(15.0)
         .key(Key::of("start-picked"), Motion::Stretch);
     let rows: Vec<Node<Action>> = s.found.iter().enumerate().map(|(i, f)| result(cx, i, f, SEARCH_LIST_W)).collect();
-    // Danh sách có lớp riêng và không phụ thuộc `picked`, nên đổi dòng chọn chỉ vẽ lại khung chi tiết.
     let list_rows = col(rows).w(Len::Px(SEARCH_LIST_W)).key(Key::of("start-list"), Motion::Slide);
     let mark = row([mark]).pad(0.0, picked as f32 * 58.0, 0.0, 0.0);
     let list = stack([mark, list_rows]).w(Len::Px(SEARCH_LIST_W));
@@ -502,7 +478,6 @@ fn result(cx: &Cx, i: usize, f: &Found, w: f32) -> Node<Action> {
 struct DetailAction {
     icon: &'static str,
     label: &'static str,
-    /// `None`: không có phím tắt; `Some(None)`: `↵`; `Some(Some("Ctrl"))`: `Ctrl ↵`.
     key: Option<Option<&'static str>>,
     action: Action,
 }
@@ -648,7 +623,6 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
             let image = page
                 .and_then(|p| cx.app.start.icons.get(p.icon_key()))
                 .map_or_else(|| blank(56.0, 56.0), |p| pic(p, 56.0, 56.0));
-            // Tên tiếng Anh giúp người dùng tiếng Việt đối chiếu, chiều ngược lại thì thừa.
             if let Some(p) = page.filter(|_| !pilune_core::lang::english()) {
                 infos.push(p.en.to_string());
             }
@@ -771,7 +745,6 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
         .radius(15.0)
 }
 
-/// Tên trang tìm kiếm, lấy từ địa chỉ trong cấu hình.
 fn web_name(template: &str) -> String {
     let host = template.split("://").nth(1).unwrap_or(template).split('/').next().unwrap_or_default();
     let host = host.strip_prefix("www.").unwrap_or(host);
@@ -782,8 +755,6 @@ fn web_name(template: &str) -> String {
         _ => host.into(),
     }
 }
-
-// ---- Hàng dưới ----
 
 fn footer(cx: &Cx) -> Node<Action> {
     let accent = cx.theme().accent;

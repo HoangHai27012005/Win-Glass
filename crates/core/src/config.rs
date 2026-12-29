@@ -1,5 +1,3 @@
-//! File cấu hình `%APPDATA%\Pilune\config.toml`. Tên mục và khoá bằng tiếng Việt không dấu, vì người dùng sửa tay.
-
 pub mod page;
 
 use std::collections::BTreeMap;
@@ -50,16 +48,13 @@ pub struct Config {
     pub downloads: DownloadsConfig,
     pub task_manager: TaskMgrConfig,
     pub updates: UpdateConfig,
-    /// Ô người dùng điền cho từng plugin, theo tên thư mục của nó. Khoá bí mật không nằm ở đây.
     pub plugin: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-/// Cụm nào nằm ở đâu trên thanh. Tên cụm là [`crate::widget::Info::id`] hoặc tên thư mục của plugin.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BarConfig {
     pub position: Edge,
-    /// Màn hình phụ cũng có thanh.
     pub other_screens: bool,
     pub desktop_corner: bool,
     pub gap: u8,
@@ -68,9 +63,7 @@ pub struct BarConfig {
     pub hidden_clusters: Vec<String>,
     pub apps_per_screen: bool,
     pub notices_on: NoticeScreen,
-    /// Khi có app toàn màn hình: `"an"` (ẩn hẳn) hoặc `"cham_mep"` (chạm mép 300 ms thì trượt ra).
     pub fullscreen: FullscreenBar,
-    /// Thanh trượt khỏi màn hình khi không dùng, chạm mép thì hiện lại. Cửa sổ phóng to được cả màn hình.
     #[serde(deserialize_with = "hide_mode")]
     pub auto_hide: AutoHide,
     pub reveal_delay: u64,
@@ -81,9 +74,7 @@ pub struct BarConfig {
     pub height: u8,
     pub icon_size: u8,
     pub hidden_status: Vec<String>,
-    /// Bên trái pill, từ trái sang phải. `wallpaper` luôn nằm ở góc.
     pub left: Vec<String>,
-    /// Bên phải pill, từ trái sang phải. Cụm trạng thái mặc định ở góc phải, kéo vào đây để đổi chỗ.
     pub right: Vec<String>,
 }
 
@@ -158,7 +149,6 @@ impl BarConfig {
     }
 }
 
-/// Bộ ô mà bản 0.1.0 và 0.1.1 tự ghi vào file lần đầu chạy.
 const OLD_BAR: (&[&str], &[&str]) = (&["wallpaper", "project", "machine", "quota"], &["apps", "github"]);
 const OLD_TILES: &[&str] = &[
     "music", "weather", "agent", "project", "quota", "timer", "focus", "todos", "notifications", "dev_ports",
@@ -209,7 +199,6 @@ impl AutoHide {
     pub fn smart(self) -> bool { matches!(self, Self::Maximized | Self::Touching) }
 }
 
-// Tệp cũ lưu tu_an dưới dạng đúng/sai.
 fn hide_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AutoHide, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -237,21 +226,13 @@ pub struct LookConfig {
     pub font_weight: FontWeight,
     pub motion: MotionFeel,
     pub motion_speed: MotionSpeed,
-    /// Giữ tương thích với file cấu hình cũ (`kinh = true` tương đương `chat_lieu = "kinh_mo"`).
     pub glass: bool,
-    /// Chủ đề đang dùng: `"wallpaper"`, `"pure_black"`, tên bộ có sẵn, `"store:<id>"` hoặc `"custom:<id>"`.
     pub theme: String,
-    /// Chất liệu nền độc lập với chủ đề: `"theo_hinh_nen"`, `"hinh_nen_dam"`, `"kinh_mo"`, `"mau_don"` (chừa `"kinh_long"`).
     pub material: Material,
-    /// Chỉnh thêm màu nền trên (`#RRGGBB`), trống là theo chủ đề.
     pub background_top: String,
-    /// Chỉnh thêm màu nền dưới (`#RRGGBB`), trống là theo chủ đề.
     pub background_bottom: String,
-    /// Mức bo góc khung: `"square"`, `"medium"`, `"round"`.
     pub corners: Corners,
-    /// Viền mảnh 1 px quanh các khung nổi.
     pub thin_border: bool,
-    /// Ba thanh kéo khi dùng Kính mờ (0–100): độ mờ, độ phủ màu, độ đậm màu.
     pub glass_blur: u8,
     pub glass_tint: u8,
     pub glass_saturation: u8,
@@ -346,7 +327,6 @@ impl MotionSpeed {
     }
 }
 
-/// Số nào hiện trên cụm Máy tính: `cpu`, `gpu`, `ram`. Thẻ của cụm luôn có đủ cả ba.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MachineBar {
@@ -359,7 +339,6 @@ impl Default for MachineBar {
     }
 }
 
-/// Công cụ AI nào hiện trên cụm Hạn mức, theo [`crate::data::Tool::key`]. Trống là hai công cụ đầu tiên.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuotaBar {
@@ -378,7 +357,6 @@ pub enum Edge {
 #[serde(default, deny_unknown_fields)]
 pub struct ColorConfig {
     pub follow_app: bool,
-    /// Màu nhấn dạng `#8ab4ff`. Trống là lấy theo hình nền.
     pub accent: String,
 }
 
@@ -389,7 +367,6 @@ pub struct DockConfig {
     pub middle_click_closes: bool,
     pub labels: bool,
     pub split_windows: bool,
-    /// Dừng chuột trên app thì hiện hình các cửa sổ của nó.
     pub previews: bool,
 }
 
@@ -408,16 +385,12 @@ pub enum Magnify {
     Off,
 }
 
-/// Độ nét bìa album động tải từ Apple Music.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverQuality {
-    /// 360 px.
     Saver,
-    /// 486 px.
     #[default]
     Medium,
-    /// 768 px.
     Sharp,
 }
 
@@ -439,10 +412,8 @@ impl CoverQuality {
     }
 }
 
-/// Ngôn ngữ giao diện, xem [`crate::lang`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
-    /// Tiếng Việt khi Windows có tiếng Việt trong danh sách ngôn ngữ, còn lại là tiếng Anh.
     #[default]
     Auto,
     Vi,
@@ -486,13 +457,10 @@ fn album_background<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AlbumBackg
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MusicConfig {
-    /// Lời bài hát chạy trên pill. Tên bài và ca sĩ được gửi tới LRCLIB để tìm lời.
     pub lyrics: bool,
-    /// Hiện bìa album động từ Apple Music trong ô Nhạc.
     pub motion_cover: bool,
     #[serde(deserialize_with = "album_background")]
     pub album_background: AlbumBackground,
-    /// Độ nét bìa động: `"saver"` (360), `"vua"` (486), `"net"` (768).
     pub cover_quality: CoverQuality,
 }
 
@@ -510,7 +478,6 @@ impl Default for MusicConfig {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WeatherConfig {
-    /// Tên nơi xem thời tiết, để hiện. Trống là chưa chọn.
     pub place: String,
     pub latitude: f64,
     pub longitude: f64,
@@ -525,7 +492,6 @@ pub enum WeekStart {
 }
 
 impl WeekStart {
-    /// Số ngày kể từ đầu tuần cho một thứ chuẩn (`0 = Thứ 2 .. 6 = Chủ nhật`).
     pub const fn offset(self, weekday_mon0: u8) -> u8 {
         let w = weekday_mon0 % 7;
         match self {
@@ -575,11 +541,8 @@ pub struct CalendarConfig {
     pub early_reminder: u8,
     pub final_reminder: u8,
     pub chime: bool,
-    /// Hiện ngày âm lịch.
     pub lunar: bool,
-    /// Ngày đầu tuần: `"thu_hai"` hoặc `"chu_nhat"`.
     pub week_start: WeekStart,
-    /// Tên các lịch đã nối. Địa chỉ của chúng là bí mật nên nằm trong Credential Manager.
     pub sources: Vec<String>,
 }
 
@@ -592,7 +555,6 @@ impl Default for CalendarConfig {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClocksConfig {
-    /// Tên thành phố trong [`crate::widget::zones::CITIES`].
     pub places: Vec<String>,
 }
 
@@ -618,7 +580,6 @@ impl Default for MoneyConfig {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NewsConfig {
-    /// Địa chỉ RSS hoặc Atom.
     pub sources: Vec<String>,
 }
 
@@ -631,8 +592,6 @@ impl Default for NewsConfig {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MailConfig {
-    /// Địa chỉ hòm thư, ví dụ `"ten@gmail.com"` hoặc `"ten@congty.vn imap.congty.vn"`.
-    /// Mật khẩu ứng dụng nằm trong Credential Manager, chủ là `mail`, khoá gồm địa chỉ thư và máy chủ.
     pub accounts: Vec<String>,
     pub microsoft_client_id: Option<String>,
     pub google_client_id: Option<String>,
@@ -640,7 +599,6 @@ pub struct MailConfig {
 }
 
 impl MailConfig {
-    // Chỉ là thông tin định danh ứng dụng Desktop. Chuỗi rỗng tắt cả mã có sẵn khi biên dịch.
     pub fn microsoft(&self) -> Option<&str> {
         self.microsoft_client_id.as_deref().or(option_env!("PILUNE_MICROSOFT_CLIENT_ID"))
             .map(str::trim).filter(|id| !id.is_empty())
@@ -653,23 +611,19 @@ impl MailConfig {
     }
 }
 
-/// Lệnh riêng trong tiện ích Nút nhanh.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuickConfig {
-    /// Mỗi dòng dạng `Tên = lệnh`. `{project}` trong lệnh là thư mục của dự án đang mở.
     pub commands: Vec<String>,
 }
 
 impl QuickConfig {
-    /// Tên và lệnh. Dòng thiếu một trong hai thì bỏ qua.
     pub fn commands(&self) -> impl Iterator<Item = (&str, &str)> {
         let part = |l| str::split_once(l, '=').map(|(a, b): (&str, &str)| (a.trim(), b.trim()));
         self.commands.iter().filter_map(move |l| part(l.as_str())).filter(|(a, b)| !a.is_empty() && !b.is_empty())
     }
 }
 
-/// Một phần chỉ có bật và tắt.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Switch {
@@ -685,7 +639,6 @@ impl Default for Switch {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PortsConfig {
-    /// Tên file exe hiện thêm trong Cổng dev.
     pub extra: Vec<String>,
 }
 
@@ -706,7 +659,6 @@ pub struct SiteConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct CodeConfig {
     pub enabled: bool,
-    /// Tên app tính thêm vào thời gian code.
     pub apps: Vec<String>,
 }
 
@@ -719,16 +671,13 @@ impl Default for CodeConfig {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WallsConfig {
-    /// Thư mục của nhóm "Của tôi". Trống là thư mục Ảnh của Windows.
     pub folder: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DownloadsConfig {
-    /// Thư mục lưu file tải về. Trống là thư mục Tải về của Windows.
     pub folder: String,
-    /// Bật thì liên kết http/https thường cũng giao cho hyperdownload khi đang chạy.
     pub use_hyperdownload: bool,
 }
 
@@ -746,38 +695,27 @@ pub struct PillConfig {
     pub name: String,
     #[serde(default)]
     pub pages: Vec<PillPage>,
-    /// Phân biệt người đã xoá trang lời với cấu hình cũ chưa có trang này.
     pub lyrics_page_removed: bool,
     pub shape: Shape,
     pub open_by: OpenBy,
-    /// Mép màn hình của pill.
     #[serde(default)]
     pub edge: PillEdge,
-    /// Pill nằm khác mép với thanh thì luôn hiện và có chỗ riêng. Tắt thì nó đè lên app rồi tự thu vào mép.
     #[serde(default)]
     pub reserve_space: bool,
-    /// Pill tự ẩn thì thu vào mép sau chừng này giây.
     #[serde(default = "default_hide")]
     pub hide_after: u8,
-    /// Đang phát nhạc thì không thu vào.
     #[serde(default = "default_true")]
     pub stay_for_music: bool,
-    /// Các ô trong bảng chính, theo thứ tự. Xem [`crate::app::App::tiles`].
     #[serde(default = "default_tiles")]
     pub tiles: Vec<String>,
-    /// Hiện thẻ Hôm nay, là ô `calendar` trong bảng chính.
     #[serde(default = "default_true")]
     pub today: bool,
-    /// Thời gian một tin nằm trên pill (giây), 3 tới 15.
     #[serde(default = "default_notice_seconds")]
     pub notice_seconds: u8,
-    /// Báo trên pill khi trình duyệt đang tải file và lúc tải xong.
     #[serde(default = "default_true")]
     pub download_notices: bool,
-    /// Tắt banner của Windows để một tin chỉ hiện trên pill.
     #[serde(default = "default_true")]
     pub hide_banners: bool,
-    /// AppUserModelID hoặc tên app không được hiện thông báo trên pill.
     pub ignored_apps: Vec<String>,
 }
 
@@ -788,7 +726,6 @@ pub const MAX_PAGES: usize = 6;
 pub struct PillPage {
     pub name: String,
     pub tiles: Vec<String>,
-    /// Rỗng là lưới ô thông thường, "loi" dành cho lời bài hát.
     pub id: String,
 }
 
@@ -841,22 +778,18 @@ impl Config {
         if self.pill.shape == Shape::Notch { h } else { h + f32::from(self.bar.gap.min(24)) + 4. }
     }
 
-    /// Thanh nằm ở mép dưới màn hình.
     pub fn bar_below(&self) -> bool {
         self.bar.position == Edge::Bottom
     }
 
-    /// Pill nằm ở mép kia của màn hình, không ở giữa thanh.
     pub fn pill_apart(&self) -> bool {
         self.pill_below() != self.bar_below()
     }
 
-    /// Pill tự thu vào mép khi không có gì mới. Nằm giữa thanh thì nó đi theo thanh.
     pub fn pill_hides(&self) -> bool {
         if self.pill_apart() { !self.pill.reserve_space } else { self.bar.auto_hide.enabled() }
     }
 
-    /// Pill nằm ở mép dưới màn hình.
     pub fn pill_below(&self) -> bool {
         match self.pill.edge {
             PillEdge::Bar => self.bar_below(),
@@ -866,7 +799,6 @@ impl Config {
 }
 
 impl PillConfig {
-    /// Thời gian một tin nằm trên pill theo mili giây (luôn kẹp trong 3 tới 15 giây).
     pub fn notice_ms(&self) -> crate::data::Ms {
         crate::data::Ms::from(self.notice_seconds.clamp(3, 15)) * 1_000
     }
@@ -875,20 +807,16 @@ impl PillConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shape {
-    /// Viên bo tròn cách mép trên 10 px.
     #[default]
     Floating,
-    /// Dính mép trên như MacBook.
     Notch,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenBy {
-    /// Trỏ chuột vào pill là bảng tự bung.
     #[default]
     Hover,
-    /// Chỉ mở khi bấm.
     Click,
 }
 
@@ -918,20 +846,14 @@ pub struct AppGroup {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppsConfig {
-    /// `None` là chưa chạy lần nào: chép từ taskbar của Windows.
     pub pinned: Option<Vec<String>>,
-    /// Thứ tự các app và nhóm (`group:<số>`) trên thanh, gồm cả app chưa ghim.
     pub order: Vec<String>,
-    /// Các nhóm app trên thanh.
     pub groups: Vec<AppGroup>,
-    /// App ẩn khỏi thanh (vẫn có trong Start và Alt+Tab).
     pub hidden: Vec<String>,
-    /// Icon riêng theo `id = "tên file"` trong `%LOCALAPPDATA%\Pilune\icon\`.
     pub icons: BTreeMap<String, String>,
 }
 
 impl AppsConfig {
-    /// Mọi mã app cần nạp tên và icon sẵn: app ghim và app trong các nhóm.
     pub fn meta_ids(&self) -> Vec<String> {
         let mut out = Vec::new();
         for id in self.pinned.iter().flatten().chain(self.groups.iter().flat_map(|g| &g.apps)) {
@@ -1069,20 +991,14 @@ impl Config {
 #[serde(default, deny_unknown_fields)]
 pub struct StartConfig {
     pub terminal: String,
-    /// `None` là chưa chạy lần nào: chép từ Start của Windows.
     pub pinned: Option<Vec<String>>,
-    /// App ẩn khỏi danh sách "Tất cả" và tìm kiếm trong Start.
     pub hidden: Vec<String>,
-    /// Trang chính của Start chỉ hiện app đã ghim, bỏ dự án và file gần đây.
     pub pinned_only: bool,
-    /// Thư mục chứa các dự án. Trống thì tự tìm từ lịch sử của VS Code và T3 Code.
     pub project_folders: Vec<String>,
-    /// Pilune nhận phím Win. Tắt thì Start của Windows mở như cũ.
     pub win_key: bool,
     pub alt_tab: bool,
     pub alt_tab_this_screen: bool,
     pub alt_tab_delay: u64,
-    /// Địa chỉ tìm trên web, `{}` là từ khoá.
     pub web_search: String,
     pub search_engines: Vec<String>,
 }
@@ -1136,8 +1052,6 @@ impl Default for StartConfig {
     }
 }
 
-/// Phím tắt bổ sung của Pilune.
-/// Một công tắc cho mọi việc cần quyền quản trị. Tắt thì Windows hỏi quyền từng lần.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RightsConfig {
@@ -1145,7 +1059,6 @@ pub struct RightsConfig {
 }
 
 impl RightsConfig {
-    /// Chỉ lưu khi Windows đã cho phép cài hoặc gỡ trợ thủ.
     pub fn change(&mut self, enable: bool, approved: bool) -> Option<Edit> {
         if !approved { return None; }
         self.admin = enable;
@@ -1156,23 +1069,14 @@ impl RightsConfig {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeysConfig {
-    /// Bỏ qua Win riêng lẻ khi ứng dụng đang dùng chiếm toàn màn hình.
     pub block_win_in_games: bool,
-    /// `Win+A` mở hoặc đóng Control Center.
     pub win_a: bool,
-    /// `Win+B` mở bảng biểu tượng khay và đi bằng phím mũi tên.
     pub win_b: bool,
-    /// `Win+V` mở kho tạm thay cho bảng clipboard của Windows.
     pub win_v: bool,
-    /// `Win+N` mở thông báo của Pilune.
     pub win_n: bool,
-    /// `Win+S` và `Win+Q` mở Start để tìm.
     pub win_s: bool,
-    /// `Win+X` mở menu nhanh của nút Windows.
     pub win_x: bool,
-    /// `Ctrl+Shift+Esc` mở Trình quản lý tác vụ của Pilune thay cho của Windows.
     pub ctrl_shift_esc: bool,
-    /// Pilune nhận phím âm lượng và hiện mức trên pill thay cho ô của Windows.
     pub volume: bool,
 }
 
@@ -1200,18 +1104,13 @@ pub enum SnapTool {
     Windows,
 }
 
-/// Chụp màn hình tích hợp trong Pilune.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SnapConfig {
     pub auto_name: bool,
-    /// `"pilune"` dùng chụp của Pilune, `"windows"` mở công cụ của Windows như trước.
     pub tool: SnapTool,
-    /// Bật thì phím Print Screen mở chụp của Pilune qua hook đang có.
     pub print_screen: bool,
-    /// Phím tắt riêng để chụp, ví dụ `"Ctrl+Shift+S"`. Trống là tắt.
     pub shortcut: String,
-    /// Thư mục lưu ảnh chụp. Trống là `Ảnh\Pilune`.
     pub folder: String,
 }
 
@@ -1219,37 +1118,29 @@ pub struct SnapConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct TrayConfig {
     pub hidden: Vec<String>,
-    /// Khoá của icon luôn hiện trên thanh, theo thứ tự. `None` là chưa chạy lần nào.
     pub pinned: Option<Vec<String>>,
-    /// Thứ tự các icon ẩn.
     pub order: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CleanConfig {
-    /// Số thứ tự vùng, 1 tới 8, xem [`Zone::ALL`].
     pub zones: Vec<u8>,
-    /// Tên file exe không bị dọn.
     pub excluded: Vec<String>,
     pub auto: bool,
-    /// Khoá cũ, nay là `[permissions] admin`. Giữ lại để đọc được file cấu hình đang có.
     pub skip_admin_prompt: bool,
-    /// Đặt chế độ tiết kiệm cho Start, Tìm kiếm và Widgets của Windows khi Pilune đang ẩn taskbar.
     pub quiet_windows: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TaskMgrConfig {
-    /// Ghi lịch sử CPU, RAM, ổ đĩa, GPU mỗi phút vào `%LOCALAPPDATA%\Pilune`. Tắt là dừng ghi hẳn.
     pub history: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UpdateConfig {
-    /// Mỗi ngày hỏi GitHub một lần, có bản mới thì tải ở nền và cài khi mở Pilune lần sau.
     pub auto: bool,
 }
 
@@ -1283,7 +1174,6 @@ impl CleanConfig {
     }
 }
 
-/// Một thay đổi Pilune tự ghi vào file cấu hình. Phần còn lại của file, kể cả ghi chú, phải giữ nguyên.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Page(crate::settings::Tab, page::PageReset, bool),
@@ -1300,7 +1190,6 @@ pub enum Edit {
     CleanZones(Vec<u8>),
     AutoClean(bool),
     Sites(Vec<SiteConfig>),
-    /// Một khoá bất kỳ, từ cửa sổ Cài đặt: tên mục, tên khoá, giá trị. Mục con viết `plugin.name`.
     Put(String, String, Value),
 }
 
@@ -1704,7 +1593,6 @@ history = true
 auto = true
 ";
 
-/// Đọc cấu hình từ chuỗi TOML. Mọi lỗi đều kèm số dòng để báo trên pill.
 pub fn parse(text: &str) -> Result<Config, String> {
     let src = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut cfg = toml_edit::de::from_str::<Config>(src).map_err(|err| {
@@ -1726,7 +1614,6 @@ pub fn parse(text: &str) -> Result<Config, String> {
     {
         return Err(crate::t!("Kiểm tra vỏ, phím Win, phông, cỡ chữ (8–40), chiều cao (0.15–0.9) và cách mở terminal.", "Check shell, Win key, font, size (8–40), height (0.15–0.9) and terminal command.").into());
     }
-    // Ai chưa sửa bộ ô có sẵn của bản cũ thì nhận bộ gọn hiện nay.
     if cfg.bar.left == OLD_BAR.0 && cfg.bar.right == OLD_BAR.1 {
         let new = BarConfig::default();
         (cfg.bar.left, cfg.bar.right) = (new.left, new.right);
@@ -1750,7 +1637,6 @@ pub fn parse(text: &str) -> Result<Config, String> {
     cfg.appearance.glass_blur = cfg.appearance.glass_blur.min(100);
     cfg.appearance.glass_tint = cfg.appearance.glass_tint.min(100);
     cfg.appearance.glass_saturation = cfg.appearance.glass_saturation.min(100);
-    // File cấu hình cũ chỉ có `kinh = true` thì tự hiểu thành chất liệu Kính mờ.
     if cfg.appearance.glass && cfg.appearance.material == Material::Wallpaper {
         cfg.appearance.material = Material::FrostedGlass;
     }
@@ -1758,7 +1644,6 @@ pub fn parse(text: &str) -> Result<Config, String> {
     Ok(cfg)
 }
 
-/// Sửa một mục trong chuỗi TOML mà giữ nguyên ghi chú, thứ tự và các khoá lạ.
 pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
     let (bom, src) = match text.strip_prefix('\u{feff}') {
         Some(rest) => ("\u{feff}", rest),
@@ -1773,7 +1658,6 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
         Edit::Page(tab, backup, undo) => backup.apply(&mut doc, *tab, *undo)?,
         Edit::PillPages { first, pages, removed } => {
             let pill = table_mut(&mut doc, "pill")?;
-            // Khi chỉ đổi tên hay thêm trang, giữ cả ghi chú giữa các phần tử của mảng cũ.
             let update_tiles = |t: &mut toml_edit::Table, ids: &[String]| {
                 let same = t.get("tiles").and_then(toml_edit::Item::as_array).is_some_and(|arr| {
                     arr.iter().map(toml_edit::Value::as_str).eq(ids.iter().map(|s| Some(s.as_str())))
@@ -1784,7 +1668,6 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
             };
             update_tiles(pill, first);
             let mut tables = pill.remove("pages").and_then(|i| i.into_array_of_tables().ok()).unwrap_or_default();
-            // Khớp chỉ số với trang mặc định vừa chèn khi đọc file cũ, giữ ghi chú theo đúng trang.
             let implicit = tables.len() < MAX_PAGES - 1
                 && pill.get("lyrics_page_removed").and_then(toml_edit::Item::as_bool) != Some(true)
                 && !tables.iter().any(|t| t.get("id").and_then(toml_edit::Item::as_str) == Some("lyrics"));
@@ -1975,17 +1858,13 @@ pub fn edit(text: &str, e: &Edit) -> Result<String, String> {
     Ok(format!("{bom}{doc}"))
 }
 
-/// Kết quả xuất cấu hình sang máy khác (`.pilune`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportReport {
-    /// Nội dung TOML đã bỏ thông tin riêng của máy hiện tại.
     pub toml: String,
-    /// Danh sách các mục đã bỏ khi xuất để báo rõ cho người dùng.
     pub stripped: Vec<String>,
 }
 
 impl ExportReport {
-    /// Tóm tắt gọn những gì đã bỏ để hiện ngay trên trang Giới thiệu.
     pub fn summary(&self) -> String {
         if self.stripped.is_empty() {
             crate::t!("Đã xuất cấu hình. Khoá bí mật nằm trong Credential Manager nên không có trong file xuất.", "Settings exported. Secrets stay in Credential Manager.").into()
@@ -1998,7 +1877,6 @@ impl ExportReport {
     }
 }
 
-/// Chuỗi là đường dẫn tuyệt đối gắn với máy này (ổ đĩa hoặc UNC), không phải AUMID hay `%LOCALAPPDATA%`.
 fn is_machine_path(s: &str) -> bool {
     let b = s.as_bytes();
     s.starts_with("\\\\")
@@ -2006,7 +1884,6 @@ fn is_machine_path(s: &str) -> bool {
         || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
 }
 
-/// Lọc bỏ các phần tử là đường dẫn tuyệt đối của máy này trong một mảng TOML. Trả `true` nếu có bỏ bớt.
 fn strip_paths_in_array(doc: &mut toml_edit::DocumentMut, section: &str, key: &str) -> bool {
     let Some(table) = doc.get_mut(section).and_then(as_table) else { return false };
     let Some(arr) = table.get_mut(key).and_then(|i| i.as_array_mut()) else { return false };
@@ -2015,9 +1892,7 @@ fn strip_paths_in_array(doc: &mut toml_edit::DocumentMut, section: &str, key: &s
     arr.len() != before
 }
 
-/// Tạo bản TOML mang sang máy khác: bỏ địa chỉ thư, lịch đã nối, thư mục riêng, icon riêng và đường dẫn ổ đĩa.
 pub fn export_portable(text: &str) -> Result<ExportReport, String> {
-    // Kiểm tra bản gốc bằng đúng bộ đọc cấu hình trước khi xuất.
     parse(text)?;
     let (bom, src) = match text.strip_prefix('\u{feff}') {
         Some(rest) => ("\u{feff}", rest),
@@ -2134,7 +2009,6 @@ fn line_of(text: &str, byte_offset: usize) -> usize {
     text[..end].bytes().filter(|&b| b == b'\n').count() + 1
 }
 
-/// Dự phòng khi lỗi từ `serde` (`deny_unknown_fields`) không trả về vị trí trong file.
 fn find_unknown_field_line(src: &str, msg: &str) -> Option<usize> {
     let rest = msg.strip_prefix("unknown field `")?;
     let field = rest.split('`').next()?;
@@ -2163,7 +2037,6 @@ fn table_mut<'a>(doc: &'a mut toml_edit::DocumentMut, name: &str) -> Result<&'a 
     doc.get_mut(name).and_then(as_table).ok_or_else(|| crate::tf!("mục [{name}] không phải bảng", "[{name}] must be a table"))
 }
 
-/// Bảng để sửa. Bảng viết gọn trên một dòng (`thoi_tiet = { noi = "Huế" }`) được đổi thành bảng thường.
 fn as_table(item: &mut toml_edit::Item) -> Option<&mut toml_edit::Table> {
     if item.is_inline_table() {
         *item = toml_edit::Item::Table(std::mem::take(item).into_table().ok()?);
@@ -2173,7 +2046,6 @@ fn as_table(item: &mut toml_edit::Item) -> Option<&mut toml_edit::Table> {
 
 fn set_value(table: &mut toml_edit::Table, key: &str, mut val: toml_edit::Value) {
     if let Some(toml_edit::Item::Value(existing)) = table.get_mut(key) {
-        // Giữ nguyên khoảng trắng và ghi chú cuối dòng đang gắn trên giá trị cũ.
         *val.decor_mut() = existing.decor().clone();
         *existing = val;
     } else {
@@ -2310,7 +2182,6 @@ mod tests {
 
     #[test]
     fn start_hidden_and_pinned_only_parse_and_round_trip() {
-        // Cấu hình cũ không có `hidden` và `pinned_only` vẫn đọc bình thường.
         let old = parse("[start]\nwin_key = true\n").unwrap();
         assert!(old.start.hidden.is_empty());
         assert!(!old.start.pinned_only);
@@ -2407,7 +2278,6 @@ mod tests {
         assert_eq!(custom.appearance.material, Material::FrostedGlass);
         assert!(DEFAULT.contains("theme = \"wallpaper\""));
 
-        // Chất liệu Kính lỏng (chừa cho việc 27) đọc được mà không lỗi.
         let liquid = parse("[appearance]\nmaterial = \"liquid_glass\"\ncorners = \"square\"\nthin_border = true\n").unwrap();
         assert_eq!(liquid.appearance.material, Material::LiquidGlass);
         assert_eq!(liquid.appearance.corners, Corners::Square);
@@ -2476,12 +2346,10 @@ hidden = ["C:\\Games\\game.exe"]
         let report = export_portable(src).expect("cấu hình hợp lệ phải xuất được");
         let parsed = parse(&report.toml).expect("file xuất ra phải đọc lại hợp lệ");
 
-        // Cài đặt chung giữ nguyên.
         assert_eq!(parsed.appearance.size, UiSize::Large);
         assert!(parsed.appearance.glass);
         assert_eq!(parsed.calendar.week_start, WeekStart::Sunday);
 
-        // Địa chỉ thư, lịch đã nối, thư mục riêng, icon riêng và đường dẫn ổ đĩa riêng đều bị bỏ.
         assert!(parsed.mail.accounts.is_empty());
         assert_eq!(parsed.mail.microsoft_client_id, None);
         assert_eq!(parsed.mail.google_client_id, None);
@@ -2498,13 +2366,11 @@ hidden = ["C:\\Games\\game.exe"]
         );
         assert!(parsed.apps.hidden.is_empty());
 
-        // Không còn sót email hay đường dẫn ổ đĩa trong văn bản xuất ra.
         assert!(!report.toml.contains("gmail.com"));
         assert!(!report.toml.contains("D:\\Anh\\Nen"));
         assert!(!report.toml.contains("E:\\code\\alpha"));
         assert!(!report.toml.contains("abc123.png"));
 
-        // Ghi rõ đã bỏ những gì.
         assert!(report.stripped.len() >= 5, "phải liệt kê đủ các mục đã bỏ: {:?}", report.stripped);
         let summary = report.summary();
         assert!(summary.contains("Credential Manager"), "{summary}");
@@ -2582,8 +2448,6 @@ groups = [
                 AppGroup { name: "G3".into(), apps: vec!["slack".into(), "figma".into()] },
             ]
         );
-        // group:0 (trống) bị bỏ, group:1 -> group:0, group:2 còn 1 app ("edge") tự tan thành "edge",
-        // group:3 -> group:1, group:99 & nhom:abc bị bỏ, "code" đã nằm trong group:0 nên không lặp ở thu_tu.
         assert_eq!(cfg.apps.order, vec!["group:0", "edge", "group:1"]);
     }
 }

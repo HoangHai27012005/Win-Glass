@@ -1,5 +1,3 @@
-//! Các thẻ mở ra từ thanh, và menu chuột phải.
-
 use pilune_core::{t, tf};
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, TILE2, WARN, WHITE};
 use pilune_core::data::{
@@ -18,7 +16,6 @@ use pilune_ui::node::{
 
 use super::{Cx, digits, ellipsis, library, tool_badge};
 
-/// Cụm trên thanh kết thúc ở 44 px, thẻ cách cụm 8 px và cách mép dưới màn hình 14 px.
 const CARD_TOP: f32 = 52.0;
 const EDGE: f32 = 14.0;
 const HOVER: Color = WHITE.alpha(0.07);
@@ -46,7 +43,6 @@ pub fn card(cx: &Cx, c: &Card) -> Node<Action> {
     }
 }
 
-/// Khung chung của thẻ. Cao hơn màn hình thì phần trong cuộn được.
 fn sheet(cx: &Cx, w: f32, pad: [f32; 4], kids: Vec<Node<Action>>) -> Node<Action> {
     let screen = cx.app.monitors.get(cx.monitor).map_or(1080.0, |m| m.rect.h as f32 / m.scale);
     let room = screen - CARD_TOP - EDGE - pad[1] - pad[3];
@@ -86,7 +82,6 @@ fn page_motion(cx: &Cx) -> Motion {
     if cx.app.back { Motion::PageBack } else { Motion::PageForward }
 }
 
-/// Số thập phân kiểu Việt Nam, bỏ ",0".
 fn decimal(v: f64) -> String {
     let s = format!("{v:.1}");
     s.strip_suffix(".0").map_or_else(|| s.replace('.', t!(",", ".")), str::to_string)
@@ -95,8 +90,6 @@ fn decimal(v: f64) -> String {
 fn gigabytes(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / GB).replace('.', t!(",", "."))
 }
-
-// ---- Máy tính ----
 
 fn machine(cx: &Cx, tab: Tab) -> Node<Action> {
     let body = match tab {
@@ -151,7 +144,6 @@ fn tiles(cx: &Cx, open: Tab) -> Node<Action> {
     let mut tiles: Vec<Node<Action>> = metrics
         .into_iter()
         .map(|(tab, name, percent, extra, history)| {
-            // CPU và GPU thường thấp: kéo trục theo đỉnh gần đây để còn thấy nhịp lên xuống.
             let top = if tab == Tab::Ram {
                 100.0
             } else {
@@ -197,7 +189,6 @@ fn tiles(cx: &Cx, open: Tab) -> Node<Action> {
     stack([row([marker]).pad(at * (w + gap), 0.0, 0.0, 0.0), row(tiles).gap(gap)]).h(Len::Px(H))
 }
 
-/// Đường 60 giây gần nhất. Chưa đủ 60 giây thì đường nằm ở phía bên phải.
 fn line(cx: &Cx, history: impl ExactSizeIterator<Item = u8>, top: f32, h: f32, filled: bool) -> Node<Action> {
     const POINTS: f32 = 29.0;
     let accent = cx.theme().accent;
@@ -229,7 +220,6 @@ fn cpu(cx: &Cx) -> Node<Action> {
 
     let accent = cx.theme().accent;
     let round: f32 = if cores.len() > 32 { 2.0 } else { 4.0 };
-    // Mức bận là lớp riêng nên trượt tới số mới, không nhảy.
     let bars = cores.iter().enumerate().map(|(i, &busy)| {
         let h = 34.0 * f32::from(busy.min(100)) / 100.0;
         let level = blank(Len::Fill(1.0), h).bg(accent).radius(round.min(h * 0.5)).key(Key::at("pc-core", i), Motion::Stretch);
@@ -261,7 +251,6 @@ fn cpu(cx: &Cx) -> Node<Action> {
     .pad(0.0, 14.0, 0.0, 0.0)
 }
 
-/// Luôn đủ `n` dòng để thẻ không đổi chiều cao khi số liệu tới.
 fn busiest(cx: &Cx, top: &[TopApp], n: usize) -> Node<Action> {
     let amount = |a: Amount| match a {
         Amount::Percent(p) => f64::from(p),
@@ -383,7 +372,6 @@ fn ram(cx: &Cx) -> Node<Action> {
         ])
         .gap(6.0)
     };
-    // Phần để sẵn chỉ đo được khi tiến trình đo đã trả lời.
     let known = |b: u64| if r.cached == 0 { "…".to_string() } else { gigabytes(b) };
 
     let top: &[TopApp] = match &cx.app.detail {
@@ -463,7 +451,6 @@ fn last_clean(cx: &Cx) -> String {
     let Ok(freed @ 1..) = u64::try_from(freed) else {
         return tf!("Lần dọn lúc {when} không lấy lại được gì", "No memory freed at {when}");
     };
-    // Hai số để so với nhau thì cùng đơn vị.
     let size = |b: u64| if freed as f64 >= GB { format!("{} GB", gigabytes(b)) } else { fmt::bytes(b) };
     let freed = size(freed);
     match freed_after {
@@ -475,9 +462,6 @@ fn last_clean(cx: &Cx) -> String {
     }
 }
 
-// ---- Chọn vùng dọn ----
-
-/// Hai vùng có thể làm máy khựng nằm cuối danh sách.
 pub(super) fn zones() -> [(Zone, &'static str, &'static str); 8] {
     [
         (Zone::AppMemory, t!("Bộ nhớ của app chạy nền", "Background app memory"), t!("Đẩy phần ít dùng ra ngoài", "Trim unused pages")),
@@ -564,7 +548,6 @@ fn clean(cx: &Cx) -> Node<Action> {
     sheet(cx, 380.0, [15.0, 13.0, 15.0, 15.0], vec![page])
 }
 
-/// Công tắc. Núm trượt kiểu giãn rồi co.
 pub(super) fn switch(cx: &Cx, name: &str, on: bool) -> Node<Action> {
     let track = blank(Len::Px(42.0), 25.0)
         .bg(if on { cx.theme().accent } else { WHITE.alpha(0.2) })
@@ -573,8 +556,6 @@ pub(super) fn switch(cx: &Cx, name: &str, on: bool) -> Node<Action> {
     let knob = blank(Len::Px(21.0), 21.0).bg(WHITE).radius(10.5).key(Key::at("knob", name), Motion::Stretch);
     stack([track, row([knob]).pad(if on { 19.0 } else { 2.0 }, 2.0, 0.0, 0.0)]).size(42.0, 25.0)
 }
-
-// ---- Hạn mức AI ----
 
 pub(crate) fn tool_name(t: Tool) -> &'static str {
     match t {
@@ -587,7 +568,6 @@ pub(crate) fn tool_name(t: Tool) -> &'static str {
     }
 }
 
-/// Tên một phần của cụm để người dùng chọn hiện hay ẩn.
 pub(crate) fn part_name(part: Part) -> &'static str {
     match part {
         Part::Machine(Tab::Gpu) => "GPU",
@@ -597,7 +577,6 @@ pub(crate) fn part_name(part: Part) -> &'static str {
     }
 }
 
-/// Các dòng hạn mức, dùng chung cho thẻ Hạn mức và trang Hạn mức trong bảng. Đã gồm khoảng cách, xếp dọc sát nhau.
 pub fn quotas(cx: &Cx) -> Vec<Node<Action>> {
     let list = &cx.app.quotas;
     if list.is_empty() {
@@ -704,7 +683,6 @@ fn of_kind(q: &Quota, kind: QuotaKind) -> Option<&QuotaWindow> {
     q.windows.iter().find(|w| w.kind == kind)
 }
 
-/// Hạn mức riêng cho Claude và GPT trong Antigravity, trên một dòng.
 fn claude_gpt(q: &Quota) -> Option<Node<Action>> {
     let used = two_windows(of_kind(q, QuotaKind::ClaudeGptFiveHours), of_kind(q, QuotaKind::ClaudeGptWeek));
     (!used.is_empty()).then(|| {
@@ -717,7 +695,6 @@ fn claude_gpt(q: &Quota) -> Option<Node<Action>> {
     })
 }
 
-/// Vì sao số này không phải số mới, hoặc không có số.
 fn trouble(cx: &Cx, q: &Quota) -> Option<String> {
     let old = || tf!("số lúc {}", "as of {}", fmt::reset(&cx.app.clock, q.read_at));
     match (q.state, q.windows.is_empty()) {
@@ -835,7 +812,6 @@ fn week_reset(cx: &Cx, w: &QuotaWindow) -> String {
     w.resets_at.map_or_else(String::new, |at| tf!("làm mới {}", "resets {}", fmt::reset(&cx.app.clock, at)))
 }
 
-/// Mức dùng khi hết khoảng, nếu giữ nguyên tốc độ từ đầu khoảng tới giờ. `None` khi khoảng vừa bắt đầu.
 fn projected(now: Unix, w: &QuotaWindow, length: Unix) -> Option<f64> {
     let passed = length - (w.resets_at? - now).clamp(0, length);
     (passed * 20 > length).then(|| f64::from(w.used) * length as f64 / passed as f64)
@@ -864,7 +840,6 @@ fn week_pace(cx: &Cx, w: &QuotaWindow) -> (String, bool) {
         return (String::new(), false);
     };
     let reset = fmt::reset(&cx.app.clock, at);
-    // Chỉ cần thứ: giờ làm mới đã ghi ở dòng đầu.
     let day = reset.split_once(' ').map_or(t!("hôm nay", "today"), |(_, day)| day);
     if w.used >= 100 {
         (tf!("hết tới {day}", "out until {day}"), true)
@@ -875,7 +850,6 @@ fn week_pace(cx: &Cx, w: &QuotaWindow) -> (String, bool) {
     }
 }
 
-/// Khoảng thời gian còn lại tới lúc hết hạn mức tuần, có cả ngày và giờ (ví dụ `"1 ngày 4 giờ"`).
 fn fmt_pace_left(secs: i64) -> String {
     if secs <= 0 {
         return t!("0 phút", "0 min").into();
@@ -896,7 +870,6 @@ fn fmt_pace_left(secs: i64) -> String {
     }
 }
 
-/// Nhịp dùng hạn mức tuần: còn bao nhiêu % mỗi ngày, hoặc sẽ hết sau bao lâu nếu giữ nhịp hiện tại.
 fn week_rhythm(now: Unix, w: &QuotaWindow) -> Option<(String, bool)> {
     let at = w.resets_at?;
     let remaining = at.saturating_sub(now);
@@ -914,7 +887,6 @@ fn week_rhythm(now: Unix, w: &QuotaWindow) -> Option<(String, bool)> {
     Some((tf!("còn khoảng {per_day}% mỗi ngày tới lúc đó", "about {per_day}% a day until then"), false))
 }
 
-/// Các khoảng của một tài khoản trên một dòng, ví dụ "5 giờ 82%, tuần 50%".
 fn brief(q: &Quota) -> String {
     let s = two_windows(window(q, true), window(q, false));
     if s.is_empty()
@@ -935,7 +907,6 @@ fn two_windows(five: Option<&QuotaWindow>, week: Option<&QuotaWindow>) -> String
     }
 }
 
-/// Một công cụ có nhiều tài khoản: mỗi tài khoản một dòng.
 fn several(cx: &Cx, tool: Tool, accounts: &[&Quota]) -> Node<Action> {
     let theme = cx.theme();
     let mut kids = vec![who(tool, None, Some(tf!("{} tài khoản", "{} accounts", accounts.len()))).pad(0.0, 0.0, 0.0, 6.0)];
@@ -971,13 +942,10 @@ fn several(cx: &Cx, tool: Tool, accounts: &[&Quota]) -> Node<Action> {
             .pad(4.0, 0.0, 0.0, 0.0)
             .opacity(dim(q)),
         );
-        // Thẳng lề với tên tài khoản ở dòng trên.
         kids.extend(claude_gpt(q).map(|line| line.pad(32.0, 0.0, 0.0, 0.0)));
     }
     col(kids)
 }
-
-// ---- Khay hệ thống ----
 
 fn tray(cx: &Cx) -> Node<Action> {
     let hidden = &cx.app.tray_hidden;
@@ -1010,7 +978,6 @@ fn tray(cx: &Cx) -> Node<Action> {
     };
     let over = cx.app.tray_over.and_then(|id| hidden.iter().find(|t| t.id == id));
     let about = over.or(picked.and_then(|i| hidden.get(i)));
-    // Luôn chừa đủ hai dòng, để thẻ không đổi chiều cao khi chuột lướt qua các icon.
     let (words, color) = match about.map(|t| if t.tip.trim().is_empty() { t.app.trim() } else { t.tip.trim() }) {
         Some(tip) if !tip.is_empty() => (tip, WHITE),
         _ => (t!("Kéo lên thanh để luôn hiện", "Drag to the bar to keep visible"), MUTED),
@@ -1027,7 +994,6 @@ fn tray(cx: &Cx) -> Node<Action> {
         ],
     )
     .on_nav(|k| Some(Action::TrayNav(k)))
-    // Thả icon của thanh vào chỗ trống trong thẻ thì icon thôi hiện trên thanh.
     .accept(0, |id, _| Action::TrayDrop { id, pinned: false, before: None })
 }
 
@@ -1050,8 +1016,6 @@ fn tray_cell(t: &TrayIcon) -> Node<Action> {
         .accept(t.id, |id, slot| Action::TrayDrop { id, pinned: false, before: Some(slot) })
 }
 
-// ---- Cửa sổ của một app ----
-
 fn windows(cx: &Cx, id: &str) -> Node<Action> {
     if id.is_empty() {
         let rows = super::bar::overflow(cx)
@@ -1069,7 +1033,6 @@ fn windows(cx: &Cx, id: &str) -> Node<Action> {
     let Some(app) = cx.app.apps.iter().find(|a| a.id == id) else {
         return list_card(cx, t!("Đã đóng hết cửa sổ", "All windows closed"), vec![]);
     };
-    // Đủ chỗ thì cho xem hình từng cửa sổ, nhiều quá thì chỉ còn danh sách tên, như taskbar của Windows.
     let screen = cx.app.monitors.get(cx.monitor).map_or(1920.0, |m| m.rect.w as f32 / m.scale);
     if app.windows.len() as f32 * (SHOT_W + 2.0 * SHOT_PAD) + 40.0 <= screen {
         return previews(cx, app);
@@ -1109,11 +1072,9 @@ fn window_rows(app: &AppEntry) -> Vec<Node<Action>> {
 const SHOT_W: f32 = 220.0;
 const SHOT_H: f32 = 136.0;
 const SHOT_PAD: f32 = 7.0;
-/// Nhóm `Sort` riêng của các app trong hàng nhóm đang bung, và ngưỡng kéo ra ngoài để bỏ khỏi nhóm.
 const GROUP_APP_SORT_GROUP: u64 = 3;
 const GROUP_APP_AWAY_PX: f32 = 20.0;
 
-/// Các ô hình xem trước của mọi cửa sổ thuộc một app, xếp ngang.
 fn preview_cells(cx: &Cx, app: &AppEntry) -> Vec<Node<Action>> {
     app.windows
         .iter()
@@ -1149,7 +1110,6 @@ fn preview_cells(cx: &Cx, app: &AppEntry) -> Vec<Node<Action>> {
         .collect()
 }
 
-/// Hình xem trước của mọi cửa sổ thuộc một app, xếp ngang.
 fn preview_body(cx: &Cx, app: &AppEntry) -> Node<Action> {
     use pilune_core::data::MediaKey;
     let mut children = vec![row(preview_cells(cx, app))];
@@ -1174,7 +1134,6 @@ fn previews(cx: &Cx, app: &AppEntry) -> Node<Action> {
         .radius(22.0)
 }
 
-/// Hàng app gọn bung ra ngay dưới icon nhóm; khi rê vào app đang mở thì hiện thêm hình xem trước cửa sổ.
 fn group_card(cx: &Cx, idx: usize) -> Node<Action> {
     let apps = cx.app.group_apps(idx);
     if apps.is_empty() {
@@ -1320,8 +1279,6 @@ fn list_card(cx: &Cx, name: &str, rows: Vec<Node<Action>>) -> Node<Action> {
     kids.extend(rows);
     sheet(cx, 300.0, [9.0, 13.0, 9.0, 9.0], kids)
 }
-
-// ---- Menu ----
 
 pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
     let item = |name: &str, image: Option<&'static str>, action: Action| {
@@ -1494,7 +1451,6 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 }));
                 kids.push(rule());
             }
-            // Cụm trạng thái không bỏ khỏi thanh được: đang ở chỗ khác thì có dòng Về góc phải.
             if *id == settings::STATUS_ID {
                 match cx.app.side_of(id) {
                     Some(side) => {
@@ -1511,7 +1467,6 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                     }
                 }
             } else {
-                // Hình nền luôn nằm ở góc trái nên không đổi bên được.
                 if let Some(side) = cx.app.side_of(id).filter(|_| *id != "wallpaper") {
                     let (name, to) = match side {
                         Side::Left => (t!("Chuyển sang bên phải", "Move right"), Side::Right),

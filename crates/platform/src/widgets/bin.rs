@@ -1,10 +1,7 @@
-//! Nguồn thùng rác: hỏi 30 giây một lần bằng `SHQueryRecycleBinW`, mở và dọn theo đúng danh sách đã chụp.
-
 use pilune_core::t;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-// Sau khi dọn, lần đọc thành công tiếp theo phải cập nhật cả khi số mục không đổi.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 use pilune_core::msg::{Emit, Event};
@@ -23,10 +20,7 @@ use windows::core::{PCWSTR, w};
 use super::{Ctx, Source};
 use crate::worker::{self, PollHandle, Worker};
 
-/// 15 nhịp × 2 giây = 30 giây.
 const EVERY_TICKS: u32 = 15;
-
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BinCleanOutcome {
@@ -51,7 +45,6 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
             last = None;
             generation = current;
         }
-        // Fast path: only do full COM Recycle Bin item enumeration if count/bytes changed.
         let Some(head) = read_bin() else {
             return;
         };
@@ -73,7 +66,6 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
 
 pub(super) fn open() {
     worker::aside(|| {
-        // SAFETY: Chuỗi tĩnh UTF-16 kết thúc NUL hợp lệ suốt lời gọi mở thư mục Thùng rác.
         unsafe {
             ShellExecuteW(
                 None,
@@ -112,10 +104,7 @@ pub(super) fn empty(expected: Arc<Vec<Vec<u8>>>, worker: &Worker, emit: Emit) {
     });
 }
 
-/// Liệt kê toàn bộ mục hiện có trong Thùng rác kèm PIDL thô làm danh tính từng mục.
-/// Yêu cầu luồng gọi đã khởi tạo COM STA.
 fn enumerate_bin_items() -> Option<Vec<(Vec<u8>, IShellItem)>> {
-    // SAFETY: COM STA đã khởi tạo trên luồng hiện tại; mở FOLDERID_RecycleBinFolder chỉ đọc.
     let enumerator: IEnumShellItems = unsafe {
         let folder: IShellItem =
             SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None).ok()?;
@@ -126,7 +115,6 @@ fn enumerate_bin_items() -> Option<Vec<(Vec<u8>, IShellItem)>> {
     let mut batch: [Option<IShellItem>; 32] = std::array::from_fn(|_| None);
     loop {
         let mut fetched = 0u32;
-        // SAFETY: `enumerator` hợp lệ trên luồng COM hiện tại; mỗi phần tử trong `batch` được lấy ra sạch.
         unsafe { enumerator.Next(&mut batch, Some(&mut fetched)) }.ok()?;
         if fetched == 0 {
             break;
@@ -135,7 +123,6 @@ fn enumerate_bin_items() -> Option<Vec<(Vec<u8>, IShellItem)>> {
             let Some(item) = slot.take() else {
                 continue;
             };
-            // SAFETY: `item` hợp lệ; PIDL do Shell cấp phát được sao chép xong giải phóng ngay bằng `ILFree`.
             let bytes = unsafe {
                 let pidl = SHGetIDListFromObject(&item).ok()?;
                 if pidl.is_null() {
@@ -166,7 +153,6 @@ pub(crate) fn same_bin<'a>(before: &[Vec<u8>], now: impl Iterator<Item = &'a Vec
     now.eq(before)
 }
 
-/// So sánh danh sách mục trong Thùng rác với bản chụp lúc quét; chỉ xoá đúng các mục đã khớp.
 pub(crate) fn clean_bin_matching(expected: &[Vec<u8>]) -> BinCleanOutcome {
     if expected.is_empty() {
         return BinCleanOutcome::Cleaned;
@@ -178,7 +164,6 @@ pub(crate) fn clean_bin_matching(expected: &[Vec<u8>]) -> BinCleanOutcome {
     if !same_bin(expected, entries.iter().map(|(key, _)| key)) {
         return BinCleanOutcome::Changed;
     }
-    // SAFETY: COM STA đã khởi tạo; chỉ xếp đúng các `IShellItem` khớp bản chụp để xoá vĩnh viễn khỏi Thùng rác.
     unsafe {
         let Ok(op): windows::core::Result<IFileOperation> =
             CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)
@@ -208,7 +193,6 @@ pub(crate) fn clean_bin_matching(expected: &[Vec<u8>]) -> BinCleanOutcome {
 
 pub(crate) fn read_bin() -> Option<BinInfo> {
     let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
-    // SAFETY: `cbSize` khớp cấu trúc `SHQUERYRBINFO`; `PCWSTR::null()` hỏi tổng mọi ổ.
     unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) }.ok()?;
     Some(BinInfo { snapshot: Default::default(), items: info.i64NumItems.max(0) as u64, bytes: info.i64Size.max(0) as u64 })
 }

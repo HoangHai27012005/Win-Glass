@@ -1,5 +1,3 @@
-//! Ngữ cảnh dựng giao diện và các mảnh dùng chung cho thanh, pill, bảng và thẻ.
-
 pub mod ask;
 pub mod bar;
 pub mod billing;
@@ -44,28 +42,19 @@ pub use pill::{LYRIC_W, NOTCH_RADIUS, SHOULDER_SZ, TUCKED, pill, pill_body, shou
 pub use start::{START_SEARCH_W, START_W, start, start_width};
 pub use switch::switch;
 
-/// Thông tin cần thiết để dựng cây giao diện cho một màn hình.
 #[derive(Clone, Copy)]
 pub struct Cx<'a> {
     pub app: &'a App,
     pub monitor: MonitorId,
     pub ink: &'a Ink,
-    /// Độ cao tỉ lệ `0..=1` của bốn cột sóng nhạc; mặc định `1.0`.
     pub wave: [f32; 4],
-    /// Chỗ của chuột trên hàng app, tính từ mép trái của ô đầu tiên lúc các icon đang ở cỡ thường.
     pub pointer: Option<f32>,
-    /// Icon dưới chuột chỉ được to tới đây để hàng app không tràn chỗ, xem [`dock_pointer`].
     pub zoom: f32,
-    /// Pill hiện lời bài hát được rộng tới đây mà không đẩy mất cụm nào, xem [`lyric_room`].
     pub lyric_room: f32,
-    /// Số ô app tối đa trên thanh cho bề rộng hiện tại; `None` thì tự tính từ bề rộng màn hình.
     pub apps_cap: Option<usize>,
-    /// Actual measured pill width from `frames::bar` so `cluster_apps` doesn't measure a collapsed pill when open.
     pub pill_w: Option<f32>,
     pub preview_width: Option<f32>,
-    /// Phần đang vẽ nằm ở mép dưới màn hình. Mặc định là mép của thanh, xem [`Cx::for_pill`].
     pub below: bool,
-    /// Mặt vẽ bìa album động đang sẵn sàng cho bảng chính (`None` trên pill thu gọn và pill giả lập).
     pub art: Option<&'a pilune_ui::Surface>,
 }
 
@@ -89,7 +78,6 @@ impl<'a> Cx<'a> {
         if self.notch() { 0. } else { f32::from(self.app.bar_style(true)) }
     }
 
-    /// Dáng Notch: thanh dính liền mép màn hình, ở dưới thì là hình lật lại của ở trên.
     pub fn notch(&self) -> bool {
         self.app.config.pill.shape == Shape::Notch
     }
@@ -98,12 +86,10 @@ impl<'a> Cx<'a> {
         self.below
     }
 
-    /// Ngữ cảnh để vẽ pill và những gì bung ra từ nó.
     pub fn for_pill(&self) -> Self {
         Self { below: self.app.config.pill_below(), ..*self }
     }
 
-    /// Pill nằm ở mép kia của màn hình, không ở giữa thanh.
     pub fn apart(&self) -> bool {
         self.app.config.pill_apart()
     }
@@ -125,7 +111,6 @@ impl<'a> Cx<'a> {
     }
 }
 
-/// Tính khoá FNV-1a trong ngữ cảnh `const`, trùng hoàn toàn với [`Key::of`].
 pub(crate) const fn key_const(name: &str) -> Key {
     let bytes = name.as_bytes();
     let mut h = 0xcbf2_9ce4_8422_2325_u64;
@@ -137,7 +122,6 @@ pub(crate) const fn key_const(name: &str) -> Key {
     Key(h)
 }
 
-/// Bỏ ký tự xuống dòng, gộp thành một dòng để không làm vỡ hàng.
 pub fn single_line(s: &str) -> String {
     if !s.contains(['\n', '\r']) {
         return s.to_string();
@@ -149,12 +133,10 @@ pub fn single_line(s: &str) -> String {
         .join(" ")
 }
 
-/// Một dòng chữ tự co gọn và cắt bằng dấu ba chấm khi thiếu chỗ.
 pub fn ellipsis(s: impl AsRef<str>, size: f32, weight: u32) -> Node<Action> {
     text(single_line(s.as_ref()), size, weight)
 }
 
-/// Nút nhỏ dùng chung (kiểu `.sm`, cao 28 px, bo 9 px).
 pub fn small_button(label: impl Into<String>, action: Action) -> Node<Action> {
     let label = label.into();
     row([text(&label, 13.0, 600)])
@@ -167,7 +149,6 @@ pub fn small_button(label: impl Into<String>, action: Action) -> Node<Action> {
         .button(label, action)
 }
 
-/// Nút icon vuông nhỏ 28×28 px (kiểu `.sm.sq1`).
 pub fn icon_button(
     name: &'static str,
     icon_size: f32,
@@ -183,7 +164,6 @@ pub fn icon_button(
         .button(label, action)
 }
 
-/// Tên icon màu theo công cụ AI.
 pub fn tool_icon(tool: Tool) -> &'static str {
     match tool {
         Tool::Claude => "i-claude",
@@ -195,13 +175,11 @@ pub fn tool_icon(tool: Tool) -> &'static str {
     }
 }
 
-/// Logo công cụ AI không có khung nền (dùng trên thanh và pill).
 pub fn tool_logo(tool: Tool, size: f32) -> Node<Action> {
     let n = icon(tool_icon(tool), size);
     if tool == Tool::Other { n.color(WHITE) } else { n }
 }
 
-/// Logo công cụ AI nằm trong ô bo góc (kiểu `.lg` 27 px hoặc `.lg.xl` 38 px dùng cho bảng và thẻ).
 pub fn tool_badge(tool: Tool, large: bool) -> Node<Action> {
     let (box_sz, rad, ic_sz) = if large { (38.0, 11.0, 25.0) } else { (27.0, 8.0, 19.0) };
     let (bg, inner) = match tool {
@@ -212,7 +190,6 @@ pub fn tool_badge(tool: Tool, large: bool) -> Node<Action> {
     row([inner]).size(box_sz, box_sz).bg(bg).radius(rad).center()
 }
 
-/// Icon khay thật của app. Ảnh nhỏ hơn ô thì giữ cỡ gốc, không phóng mờ. Không có ảnh thì để trống ô.
 pub(crate) fn tray_image(t: &TrayIcon, max: f32) -> Node<Action> {
     let Some(p) = &t.icon else {
         return Node::new(Kind::Space).size(max, max);
@@ -222,7 +199,6 @@ pub(crate) fn tray_image(t: &TrayIcon, max: f32) -> Node<Action> {
     pic(p, w * s, h * s)
 }
 
-/// Icon mạng theo trạng thái và số vạch sóng Wi-Fi.
 pub fn wifi_icon(net: Net) -> &'static str {
     match net {
         Net::Wifi(4..) => "f-wifi-1",
@@ -235,7 +211,6 @@ pub fn wifi_icon(net: Net) -> &'static str {
     }
 }
 
-/// Icon loa theo mức âm lượng và trạng thái tắt tiếng.
 pub fn speaker_icon(vol: Volume) -> &'static str {
     if vol.muted || vol.level == 0 {
         "f-speaker-mute"
@@ -246,7 +221,6 @@ pub fn speaker_icon(vol: Volume) -> &'static str {
     }
 }
 
-/// Tách từng chữ số thành một nút có khoá với [`Motion::Roll`] để chỉ chữ số đổi mới trượt.
 pub(crate) fn digits(prefix: &str, s: &str, size: f32, weight: u32, color: Color) -> Node<Action> {
     let chars: Vec<char> = s.chars().collect();
     let len = chars.len();
@@ -256,7 +230,6 @@ pub(crate) fn digits(prefix: &str, s: &str, size: f32, weight: u32, color: Color
         .map(|(i, ch)| {
             let n = text(ch.to_string(), size, weight).color(color);
             if ch.is_ascii_digit() {
-                // Đánh chỉ số từ phải sang trái để hàng đơn vị giữ khoá khi số tăng/giảm chữ số.
                 n.key(Key::at(prefix, len - 1 - i), Motion::Roll)
             } else {
                 n

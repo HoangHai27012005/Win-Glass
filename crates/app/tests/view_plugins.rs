@@ -1,7 +1,3 @@
-//! Dựng ảnh từng trang thiết lập, cùng ba plugin kèm sẵn (`npm`, `crates-io`, `coin`) trên thanh và trong thẻ để soi bằng mắt.
-//!
-//! Đặt `PILUNE_OUT` là thư mục nhận ảnh PNG, thêm `PLUGIN_EN=1` để dựng cả bộ bằng tiếng Anh.
-
 use std::collections::BTreeMap;
 
 use pilune::view::{self, Cluster, Cx};
@@ -15,7 +11,7 @@ use pilune_platform::plugins::BUNDLED;
 use pilune_ui::node::{Kind, Node};
 use pilune_ui::{Ink, Laid, layout, paint, sample_pic, save_png};
 
-const NOW_UNIX: Unix = 1_798_192_800; // 2026-12-25 10:00:00 UTC
+const NOW_UNIX: Unix = 1_798_192_800;
 const NOW: Now = Now { unix: NOW_UNIX, tz: 7 * 3_600 };
 
 fn bundled_spec(id: &str) -> Spec {

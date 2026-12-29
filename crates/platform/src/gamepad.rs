@@ -1,12 +1,3 @@
-//! Gamepad battery detection across Windows Gaming Input, XInput, and read-only HID input reports.
-//!
-//! Safety rules:
-//! - Read-only: never sends output reports, rumble, LED commands, feature reports, or USB handshakes.
-//! - Least privilege: HID handles open with `GENERIC_READ` and `FILE_SHARE_READ | FILE_SHARE_WRITE`, bounded by a
-//!   short overlapped timeout, and close immediately after reading.
-//! - Zero idle cost: no background polling runs when no gamepad is connected, and empty XInput slots are not polled
-//!   repeatedly.
-
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -37,11 +28,8 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{GUID, HSTRING, PCWSTR, s, w};
 
-/// Batteries drain over hours, so a slow poll is enough and only runs while a gamepad is connected.
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
-/// Bounded wait for a streaming HID input report (DualSense/DS4 stream every 4 ms, Switch every 15 ms).
 const HID_READ_WAIT: Duration = Duration::from_millis(50);
-/// Re-probe silent HID paths (such as an unshaken USB Switch controller) less aggressively.
 const SILENT_HID_RETRY: Duration = Duration::from_secs(60);
 
 const VID_MICROSOFT: u16 = 0x045E;
@@ -142,7 +130,6 @@ impl XinputTracker {
         self.rescan = true;
     }
 
-    /// Queries XInput wireless battery levels without polling empty slots repeatedly.
     fn read_slots(
         &mut self,
         xinput_devices: usize,
@@ -183,7 +170,6 @@ struct CachedHid {
     silent_until: Option<Instant>,
 }
 
-/// Stateful gamepad battery reader shared across refreshes on the battery watcher thread.
 #[derive(Default)]
 pub(crate) struct Reader {
     xinput: XinputTracker,
@@ -208,7 +194,6 @@ impl Reader {
         self.has_gamepads.then_some(self.last_read).flatten().map(|t| t + POLL_INTERVAL)
     }
 
-    /// Reads connected gamepads and merges them in-place with connected Bluetooth batteries.
     pub fn merge_into(&mut self, bt_list: &mut Vec<DeviceBattery>) {
         let now = Instant::now();
         let pads = self.detect(now);
@@ -302,7 +287,6 @@ impl Reader {
             });
         }
 
-        // Include HID gamepads that Windows.Gaming.Input did not expose as RawGameControllers (e.g. Joy-Con).
         for (i, h) in hid_pads.iter().enumerate() {
             if used_hid[i] || matches!(hid_readings[i], Some(HidReport::Disconnected)) {
                 continue;
@@ -330,7 +314,6 @@ impl Reader {
             });
         }
 
-        // Query XInput only when an XInput-capable controller lacks a percentage reading.
         let need_xinput = xinput_candidates > 0
             && out.iter().any(|p| {
                 p.reading.percent.is_none()
@@ -364,12 +347,10 @@ impl Reader {
                 HidReport::Disconnected
             }
             Some(HidReport::NoBattery) => {
-                // Minimal report (e.g. Bluetooth report 0x01 / 0x3F): returned fast, no need to back off.
                 let prev = self.hid_cache.get(&h.path).and_then(|c| c.reading);
                 prev.map_or(HidReport::NoBattery, HidReport::Battery)
             }
             None => {
-                // Timed out with zero packets (e.g. unshaken USB Switch Pro): keep any previous reading and back off.
                 let prev = self.hid_cache.get(&h.path).and_then(|c| c.reading);
                 self.hid_cache.insert(
                     h.path.clone(),
@@ -384,7 +365,6 @@ impl Reader {
 fn assign_xinput_readings(pads: &mut [DetectedPad], slots: &[(bool, Option<Reading>); 4]) {
     let mut used_slots = [false; 4];
 
-    // First pass: match unique explicit IG_0N slot hints when that slot reported a wireless battery level.
     for slot in 0..4u8 {
         let Some(reading) = slots[usize::from(slot)].1 else { continue };
         let matching: Vec<usize> = pads
@@ -404,7 +384,6 @@ fn assign_xinput_readings(pads: &mut [DetectedPad], slots: &[(bool, Option<Readi
         }
     }
 
-    // Second pass: assign remaining wireless XInput battery readings in order to remaining wireless XInput pads.
     let mut remaining = slots
         .iter()
         .enumerate()
@@ -422,19 +401,15 @@ fn assign_xinput_readings(pads: &mut [DetectedPad], slots: &[(bool, Option<Readi
     }
 }
 
-// ---- Hid hotplug notification ----
-
 pub(crate) struct HidWatch {
     handle: HCMNOTIFICATION,
     _on_change: Box<Box<dyn Fn() + Send + Sync>>,
 }
 
-// SAFETY: HCMNOTIFICATION handles can be unregistered from any thread and are unregistered once in Drop.
 unsafe impl Send for HidWatch {}
 
 impl Drop for HidWatch {
     fn drop(&mut self) {
-        // SAFETY: Unregisters the valid notification handle and waits for any in-flight callbacks before _on_change drops.
         unsafe {
             let _ = CM_Unregister_Notification(self.handle);
         }
@@ -451,7 +426,6 @@ pub(crate) fn watch_hid(on_change: impl Fn() + Send + Sync + 'static) -> Option<
     filter.u.DeviceInterface.ClassGuid = GUID_DEVINTERFACE_HID;
     let mut handle = HCMNOTIFICATION::default();
     let context: *const Box<dyn Fn() + Send + Sync> = &*cb;
-    // SAFETY: context points to cb on the heap, which stays alive until CM_Unregister_Notification returns in Drop.
     let status = unsafe { CM_Register_Notification(&filter, Some(context.cast()), Some(hid_changed), &mut handle) };
     (status == CR_SUCCESS).then_some(HidWatch { handle, _on_change: cb })
 }
@@ -463,19 +437,15 @@ unsafe extern "system" fn hid_changed(
     _: *const CM_NOTIFY_EVENT_DATA,
     _: u32,
 ) -> u32 {
-    // SAFETY: context was created from &*cb in watch_hid and outlives all callbacks.
     let cb = unsafe { &*context.cast::<Box<dyn Fn() + Send + Sync>>() };
     cb();
     0
 }
 
-// ---- XInput ----
-
 fn xinput_fn() -> Option<XinputBatteryFn> {
     static FN: OnceLock<Option<XinputBatteryFn>> = OnceLock::new();
     *FN.get_or_init(|| {
         for dll_name in [w!("XInput1_4.dll"), w!("xinput1_3.dll")] {
-            // SAFETY: Loads the system XInput DLL from System32 for the process lifetime and resolves its C ABI export.
             unsafe {
                 let Ok(dll) = LoadLibraryExW(dll_name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { continue };
                 if let Some(proc) = GetProcAddress(dll, s!("XInputGetBatteryInformation")) {
@@ -491,15 +461,10 @@ fn xinput_fn() -> Option<XinputBatteryFn> {
 fn query_xinput_slot(slot: u8) -> Option<(u8, u8)> {
     let get = xinput_fn()?;
     let mut info = XinputBatteryInfo::default();
-    // SAFETY: Calls XInputGetBatteryInformation with user index 0..3, gamepad devtype, and valid output struct.
     let code = unsafe { get(u32::from(slot), BATTERY_DEVTYPE_GAMEPAD, &mut info) };
     (code == 0).then_some((info.battery_type, info.battery_level))
 }
 
-/// Decodes `XINPUT_BATTERY_INFORMATION` (`Xinput.h`, Microsoft Win32 XInput 1.4):
-/// - byte 0 `BatteryType`: `0x00` DISCONNECTED, `0x01` WIRED (no battery, not charging), `0x02` ALKALINE, `0x03` NIMH,
-///   `0xFF` UNKNOWN.
-/// - byte 1 `BatteryLevel` (valid only for ALKALINE / NIMH): `0x00` EMPTY, `0x01` LOW, `0x02` MEDIUM, `0x03` FULL.
 fn parse_xinput_battery(battery_type: u8, battery_level: u8) -> Option<Reading> {
     if !matches!(battery_type, BATTERY_TYPE_ALKALINE | BATTERY_TYPE_NIMH) || battery_type == BATTERY_TYPE_WIRED {
         return None;
@@ -513,37 +478,6 @@ fn parse_xinput_battery(battery_type: u8, battery_level: u8) -> Option<Reading> 
     };
     Some(Reading { percent: None, level: Some(level), charging: false })
 }
-
-// ---- Protocol parsers (DualSense, DualShock 4, Switch Pro & Joy-Con) ----
-//
-// Byte layout sources (all compatible with GPL-3.0-or-later):
-// - DualSense / DualSense Edge (`0x054C:0x0CE6`, `0x054C:0x0DF2`):
-//   Linux `drivers/hid/hid-playstation.c` (`SPDX-License-Identifier: GPL-2.0-or-later`,
-//   `struct dualsense_input_report`, `dualsense_parse_report`) and SDL `SDL_hidapi_ps5.c` (`Zlib`, `PS5StatePacket_t`).
-//   `dualsense_input_report` (63 B) places `status[0]` at struct offset 52:
-//   - USB report `0x01` (64 B): `[0]` report ID, `[1..64]` body -> `status[0]` at byte 53.
-//   - Bluetooth full report `0x31` (78 B): `[0]` report ID, `[1]` BT header, `[2..65]` body -> `status[0]` at byte 54,
-//     and `[74..78]` LE IEEE CRC-32 seeded with `0xA1` over `[0..74]`.
-//   - Bluetooth minimal report `0x01` (10 B, or zero-padded to 78 B by Windows HID): sticks/buttons only, no battery.
-//   - `status[0]`: `bits 3..0` capacity `0..=10` (`min(raw * 10 + 5, 100)`%), `bits 7..4` charging state (`0x0`
-//     discharging, `0x1` charging, `0x2` full 100%, `0xA`/`0xB`/`0xF` thermal/voltage/charge errors).
-// - DualShock 4 (`0x054C:0x05C4`, `0x054C:0x09CC`, USB wireless adaptor `0x054C:0x0BA0`):
-//   Linux `drivers/hid/hid-playstation.c` (`struct dualshock4_input_report_common`, `dualshock4_parse_report`,
-//   `dualshock4_dongle_parse_report`) and SDL `SDL_hidapi_ps4.c` (`Zlib`, `PS4StatePacket_t`).
-//   `dualshock4_input_report_common` (32 B) places `status[0]` at struct offset 29 and `status[1]` at offset 30:
-//   - USB report `0x01` (64 B): `[0]` report ID, `[1..33]` common -> `status[0]` at byte 30, `status[1]` at byte 31
-//     (`bit 2` `0x04` = `1` when the `0x0BA0` USB dongle has no controller connected).
-//   - Bluetooth full report `0x11` (78 B): `[0]` report ID, `[1..3]` BT header, `[3..35]` common -> `status[0]` at
-//     byte 32, and `[74..78]` LE IEEE CRC-32 seeded with `0xA1` over `[0..74]`.
-//   - Bluetooth minimal report `0x01` (10 B, or zero-padded to 78 B): no battery.
-//   - `status[0]`: `bit 4` (`0x10`) cable state, `bits 3..0` capacity (`0..=10` -> `min(raw * 10 + 5, 100)`%,
-//     charging when `cable == 1`; `cable == 1 && raw == 11` -> 100% full; `>= 12` error).
-// - Nintendo Switch Pro & Joy-Con (`0x057E:0x2006`, `0x2007`, `0x2009`, `0x200E`):
-//   Linux `drivers/hid/hid-nintendo.c` (`SPDX-License-Identifier: GPL-2.0+`, `struct joycon_input_report`,
-//   `joycon_parse_battery_status`, `joycon_ctlr_read_handler`).
-//   Full input reports `0x21`, `0x30`, `0x31` (>= 49 B): `[0]` report ID, `[1]` timer, `[2]` `bat_con` (`bit 4` `0x10`
-//   charging, `bits 7..5` discrete level `0` Empty, `1` Low, `2` Medium, `3` High, `4` Full; `5..=7` invalid).
-//   Simple Bluetooth report `0x3F` (12 B) and USB status `0x81` have no battery byte.
 
 fn supports_hid_battery(vid: u16, pid: u16) -> bool {
     matches!(
@@ -591,7 +525,6 @@ fn parse_dualsense_report(frame: &[u8], bluetooth: bool) -> HidReport {
         }
         frame[53]
     } else {
-        // Over Bluetooth, report 0x01 (10 bytes, or zero-padded to 78 bytes on Windows) has no battery field.
         if frame.first() != Some(&0x31) || frame.len() != 78 || !ps_crc32_ok(frame) {
             return HidReport::NoBattery;
         }
@@ -624,7 +557,6 @@ fn parse_dualshock4_report(frame: &[u8], bluetooth: bool, dongle: bool) -> HidRe
         }
         frame[30]
     } else {
-        // Over Bluetooth, report 0x01 is the minimal report without battery data; full report is 0x11 (78 bytes + CRC).
         if frame.first() != Some(&0x11) || frame.len() != 78 || !ps_crc32_ok(frame) {
             return HidReport::NoBattery;
         }
@@ -634,8 +566,6 @@ fn parse_dualshock4_report(frame: &[u8], bluetooth: bool, dongle: bool) -> HidRe
 }
 
 fn parse_switch_report(frame: &[u8]) -> HidReport {
-    // Only full reports 0x21 / 0x30 / 0x31 (>= 49 bytes) carry the battery/connection byte at offset 2.
-    // Simple report 0x3F (12 bytes) and USB status 0x81 have no battery field.
     let Some(&report_id) = frame.first() else { return HidReport::NoBattery };
     if !matches!(report_id, 0x21 | 0x30 | 0x31) || frame.len() < 49 {
         return HidReport::NoBattery;
@@ -670,24 +600,18 @@ fn is_minimal_bt_report(vid: u16, bluetooth: bool, frame: &[u8]) -> bool {
     )
 }
 
-// ---- Read-only HID access & PnP metadata ----
-
 struct OwnedHandle(HANDLE);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
-        // SAFETY: Handle is exclusively owned by OwnedHandle and closed once on drop.
         unsafe {
             let _ = CloseHandle(self.0);
         }
     }
 }
 
-/// Opens a HID gamepad interface strictly read-only, reads at most two incoming input frames within `HID_READ_WAIT`,
-/// and closes the handle immediately. Returns `None` if no packet arrived before the timeout.
 fn read_hid_battery(path: &str, input_len: u16, vid: u16, pid: u16, bluetooth: bool) -> Option<HidReport> {
     let cap = usize::from(input_len).max(78);
-    // SAFETY: Opens existing HID device path with GENERIC_READ only and shared read/write access.
     let file = unsafe {
         CreateFileW(
             &HSTRING::from(path),
@@ -701,7 +625,6 @@ fn read_hid_battery(path: &str, input_len: u16, vid: u16, pid: u16, bluetooth: b
     }
     .map(OwnedHandle)
     .ok()?;
-    // SAFETY: Creates an unnamed manual-reset event owned and closed by OwnedHandle.
     let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map(OwnedHandle).ok()?;
 
     let deadline = Instant::now() + HID_READ_WAIT;
@@ -713,7 +636,6 @@ fn read_hid_battery(path: &str, input_len: u16, vid: u16, pid: u16, bluetooth: b
         }
         let mut frame = vec![0u8; cap];
         let mut op = OVERLAPPED { hEvent: event.0, ..Default::default() };
-        // SAFETY: op and frame live on the stack until GetOverlappedResult(..., true) confirms completion or cancellation.
         let started = unsafe { ReadFile(file.0, Some(&mut frame), None, Some(&mut op)) };
         if let Err(e) = started
             && e.code() != ERROR_IO_PENDING.to_hresult()
@@ -721,7 +643,6 @@ fn read_hid_battery(path: &str, input_len: u16, vid: u16, pid: u16, bluetooth: b
             break;
         }
         let mut bytes = 0u32;
-        // SAFETY: Waits at most `left` ms, cancels I/O on timeout, and blocks in GetOverlappedResult until kernel releases buffers.
         let ok = unsafe {
             if WaitForSingleObject(event.0, left.as_millis().min(u128::from(u32::MAX)) as u32) != WAIT_OBJECT_0 {
                 let _ = CancelIoEx(file.0, Some(&op));
@@ -747,12 +668,10 @@ fn read_hid_battery(path: &str, input_len: u16, vid: u16, pid: u16, bluetooth: b
 fn enumerate_hid_gamepads(raw_ids: &[(u16, u16)], has_raw_pads: bool) -> Vec<HidGamepad> {
     let mut len = 0u32;
     let (class, flags) = (&GUID_DEVINTERFACE_HID, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
-    // SAFETY: Queries the required UTF-16 character count for present HID device interfaces.
     if unsafe { CM_Get_Device_Interface_List_SizeW(&mut len, class, PCWSTR::null(), flags) } != CR_SUCCESS || len == 0 {
         return Vec::new();
     }
     let mut buf = vec![0u16; len as usize];
-    // SAFETY: Fills the exact-sized UTF-16 buffer returned by CM_Get_Device_Interface_List_SizeW.
     if unsafe { CM_Get_Device_Interface_ListW(class, PCWSTR::null(), &mut buf, flags) } != CR_SUCCESS {
         return Vec::new();
     }
@@ -770,7 +689,6 @@ fn enumerate_hid_gamepads(raw_ids: &[(u16, u16)], has_raw_pads: bool) -> Vec<Hid
             continue;
         }
         let Some((shape, _)) = crate::hid::inspect(&path) else { continue };
-        // Generic Desktop (0x01): Joystick (0x04) or Gamepad (0x05). Never open keyboard, mouse, or audio collections.
         if shape.page != 0x01 || !matches!(shape.usage, 0x04 | 0x05) || shape.input < 8 {
             continue;
         }
@@ -794,7 +712,6 @@ fn enumerate_hid_gamepads(raw_ids: &[(u16, u16)], has_raw_pads: bool) -> Vec<Hid
 
 fn query_hid_attributes(path: &str) -> Option<(u16, u16)> {
     use windows::Win32::Devices::HumanInterfaceDevice::{HIDD_ATTRIBUTES, HidD_GetAttributes};
-    // SAFETY: Access 0 queries metadata without opening read/write channels on the HID collection.
     let file = unsafe {
         CreateFileW(
             &HSTRING::from(path),
@@ -809,7 +726,6 @@ fn query_hid_attributes(path: &str) -> Option<(u16, u16)> {
     .map(OwnedHandle)
     .ok()?;
     let mut attrs = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
-    // SAFETY: Passes valid file handle and initialized HIDD_ATTRIBUTES struct.
     (unsafe { HidD_GetAttributes(file.0, &mut attrs) } != 0).then_some((attrs.VendorID, attrs.ProductID))
 }
 
@@ -817,7 +733,6 @@ fn hid_node_metadata(interface_path: &str) -> (Option<String>, Option<String>, O
     let mut buf = [0u16; 260];
     let mut size = size_of_val(&buf) as u32;
     let mut prop_type = DEVPROPTYPE::default();
-    // SAFETY: Reads UTF-16 device instance ID of the HID interface into stack buffer `buf`.
     let status = unsafe {
         CM_Get_Device_Interface_PropertyW(
             &HSTRING::from(interface_path),
@@ -836,7 +751,6 @@ fn hid_node_metadata(interface_path: &str) -> (Option<String>, Option<String>, O
     };
 
     let mut node = 0u32;
-    // SAFETY: Passes NUL-terminated HSTRING instance ID to locate the present DevNode.
     if unsafe { CM_Locate_DevNodeW(&mut node, &HSTRING::from(&instance_id), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
         return (Some(instance_id), None, None);
     }
@@ -844,7 +758,6 @@ fn hid_node_metadata(interface_path: &str) -> (Option<String>, Option<String>, O
     let mut guid = GUID::zeroed();
     let mut guid_size = size_of::<GUID>() as u32;
     let mut guid_type = DEVPROPTYPE::default();
-    // SAFETY: Reads 16-byte GUID property DEVPKEY_Device_ContainerId into `guid`.
     let container_id = unsafe {
         CM_Get_DevNode_PropertyW(
             node,
@@ -864,7 +777,6 @@ fn hid_node_metadata(interface_path: &str) -> (Option<String>, Option<String>, O
     let mut name_buf = [0u16; 256];
     let mut name_size = size_of_val(&name_buf) as u32;
     let mut name_type = DEVPROPTYPE::default();
-    // SAFETY: Reads UTF-16 DEVPKEY_Device_BusReportedDeviceDesc into `name_buf`.
     let bus_status = unsafe {
         CM_Get_DevNode_PropertyW(
             node,
@@ -886,7 +798,6 @@ fn split_multi_sz(buf: &[u16]) -> Vec<String> {
     buf.split(|c| *c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
-/// Extracts `(vid, pid)` from USB (`vid_054c&pid_0ce6`), Classic BT (`vid&0002054c_pid&0ce6`), and BLE (`vid&02045e_pid&0b13`) HID paths.
 fn parse_hid_ids(path: &str) -> Option<(u16, u16)> {
     let lower = path.to_ascii_lowercase();
     let extract = |prefixes: &[&str]| {
@@ -930,8 +841,6 @@ fn xinput_slot_hint(path: &str) -> Option<u8> {
     }
     None
 }
-
-// ---- Naming & Deduplication ----
 
 fn is_generic_pad_name(name: &str) -> bool {
     let trimmed = name.trim();
@@ -1016,12 +925,10 @@ fn merge_pad_into_entry(entry: &mut DeviceBattery, pad: &DetectedPad) {
     entry.charging = combined.charging;
 }
 
-/// Merges detected gamepads into the Bluetooth battery list so each physical controller produces a single row.
 fn merge_controllers(bt_list: &mut Vec<DeviceBattery>, pads: Vec<DetectedPad>) {
     let mut claimed_bt = vec![false; bt_list.len()];
     let mut unmatched_pads = Vec::new();
 
-    // Pass 1: exact ContainerId (or exact id) match.
     for pad in pads {
         let target_id = pad.container_id.as_deref().unwrap_or(&pad.id);
         if let Some((idx, entry)) = bt_list
@@ -1038,7 +945,6 @@ fn merge_controllers(bt_list: &mut Vec<DeviceBattery>, pads: Vec<DetectedPad>) {
 
     let orphan_wireless_count = unmatched_pads.iter().filter(|p| p.container_id.is_none() && p.wireless).count();
 
-    // Pass 2: fallback match for wireless RawGameControllers without a ContainerId against unclaimed Bluetooth rows.
     for pad in unmatched_pads {
         if pad.container_id.is_none() && pad.wireless {
             let is_bt_row = |d: &DeviceBattery| !d.id.starts_with("pad:") && !d.id.starts_with("hid:");
@@ -1136,7 +1042,6 @@ mod tests {
             parse_xinput_battery(BATTERY_TYPE_NIMH, 3),
             Some(Reading { percent: None, level: Some(BatteryLevel::Full), charging: false })
         );
-        // Wired (1), disconnected (0), unknown (0xFF), or out-of-range level must never fake percentage or charging.
         assert_eq!(parse_xinput_battery(BATTERY_TYPE_WIRED, 3), None);
         assert_eq!(parse_xinput_battery(BATTERY_TYPE_DISCONNECTED, 2), None);
         assert_eq!(parse_xinput_battery(0xFF, 2), None);
@@ -1148,14 +1053,12 @@ mod tests {
         let mut tracker = XinputTracker::default();
         let mut queried = Vec::new();
 
-        // No XInput devices -> zero XInput calls.
         tracker.read_slots(0, |s| {
             queried.push(s);
             None
         });
         assert!(queried.is_empty());
 
-        // First discovery with 1 device probes 0..4 once, finds slot 0 connected (medium NiMH).
         let res = tracker.read_slots(1, |s| {
             queried.push(s);
             (s == 0).then_some((BATTERY_TYPE_NIMH, 2))
@@ -1163,7 +1066,6 @@ mod tests {
         assert_eq!(queried, [0, 1, 2, 3]);
         assert_eq!(res[0].1, Some(Reading { percent: None, level: Some(BatteryLevel::Medium), charging: false }));
 
-        // Subsequent poll with 1 device ONLY queries active slot 0, skipping empty slots 1..=3.
         queried.clear();
         let res2 = tracker.read_slots(1, |s| {
             queried.push(s);
@@ -1172,7 +1074,6 @@ mod tests {
         assert_eq!(queried, [0]);
         assert_eq!(res2[0].1, Some(Reading { percent: None, level: Some(BatteryLevel::Low), charging: false }));
 
-        // Hotplug event triggers a one-time re-probe of 0..4.
         queried.clear();
         tracker.on_hotplug();
         tracker.read_slots(1, |s| {
@@ -1181,7 +1082,6 @@ mod tests {
         });
         assert_eq!(queried, [0, 1, 2, 3]);
 
-        // Next poll only queries slot 2.
         queried.clear();
         tracker.read_slots(1, |s| {
             queried.push(s);
@@ -1193,7 +1093,6 @@ mod tests {
     #[test]
     fn dualsense_and_edge_parse_usb_and_bt_charging_full_errors_short_and_truncated() {
         for pid in [PID_DUALSENSE, PID_DUALSENSE_EDGE] {
-            // USB discharging (level 7 -> 75%) and charging (level 4 -> 45%).
             let mut usb = [0u8; 64];
             usb[0] = 0x01;
             usb[53] = 0x07;
@@ -1206,22 +1105,18 @@ mod tests {
                 parse_hid_report(VID_SONY, pid, false, &usb),
                 HidReport::Battery(Reading { percent: Some(45), level: None, charging: true })
             );
-            // USB full (status 0x2 -> 100%, not charging).
             usb[53] = 0x2A;
             assert_eq!(
                 parse_hid_report(VID_SONY, pid, false, &usb),
                 HidReport::Battery(Reading { percent: Some(100), level: None, charging: false })
             );
-            // USB charging errors (0xA thermal/voltage, 0xB temp, 0xF error, 0x0C no reading).
             for bad in [0xA5, 0xB3, 0xF0, 0x0C] {
                 usb[53] = bad;
                 assert_eq!(parse_hid_report(VID_SONY, pid, false, &usb), HidReport::NoBattery);
             }
-            // Truncated USB report.
             assert_eq!(parse_hid_report(VID_SONY, pid, false, &usb[..63]), HidReport::NoBattery);
             assert_eq!(parse_hid_report(VID_SONY, pid, false, &[]), HidReport::NoBattery);
 
-            // Bluetooth minimal report 0x01 (both raw 10-byte and Windows 78-byte zero-padded) has no battery.
             let mut bt_short_10 = [0u8; 10];
             bt_short_10[0] = 0x01;
             assert_eq!(parse_hid_report(VID_SONY, pid, true, &bt_short_10), HidReport::NoBattery);
@@ -1229,16 +1124,14 @@ mod tests {
             bt_short_padded[0] = 0x01;
             assert_eq!(parse_hid_report(VID_SONY, pid, true, &bt_short_padded), HidReport::NoBattery);
 
-            // Bluetooth full report 0x31 with valid CRC32 at offset 54.
             let mut bt = [0u8; 78];
             bt[0] = 0x31;
-            bt[54] = 0x18; // charging, 85%
+            bt[54] = 0x18;
             stamp_ps_crc(&mut bt);
             assert_eq!(
                 parse_hid_report(VID_SONY, pid, true, &bt),
                 HidReport::Battery(Reading { percent: Some(85), level: None, charging: true })
             );
-            // Bad CRC or truncated BT report rejected.
             let mut bad_crc = bt;
             bad_crc[10] ^= 0xFF;
             assert_eq!(parse_hid_report(VID_SONY, pid, true, &bad_crc), HidReport::NoBattery);
@@ -1248,7 +1141,6 @@ mod tests {
 
     #[test]
     fn dualshock4_parses_usb_bt_dongle_charging_full_errors_short_and_truncated() {
-        // USB wired charging (cable bit 0x10 | level 3 -> 35%, charging).
         let mut usb = [0u8; 64];
         usb[0] = 0x01;
         usb[30] = 0x13;
@@ -1256,18 +1148,15 @@ mod tests {
             parse_hid_report(VID_SONY, PID_DS4_V2, false, &usb),
             HidReport::Battery(Reading { percent: Some(35), level: None, charging: true })
         );
-        // USB full (cable bit 0x10 | 11 -> 100%, not charging).
         usb[30] = 0x10 | 11;
         assert_eq!(
             parse_hid_report(VID_SONY, PID_DS4_V1, false, &usb),
             HidReport::Battery(Reading { percent: Some(100), level: None, charging: false })
         );
-        // USB charge errors 14 and 15.
         for err in [0x10 | 14, 0x10 | 15, 12] {
             usb[30] = err;
             assert_eq!(parse_hid_report(VID_SONY, PID_DS4_V2, false, &usb), HidReport::NoBattery);
         }
-        // DS4 USB Wireless Adaptor with disconnected bit (frame[31] & 0x04 != 0).
         usb[30] = 0x05;
         usb[31] = 0x04;
         assert_eq!(parse_hid_report(VID_SONY, PID_DS4_DONGLE, false, &usb), HidReport::Disconnected);
@@ -1276,26 +1165,22 @@ mod tests {
             parse_hid_report(VID_SONY, PID_DS4_DONGLE, false, &usb),
             HidReport::Battery(Reading { percent: Some(55), level: None, charging: false })
         );
-        // Truncated USB report.
         assert_eq!(parse_hid_report(VID_SONY, PID_DS4_V2, false, &usb[..32]), HidReport::NoBattery);
 
-        // Bluetooth minimal report 0x01 (10-byte and 78-byte padded) has no battery.
         let mut bt_min = [0u8; 78];
         bt_min[0] = 0x01;
         assert_eq!(parse_hid_report(VID_SONY, PID_DS4_V2, true, &bt_min[..10]), HidReport::NoBattery);
         assert_eq!(parse_hid_report(VID_SONY, PID_DS4_V2, true, &bt_min), HidReport::NoBattery);
 
-        // Bluetooth full report 0x11 (status0 at byte 32 + CRC32).
         let mut bt = [0u8; 78];
         bt[0] = 0x11;
         bt[1] = 0xC0;
-        bt[32] = 0x06; // wireless discharging, 65%
+        bt[32] = 0x06;
         stamp_ps_crc(&mut bt);
         assert_eq!(
             parse_hid_report(VID_SONY, PID_DS4_V2, true, &bt),
             HidReport::Battery(Reading { percent: Some(65), level: None, charging: false })
         );
-        // Bluetooth while charging from wall adapter (cable bit 0x10 set over BT!).
         bt[32] = 0x19;
         stamp_ps_crc(&mut bt);
         assert_eq!(
@@ -1308,18 +1193,15 @@ mod tests {
     #[test]
     fn switch_pro_and_joycon_parse_full_reports_and_ignore_simple_or_truncated() {
         for pid in [PID_SWITCH_PRO, PID_JOYCON_L, PID_JOYCON_R] {
-            // Simple Bluetooth report 0x3F (12 bytes) has no battery byte.
             let mut simple = [0u8; 12];
             simple[0] = 0x3F;
             simple[2] = 0x80;
             assert_eq!(parse_hid_report(VID_NINTENDO, pid, true, &simple), HidReport::NoBattery);
 
-            // USB response 0x81 has no battery byte.
             let mut usb_resp = [0u8; 64];
             usb_resp[0] = 0x81;
             assert_eq!(parse_hid_report(VID_NINTENDO, pid, false, &usb_resp), HidReport::NoBattery);
 
-            // Full IMU report 0x30 (49 bytes): discrete levels 0..=4 without fabricated percentages.
             let mut full = [0u8; 49];
             full[0] = 0x30;
             for (code, expected) in [
@@ -1341,7 +1223,6 @@ mod tests {
                 );
             }
 
-            // Invalid level 5..=7 or truncated full report (< 49 bytes) rejected.
             full[2] = 5 << 5;
             assert_eq!(parse_hid_report(VID_NINTENDO, pid, true, &full), HidReport::NoBattery);
             full[2] = 4 << 5;
@@ -1369,7 +1250,6 @@ mod tests {
 
     #[test]
     fn merge_deduplicates_bt_and_raw_game_controller_while_keeping_two_controllers_separate() {
-        // Case 1: Bluetooth reports percentage via GATT/PnP (82%), RawGameController has mismatched generic name and XInput level.
         let cid = "11111111-2222-3333-4444-555555555555";
         let mut bt = vec![DeviceBattery {
             id: cid.into(),
@@ -1397,7 +1277,6 @@ mod tests {
         assert_eq!(bt[0].kind, DeviceKind::Gamepad);
         assert_eq!((bt[0].percent, bt[0].level), (Some(82), None));
 
-        // Case 2: Bluetooth AEP has no battery reading, orphan wireless RawGameController (no ContainerId) supplies XInput level.
         let mut bt2 = vec![DeviceBattery {
             id: cid.into(),
             name: "Xbox Wireless Controller".into(),
@@ -1422,7 +1301,6 @@ mod tests {
         assert_eq!(bt2.len(), 1);
         assert_eq!((bt2[0].percent, bt2[0].level), (None, Some(BatteryLevel::Low)));
 
-        // Case 3: Joy-Con (L) and Joy-Con (R) stay two distinct rows and never collapse onto each other.
         let mut bt3 = vec![
             DeviceBattery {
                 id: "AAAA0000-0000-0000-0000-000000000001".into(),
@@ -1470,10 +1348,6 @@ mod tests {
         assert_eq!((bt3[0].level, bt3[0].charging), (Some(BatteryLevel::Full), false));
         assert_eq!((bt3[1].level, bt3[1].charging), (Some(BatteryLevel::Low), true));
 
-        // Case 4: Two identical DualSense controllers (both named "DualSense Wireless Controller"):
-        // Controller A over Bluetooth (ContainerId A, 85%) + Controller B over Bluetooth (ContainerId B, 35% charging)
-        // + a third wired USB DualSense (ContainerId C, 55% charging). Each merges with its own HID/WGI node into
-        // exactly one row -> 3 physical controllers = 3 rows, despite identical names.
         let cid_a = "BBBB0000-0000-0000-0000-00000000000A";
         let cid_b = "BBBB0000-0000-0000-0000-00000000000B";
         let cid_c = "BBBB0000-0000-0000-0000-00000000000C";
@@ -1535,8 +1409,6 @@ mod tests {
         assert_eq!((same_model_bt[1].id.as_str(), same_model_bt[1].percent, same_model_bt[1].charging), (cid_b, Some(35), true));
         assert_eq!((same_model_bt[2].id.as_str(), same_model_bt[2].percent, same_model_bt[2].charging), (cid_c, Some(55), true));
 
-        // Case 5: Two identical Xbox controllers over Bluetooth even when ContainerId is missing on WGI nodes:
-        // claimed_bt ensures they pair 1-to-1 with the two Bluetooth rows instead of collapsing onto the first row.
         let mut two_xbox = vec![
             DeviceBattery {
                 id: "CCCC0000-0000-0000-0000-000000000001".into(),
@@ -1589,7 +1461,6 @@ mod tests {
     #[ignore = "Measure gamepad battery poll cost when idle"]
     fn perf_poll_gamepad_batteries() {
         use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
-        // SAFETY: Test thread initializes MTA and balances RoUninitialize before exit.
         let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
         let mut reader = Reader::new();
         let mut sample = Vec::new();
@@ -1601,7 +1472,6 @@ mod tests {
             list
         });
         if ro {
-            // SAFETY: Matches successful RoInitialize on this thread.
             unsafe { RoUninitialize() };
         }
     }

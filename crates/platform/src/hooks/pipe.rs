@@ -30,7 +30,6 @@ pub(crate) fn test_name(label: &str) -> String {
 
 fn sid_string(sid: PSID) -> Result<String> {
     let mut text = PWSTR::null();
-    // SAFETY: SID thuộc token hoặc mô tả bảo mật còn sống trong lời gọi.
     unsafe {
         ConvertSidToStringSidW(sid, &mut text)?;
         let s = text.to_string();
@@ -43,7 +42,6 @@ pub(crate) fn user() -> Result<String> {
     let mut token = HANDLE::default();
     let mut buf = [0usize; 32];
     let mut len = 0;
-    // SAFETY: Bộ đệm căn theo con trỏ, Windows kiểm tra độ dài trước khi ghi TOKEN_USER.
     unsafe {
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
         let _token = OwnedHandle::from_raw_handle(token.0);
@@ -61,7 +59,6 @@ pub(crate) fn user() -> Result<String> {
 fn owner(file: &File) -> Result<String> {
     let mut sid = PSID::default();
     let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: SID nằm trong sd, chỉ giải phóng sau khi sao chép chuỗi.
     unsafe {
         GetSecurityInfo(
             HANDLE(file.as_raw_handle()),
@@ -84,7 +81,6 @@ fn create(name: &str) -> Result<OwnedHandle> {
     let sid = user()?;
     let sddl = HSTRING::from(format!("O:{sid}D:P(A;;GA;;;{sid})"));
     let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: Mô tả bảo mật sống qua CreateNamedPipeW, chuyển quyền sở hữu handle đúng một lần.
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             &sddl,
@@ -123,7 +119,6 @@ pub(super) struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // SAFETY: Luồng nhận và nơi phát cùng giữ sự kiện tới khi dừng.
         unsafe {
             let _ = SetEvent(HANDLE(self.stop.as_raw_handle()));
         }
@@ -134,7 +129,6 @@ impl Drop for Server {
 }
 
 fn event() -> Result<OwnedHandle> {
-    // SAFETY: Tạo sự kiện riêng, chuyển quyền đóng cho OwnedHandle.
     unsafe {
         Ok(OwnedHandle::from_raw_handle(
             CreateEventW(None, true, false, None)?.0,
@@ -156,7 +150,6 @@ pub(super) fn listen(
             let h = HANDLE(pipe.as_raw_handle());
             let handles = [HANDLE(quit.as_raw_handle()), HANDLE(done.as_raw_handle())];
             let mut buf = [0; SIZE];
-            // SAFETY: Giữ nguyên buf và OVERLAPPED đến khi Windows xác nhận hoàn tất, kể cả khi huỷ.
             unsafe {
                 while WaitForSingleObject(handles[0], 0) == WAIT_TIMEOUT {
                     for connect in [true, false] {
@@ -171,7 +164,6 @@ pub(super) fn listen(
                             ReadFile(h, Some(&mut buf), Some(&mut count), Some(&mut ov))
                         };
                         if let Err(e) = result {
-                            // Máy khách có thể đã ghi và đóng giữa hai lần chờ.
                             if connect
                                 && (e.code() == ERROR_PIPE_CONNECTED.to_hresult()
                                     || e.code() == ERROR_NO_DATA.to_hresult())
@@ -207,7 +199,6 @@ pub(super) fn listen(
 pub(super) fn send(name: &str, tool: &str, input: impl Read) {
     let start = Instant::now();
     let wide = HSTRING::from(name);
-    // SAFETY: Chuỗi UTF-16 còn sống trong lúc Windows kiểm tra pipe.
     if !unsafe { WaitNamedPipeW(&wide, 60) }.as_bool() {
         return;
     }
@@ -232,7 +223,6 @@ pub(super) fn send(name: &str, tool: &str, input: impl Read) {
                 break;
             }
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
-                // SAFETY: Tên pipe hợp lệ trong suốt thời gian chờ.
                 let _ = unsafe { WaitNamedPipeW(&wide, 10) };
             }
             Err(_) => break,

@@ -1,4 +1,3 @@
-//! Tên dịch vụ, nhóm, biểu tượng và màu. Không kèm giá hay địa chỉ mạng.
 #[rustfmt::skip]
 pub const SERVICES: &[(&str, usize, &str, u32)] = &[
     ("Netflix", 0, "m-sub-netflix", 0xE50914),

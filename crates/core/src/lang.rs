@@ -1,4 +1,3 @@
-//! Vietnamese and English are inline. Other languages are compiled from UTF-8 catalogs.
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 include!(concat!(env!("OUT_DIR"), "/languages.rs"));
@@ -24,7 +23,6 @@ pub fn active() -> u8 {
     ACTIVE.load(Relaxed)
 }
 
-/// Use English conventions for dates, numbers and non-text values.
 #[inline]
 pub fn english() -> bool {
     active() != 0
@@ -50,8 +48,7 @@ pub fn contextual(i: u8, key: &'static str, en: &'static str) -> &'static str {
     pairs.binary_search_by_key(&key, |pair| pair.0).map_or(en, |at| pairs[at].1)
 }
 
-// Static tables can contain nested promoted arrays. Resolve their labels at compile time.
-#[allow(dead_code)] // Used only when compiling extra tables.
+#[allow(dead_code)]
 pub(crate) const fn table_text(index: u8, en: &'static str) -> &'static str {
     let entries = texts(index);
     let (mut start, mut end) = (0, entries.len());
@@ -71,7 +68,6 @@ pub(crate) const fn table_text(index: u8, en: &'static str) -> &'static str {
     en
 }
 
-// Autoref selects the string implementation only for string literals.
 pub struct Literal<T>(pub T);
 pub trait Translate<T> {
     fn translate(self, index: u8) -> T;
@@ -85,7 +81,6 @@ impl Translate<&'static str> for &&Literal<&'static str> {
 
 pub const HAS_EXTRA: bool = cfg!(test) || !LANGUAGES.is_empty();
 
-/// Add an optional third literal to disambiguate a key, e.g. t!("Mở", "Open", "verb").
 #[macro_export]
 macro_rules! t {
     ($vi:expr, $en:literal, $context:literal $(,)?) => {{
@@ -111,8 +106,6 @@ macro_rules! t {
     };
 }
 
-/// Keep the English literal as a token tree so the generated macro can match it.
-/// Formatting runs only for the selected language, using Rust's own format specs.
 #[macro_export]
 macro_rules! tf {
     ($vi:literal, $en:tt $(, $($arg:tt)*)?) => {{
@@ -130,7 +123,6 @@ macro_rules! tf {
     }};
 }
 
-/// Static tables share order and identifiers. Reading the current slice never allocates.
 pub struct Table<T: 'static> {
     pub(crate) vi: &'static [T],
     pub(crate) en: &'static [T],
@@ -174,7 +166,6 @@ impl<'a, T> IntoIterator for &'a Table<T> {
     }
 }
 
-// Declare items once so that all languages share the same structure.
 macro_rules! table {
     ($label:ident, $items:expr) => {
         $crate::lang::Table {
@@ -201,7 +192,6 @@ fn both_languages_side_by_side() {
 
 #[test]
 fn switch_language_and_search() {
-    // Cờ dùng chung, chạy riêng để không đổi ngôn ngữ của các bài khác.
     if std::env::var_os("PILUNE_LANG_TEST").is_none() {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "lang::switch_language_and_search"])

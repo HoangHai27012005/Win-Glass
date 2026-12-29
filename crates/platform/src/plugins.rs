@@ -1,5 +1,3 @@
-//! Plugin: đọc thư mục `%APPDATA%\Pilune\plugin` và các plugin kèm sẵn, chạy những cái đang nằm trên thanh.
-
 use pilune_core::{t, tf};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -53,14 +51,12 @@ use crate::icons::ComGuard;
 use crate::worker::Worker;
 use crate::{desktop, google, secrets};
 
-/// Ghi một dòng vào nhật ký của Pilune: tên nguồn, rồi tới lý do ngắn không có khoá hay địa chỉ đầy đủ.
 pub type Log = Box<dyn Fn(&str, &str) + Send>;
 
 macro_rules! bundled {
     ($($id:literal),* $(,)?) => { &[$(($id, include_str!(concat!("../plugin/", $id, "/plugin.toml")))),*] };
 }
 
-/// Plugin kèm sẵn. Phần lớn cần khoá của người dùng, chưa điền thì không gửi gì ra mạng.
 pub const BUNDLED: &[(&str, &str)] = bundled![
     "stocks",
     "coin",
@@ -186,14 +182,11 @@ impl Entry {
     }
 }
 
-/// Khoá của plugin tự cài gắn với nơi nó gửi tới và lệnh nó chạy, nên bản khác trùng tên không đọc được khoá cũ.
 fn secret_owner(spec: &Spec, bundled: bool, cfg: &BTreeMap<String, String>) -> String {
     if bundled && !spec.fields.iter().any(|f| f.is_domain && cfg.get(&f.key).is_some_and(|s| !s.is_empty() && *s != f.default)) {
         return spec.id.clone();
     }
-    // Có cả ô ký, để không đổi ô ký thành ô bí mật thường rồi đọc lại JSON riêng được.
     let scope = serde_json::json!([spec.hosts(cfg), spec.command, spec.google.as_ref().map(|g| &g.key_field)]);
-    // Không băm được thì dùng số 0: khoá đã cất vẫn an toàn, chỉ là không tìm thấy.
     let hash = crate::google::sha256(scope.to_string().as_bytes()).unwrap_or_default();
     let short: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
     format!("{}~{short}", spec.id)
@@ -223,7 +216,6 @@ struct DirWatcher {
 
 impl Drop for DirWatcher {
     fn drop(&mut self) {
-        // SAFETY: Tín hiệu còn sống tới khi luồng theo dõi thư mục kết thúc.
         unsafe {
             let _ = SetEvent(HANDLE(self.stop.as_raw_handle()));
         }
@@ -240,7 +232,6 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    /// `folder` là nơi người dùng đặt plugin của mình, chưa có thì chưa cần tạo.
     pub fn start(_worker: &Worker, folder: PathBuf, config: &Config, emit: Emit, log: Log) -> Self {
         let reader: SecretReader = Arc::new(secrets::get);
         let writer: SecretWriter = Arc::new(|owner, key, value| {
@@ -429,7 +420,6 @@ impl Drop for Plugins {
     }
 }
 
-/// Tạo thư mục plugin nếu chưa có, kèm một plugin mẫu có ghi chú tiếng Việt.
 fn prepare_folder(folder: &Path) -> io::Result<()> {
     let existed = folder.exists();
     fs::create_dir_all(folder)?;
@@ -445,8 +435,6 @@ fn prepare_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// ---- Vòng chạy nền duy nhất cho mọi plugin ----
-
 fn run_loop(
     shared: Arc<(Mutex<Shared>, Condvar)>,
     emit: Emit,
@@ -459,7 +447,6 @@ fn run_loop(
         let st = shared.0.lock().unwrap();
         (st.folder.clone(), st.history_dir.clone(), st.config.clone())
     };
-    // Loading can read files and credentials or call the log sink. Keep UI requests available.
     let load = |config: &Config, old| {
         load_all(&folder, &history_dir, config, &read_secret, include_bundled, old, &*log)
     };
@@ -512,7 +499,6 @@ fn run_loop(
                         shared.1.notify_one();
                     });
                 }
-                // Xử lý theo đúng thứ tự và chủ khoá trước khi nạp lại plugin.
                 if !st.pending_secrets.is_empty() {
                     let batch = std::mem::take(&mut st.pending_secrets);
                     drop(st);
@@ -567,7 +553,6 @@ fn run_loop(
                 if let Some(mut check) = st.checks.pop_front() {
                     let cfg = cfg_for(&st.config, check.id).clone();
                     drop(st);
-                    // Không giữ mutex trong khi hỏi mạng hoặc cất khoá.
                     let result = match entries.iter_mut().find(|e| e.id == check.id) {
                         Some(e) => check_plugin(e, cfg, &mut check, &read_secret, &write_secret),
                         None => Err(t!("Plugin đã bị gỡ", "Plugin removed").into()),
@@ -576,7 +561,6 @@ fn run_loop(
                     let result = result.map(|(summary, face)| {
                         st.config.plugin.entry(check.id.into()).or_default().extend(check.public.clone());
                         refresh_inputs(&mut entries, &st.history_dir, &st.config, &read_secret);
-                        // Dùng lại lần đọc vừa kiểm tra, tránh tính phí hai lần khi plugin đang bật.
                         if let Some(e) = entries.iter_mut().find(|e| e.id == check.id) {
                             let now = Instant::now();
                             e.face = face;
@@ -623,7 +607,6 @@ fn run_loop(
                         continue;
                     }
 
-                    // Mở lại plugin sau khi từng bị tắt (hoặc mới mở khoá máy): giữ trạng thái Ok nếu số còn tươi.
                     if e.state == PluginState::Off
                         && let Some((_, ts)) = e.last_ok
                     {
@@ -724,7 +707,6 @@ fn run_loop(
                     e.errors = e.errors.saturating_add(1);
                     let wait = plugin::next_delay(e.spec.interval, e.errors);
                     e.next_run = Some(finished + Duration::from_secs(wait));
-                    // Giữ mặt cũ khi lỗi để thanh và thẻ không bị trắng.
                     e.state = if wanted { PluginState::Failed(short.clone()) } else { PluginState::Off };
                     drop(st);
                     log("plugin", &format!("{id}: {short}"));
@@ -749,7 +731,6 @@ const GOOGLE_DESKTOP_ID: Option<&str> = None;
 
 fn account<'a>(spec: &'a Spec, owner: &str) -> Option<(&'a str, crate::oauth::Flow<'a>)> {
     let (key, issuer, scopes, resource, desktop) = if let Some(l) = &spec.login {
-        // Chỉ bản đi kèm được đổi mã lấy khoá chi tiêu hoặc dùng cầu nối Linear.
         match l.server.as_str() {
             "https://openrouter.ai" if owner != "openrouter" => return None,
             "https://mcp.linear.app" if owner != "linear" => return None,
@@ -773,7 +754,6 @@ fn secrets_for(spec: &Spec, owner: &str, read_secret: &SecretReader) -> BTreeMap
             out.insert(f.key.clone(), v);
         }
     }
-    // Chỉ đánh dấu đã có phiên. Đọc token thật sau khi thả khoá luồng plugin.
     if let Some((key, flow)) = account(spec, owner)
         && let Some(session) = flow.session()
     {
@@ -943,7 +923,6 @@ fn load_all(
                     let icon = resolve_icon(&spec, Some(&dir));
                     let prev = old_map.remove(id);
                     let entry = merge_entry(id, spec, Some(dir), false, icon, history_dir, config, read_secret, prev);
-                    // Nếu trùng mã với plugin kèm sẵn thì bản của người dùng thay thế bản kèm sẵn.
                     out.push(entry);
                 }
                 Err(why) => log("plugin", &format!("{name}: {}", plugin::sanitize_error(&why, &[]))),
@@ -1007,7 +986,6 @@ fn merge_entry(
 }
 
 fn default_history_dir() -> PathBuf {
-    // SAFETY: Shell cấp chuỗi UTF-16 kết thúc NUL, sao chép ra trước khi giải phóng bằng CoTaskMemFree.
     let local = unsafe {
         SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None)
             .ok()
@@ -1093,7 +1071,6 @@ fn decode_png(bytes: &[u8]) -> Option<Pic> {
         return None;
     }
     let _com = ComGuard::init();
-    // SAFETY: COM đã khởi tạo qua `ComGuard`; WIC giải mã PNG trong bộ nhớ sang 32bppPBGRA.
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -1124,8 +1101,6 @@ fn decode_png(bytes: &[u8]) -> Option<Pic> {
     }
 }
 
-// ---- Thực thi plugin: HTTP hoặc lệnh ngoài ----
-
 fn mcp_error() -> &'static str { t!("Không đọc được dữ liệu, hãy thử lại", "Cannot read data. Please try again") }
 
 fn rpc_result(body: &[u8], id: u32) -> Result<Value, String> {
@@ -1139,7 +1114,6 @@ fn rpc_result(body: &[u8], id: u32) -> Result<Value, String> {
         return response(v);
     }
     let text = std::str::from_utf8(body).map_err(|_| mcp_error())?.replace("\r\n", "\n");
-    // Chỉ nhận sự kiện đã kết thúc bằng một dòng trống.
     for event in text.split_inclusive("\n\n").filter(|s| s.ends_with("\n\n")) {
         let data = event.lines().filter_map(|l| l.strip_prefix("data:")).collect::<Vec<_>>().join("\n");
         if data.is_empty() {
@@ -1163,7 +1137,6 @@ fn mcp_value(result: &Value) -> Result<Value, String> {
     serde_json::from_str(result["content"][0]["text"].as_str().ok_or(mcp_error())?).map_err(|_| mcp_error().into())
 }
 
-// Giữ nguyên dữ liệu GraphQL cho khoá cá nhân. Phiên MCP chỉ dùng để đọc việc của chính mình.
 fn linear_issues(mut result: Value) -> Result<Value, String> {
     let mut issues = result.get_mut("issues").map(Value::take).unwrap_or(result);
     let rows = issues.as_array_mut().ok_or(mcp_error())?;
@@ -1215,7 +1188,6 @@ fn fetch_mcp(req: &PreparedRequest, call: &plugin::McpCall) -> Result<Value, Str
     mcp_value(&rpc_result(&reply.body, 2)?)
 }
 
-/// Dùng cùng mẫu yêu cầu và cách dựng mặt với lần đọc định kỳ, không ghi lịch sử thử.
 fn check_plugin(
     e: &mut Entry,
     mut cfg: BTreeMap<String, String>,
@@ -1337,7 +1309,6 @@ fn fetch_with_timeout(req: &PreparedRequest, timeout: Duration) -> Result<Value,
         return Err(service_error(reply.status, &parsed.unwrap_or_default()));
     }
     let v = parsed.map_err(|_| t!("Dịch vụ trả dữ liệu không đọc được, hãy thử lại", "Unreadable response. Try again"))?;
-    // Một số dịch vụ trả lỗi trong nội dung dù HTTP báo thành công.
     if v["status"] == "error" && req.url.starts_with("https://api.twelvedata.com/") {
         return Err(service_error(v["code"].as_u64().unwrap_or(400) as u16, &v));
     }
@@ -1418,7 +1389,6 @@ fn execute_plugin_with(
     let mut data = match collect_data(spec, dir, cfg, secrets, token_str.as_deref(), signed_in) {
         Ok(d) => d,
         Err(e) => {
-            // Token bị từ chối thì bỏ cache trong RAM để lần sau xin token mới.
             if token_str.is_some() {
                 google_cache = None;
             }
@@ -1526,7 +1496,6 @@ fn collect_data(
     Ok(data)
 }
 
-// Chỉ cất dấu chọn trong Credential Manager. Không sao chép tệp đăng nhập của công cụ.
 const LOCAL_SESSION: &str = "\0pilune-local-session";
 
 fn session_tool(id: &str) -> Option<&'static str> {
@@ -1689,7 +1658,6 @@ fn run_bytes_timed(
         }
     };
 
-    // Đợi tiến trình chính thoát trong phần thời gian còn lại.
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
@@ -1709,10 +1677,7 @@ fn run_bytes_timed(
     Ok(bytes)
 }
 
-// ---- Theo dõi thư mục plugin đổi ----
-
 fn signal() -> io::Result<OwnedHandle> {
-    // SAFETY: Sự kiện không tên, chuyển quyền đóng duy nhất cho OwnedHandle.
     unsafe { Ok(OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None)?.0)) }
 }
 
@@ -1741,7 +1706,6 @@ fn watch_dir(dir: &Path, stop: &OwnedHandle, shared: &Arc<(Mutex<Shared>, Condva
     let mut timeout = INFINITE;
     loop {
         let mut op = OVERLAPPED { hEvent: events[1], ..Default::default() };
-        // SAFETY: Bộ đệm căn DWORD và `op` sống tới khi nhận xong kết quả I/O (kể cả lúc huỷ).
         unsafe {
             ReadDirectoryChangesW(
                 handle,
@@ -1758,7 +1722,6 @@ fn watch_dir(dir: &Path, stop: &OwnedHandle, shared: &Arc<(Mutex<Shared>, Condva
             )?;
         }
         let mut count = 0u32;
-        // SAFETY: Các handle còn mở; luôn đợi GetOverlappedResult hoàn tất trước khi dùng lại bộ đệm.
         let r = unsafe {
             let r = WaitForMultipleObjects(&events, false, timeout);
             if r.0 != WAIT_OBJECT_0.0 + 1 {
@@ -1803,7 +1766,6 @@ fn system_time_secs(st: &SYSTEMTIME) -> i64 {
 
 fn local_now() -> Now {
     let unix = unix_now();
-    // SAFETY: Đọc giờ hệ thống UTC và đổi sang giờ địa phương vào hai struct cục bộ.
     let tz = unsafe {
         let ft = GetSystemTimeAsFileTime();
         let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
@@ -2059,7 +2021,6 @@ pieces = [{{number = "{{r.value}}"}}]
     #[test]
     fn real_command_runs_with_env_and_kills_process_tree_on_timeout() {
         let dir = Temp::new();
-        // Lệnh thật đọc biến môi trường PILUNE_PACKAGE và in JSON.
         let script = dir.0.join("emit.cmd");
         fs::write(&script, "@echo {\"package\":\"%PILUNE_PACKAGE%\",\"stats\":7}\r\n").unwrap();
         let ok_cmd = vec!["emit.cmd".to_string()];
@@ -2073,7 +2034,6 @@ pieces = [{{number = "{{r.value}}"}}]
         assert_eq!(val["package"], "pilune");
         assert_eq!(val["stats"], 7);
 
-        // Quá giờ: cả tiến trình cha (`cmd.exe`) lẫn tiến trình con (`ping.exe` giữ file `alive`) đều bị dừng.
         let hang_script = dir.0.join("hang.cmd");
         fs::write(&hang_script, "@cmd.exe /d /c \"ping -n 30 127.0.0.1 > alive\"\r\n").unwrap();
         let hang_cmd = vec!["hang.cmd".to_string()];
@@ -2086,10 +2046,8 @@ pieces = [{{number = "{{r.value}}"}}]
         let elapsed = ready.unwrap().elapsed();
         assert_eq!(err, "lệnh chạy quá giờ");
         assert!((timeout..Duration::from_secs(4)).contains(&elapsed));
-        // Nếu tiến trình con vẫn sống, Windows sẽ chặn xoá file `alive`.
         assert!(crate::quota::released(&alive), "tiến trình con phải đã bị dừng");
 
-        // Quá 1 MB stdout bị chặn.
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake.cmd");
         let flood_cmd = vec![fake.to_string_lossy().into_owned(), "flood".into()];
         let err = run_command_with_timeout(&dir.0, &flood_cmd, &[], Duration::from_secs(30))
@@ -2132,7 +2090,6 @@ pieces = [{{number = "{{r.value}}"}}]
         let sample_src = fs::read_to_string(target.join("example/plugin.toml")).unwrap();
         assert!(Spec::parse("example", &sample_src).is_ok());
 
-        // Thư mục trùng tên tiện ích có sẵn `network` phải bị bỏ qua và ghi log.
         fs::create_dir_all(target.join("network")).unwrap();
         fs::write(
             target.join("network/plugin.toml"),
@@ -2167,7 +2124,6 @@ pieces = [{{number = "{{r.value}}"}}]
         let plug_dir = dir.0.join("local-demo");
         fs::create_dir_all(&plug_dir).unwrap();
 
-        // PNG 1x1 đỏ hợp lệ.
         const PNG_1X1: &[u8] = &[
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
             0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
@@ -2253,7 +2209,6 @@ value = "{{d.n|number}}"
             false,
         );
 
-        // Chưa nằm trong want -> trạng thái Off và không gọi mạng.
         let initial = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].state, PluginState::Off);
@@ -2261,7 +2216,6 @@ value = "{{d.n|number}}"
         thread::sleep(Duration::from_millis(150));
         assert_eq!(hits.load(Ordering::SeqCst), 0);
 
-        // Đưa vào want -> chạy ngay và trả về mặt có dữ liệu.
         let id = intern("local-demo");
         plugins.pause(true);
         plugins.want(&[id], None);
@@ -2277,7 +2231,6 @@ value = "{{d.n|number}}"
         assert_eq!(ok_plug.face.chip, vec![Bit::Number("1.234".into())]);
         assert!(matches!(ok_plug.face.card.first(), Some(Block::Hero(h)) if h.value == "1.234"));
 
-        // Đổi cấu hình để gọi lại lần 2 (nhận HTTP 500) -> bỏ mặt cũ, báo lỗi ngắn, không lộ URL.
         let mut cfg2 = Config::default();
         cfg2.plugin.insert("local-demo".into(), BTreeMap::from([("v".into(), "2".into())]));
         plugins.config(&cfg2);
@@ -2296,7 +2249,6 @@ value = "{{d.n|number}}"
         assert!(why.contains("500") && !why.contains("http://"), "lỗi không gọn: {why}");
         assert!(logs.lock().unwrap().iter().any(|l| l.contains("local-demo") && l.contains("500") && !l.contains("http://")));
 
-        // Gỡ khỏi want -> dừng và về trạng thái Off.
         plugins.want(&[], None);
         let off = loop {
             let list = rx.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -2452,7 +2404,6 @@ pieces = [
         );
         fs::write(plug_dir.join("plugin.toml"), &toml).unwrap();
 
-        // Ghi sẵn 1 điểm của hôm qua cho tài khoản `alice` để kiểm tra gộp qua ngày.
         let spec = Spec::parse("social-demo", &toml).unwrap();
         let sig_alice = input_signature(&spec, &BTreeMap::new(), &BTreeMap::new());
         let yesterday = {
@@ -2482,7 +2433,6 @@ pieces = [
         let id = intern("social-demo");
         plugins.want(&[id], None);
 
-        // Lần 1: 150 -> chênh lệch +50 so với 100 hôm qua, đã ghi ra đĩa.
         let p1 = loop {
             let list = rx.recv_timeout(Duration::from_secs(10)).unwrap();
             if matches!(list[0].state, PluginState::Ok(_)) {
@@ -2497,7 +2447,6 @@ pieces = [
         assert_eq!(saved1.day["followers"].len(), 2);
         assert_eq!(saved1.day["followers"][1].value, 150.0);
 
-        // Đổi nhịp trong plugin.toml (không đổi tài khoản) rồi Reload -> đọc lại lần 2 (175) ghi đè hôm nay, vẫn 2 điểm.
         fs::write(plug_dir.join("plugin.toml"), toml.replace("interval = 3600", "interval = 3500")).unwrap();
         plugins.ask(&Ask::Reload);
         let p2 = loop {
@@ -2514,7 +2463,6 @@ pieces = [
         assert_eq!(saved2.day["followers"].len(), 2);
         assert_eq!(saved2.day["followers"][1].value, 175.0);
 
-        // Đổi sang tài khoản `bob` -> lịch sử cũ phải bị bỏ, chỉ còn 1 điểm của hôm nay (20).
         let mut cfg_bob = Config::default();
         cfg_bob.plugin.insert("social-demo".into(), BTreeMap::from([("username".into(), "bob".into())]));
         plugins.config(&cfg_bob);
@@ -2643,7 +2591,6 @@ pieces = [{ number = "{t.clicks}" }]
         );
         let _ = rx.recv_timeout(Duration::from_secs(3)).unwrap();
 
-        // 1. Dán đường dẫn tới file JSON đầy đủ -> tự đọc file một lần và cất bản rút gọn chỉ còn client_email + private_key.
         let (pem_2048, _) = google::test_generate_rsa_pem(2048);
         let sa_path = dir.0.join("sa.json");
         let full = serde_json::json!({
@@ -2663,7 +2610,6 @@ pieces = [{ number = "{t.clicks}" }]
                 break list.into_iter().next().unwrap();
             }
         };
-        // Ô api thứ hai vẫn thiếu kể cả khi plugin chưa nằm trên thanh.
         assert_eq!(ok_p.state, PluginState::NeedsSetup);
         let saved = {
             let map = store.lock().unwrap();
@@ -2673,7 +2619,6 @@ pieces = [{ number = "{t.clicks}" }]
         };
         assert!(saved.len() <= google::CRED_MAX_BYTES && !saved.contains("evil.example"));
 
-        // 2. Dán khoá quá dài (> 2.560 byte) -> báo lỗi rõ ràng, không giữ giá trị lỗi.
         let (pem_4096, _) = google::test_generate_rsa_pem(4096);
         let big = serde_json::json!({
             "client_email": "bot@demo.iam.gserviceaccount.com",
@@ -2702,7 +2647,6 @@ pieces = [{ number = "{t.clicks}" }]
         }
         assert!(store.lock().unwrap().is_empty());
 
-        // Khoá thường cũng chỉ ghi và xoá trên luồng plugin.
         let set = |plugins: &mut Plugins, value: &str| {
             plugins.ask(&Ask::Secret("g-demo".into(), "api".into(), value.into()));
             rx.recv_timeout(Duration::from_secs(5)).unwrap()
@@ -2714,7 +2658,6 @@ pieces = [{ number = "{t.clicks}" }]
         assert!(store.lock().unwrap().is_empty());
     }
 
-    /// Hỏi các dịch vụ thật không cần khoá. Chạy bằng tay: `cargo test -p pilune-platform live_plugins -- --ignored --nocapture`.
     #[test]
     #[ignore = "gọi ra mạng"]
     fn live_plugins_without_keys_answer() {
@@ -2727,7 +2670,6 @@ pieces = [{ number = "{t.clicks}" }]
         }
     }
 
-    /// Khoá giả phải bị từ chối vì là khoá sai: địa chỉ, cách gọi và tiêu đề xác thực đều đúng thì mới tới được bước đó.
     #[test]
     #[ignore = "gọi ra mạng"]
     fn live_plugins_reach_the_key_check() {
@@ -2756,11 +2698,9 @@ pieces = [{ number = "{t.clicks}" }]
         }
     }
 
-    /// Bốn dịch vụ mới (Search Console, Google Analytics, X, Instagram) phải trả đúng lỗi thiếu quyền với khoá bịa.
     #[test]
     #[ignore = "gọi ra mạng"]
     fn live_dot_5_plugins_reject_fake_credentials() {
-        // 1. OAuth2 token endpoint thật từ chối tài khoản dịch vụ giả đã ký JWT RS256 hợp lệ.
         let (pem, _) = google::test_generate_rsa_pem(2048);
         let fake_sa = serde_json::json!({
             "client_email": "pilune-test@pilune-khong-co-that.iam.gserviceaccount.com",
@@ -2777,7 +2717,6 @@ pieces = [{ number = "{t.clicks}" }]
         println!("google-oauth2: {oauth_err}");
         assert!(oauth_err.contains("từ chối") || oauth_err.contains("không hợp lệ"), "{oauth_err}");
 
-        // 2. Bốn địa chỉ API thật phải trả lỗi thiếu quyền khi gửi khoá bịa.
         type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
         let cases: &[Case<'_>] = &[
             ("search-console", &[("site", "https://example.com/")], Some("ya29.pilune_fake_token")),

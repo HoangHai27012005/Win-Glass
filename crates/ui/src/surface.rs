@@ -1,6 +1,3 @@
-//! Nút hiện mặt vẽ `CompositionSurfaceBrush` từ ngoài (ví dụ video bìa album động),
-//! hỗ trợ bo góc, làm mờ bằng hiệu ứng Composition (GPU), phủ tối, tan mờ ở mép và mờ dần khi hiện.
-
 use std::fmt;
 use std::sync::Mutex;
 
@@ -38,32 +35,21 @@ use crate::layout::RectF;
 use crate::paint::{Ink, draw_cover_at};
 use crate::painter::WarpPainter;
 
-/// Mặt vẽ `CompositionSurfaceBrush` đưa từ ngoài vào cây [`crate::node::Node`].
 #[derive(Clone)]
 pub struct Surface {
-    /// Định danh của phiên mặt vẽ; đổi clip mới thì đổi `id`.
     pub id: u64,
-    /// Cọ `CompositionSurfaceBrush` do bên ngoài giữ vòng đời. `None` chỉ dùng khi dựng ảnh tĩnh ngoại tuyến.
     pub brush: Option<CompositionSurfaceBrush>,
-    /// Phân biệt bìa dọc 3:4 với bìa vuông của Apple.
     pub portrait: bool,
-    /// Độ mờ Gaussian Blur (DIP) chạy trên GPU bằng Composition. `0.0` là nét nguyên gốc.
     pub blur: f32,
-    /// Độ đục của bản thân mặt vẽ (`0.0..=1.0`). Dùng thấp hơn `1.0` trên nền tối để giữ tương phản chữ.
     pub art_opacity: f32,
-    /// Lớp nền tối nằm dưới mặt vẽ và cùng tan mờ ở mép để bảo đảm tương phản >= 4,5:1 kể cả trên nền sáng.
     pub base_tint: Option<Color>,
-    /// Tan mờ dần về trong suốt ở bốn mép (dùng cho nền ô Nhạc).
     pub edge_fade: bool,
     pub vertical_fade: bool,
-    /// Thời gian mờ dần vào khi lớp mới hiện (mili giây, ví dụ `300`). `0` là theo mặc định của `LayerSet`.
     pub fade_ms: u32,
-    /// Ảnh tĩnh mẫu tuỳ chọn, chỉ dùng bởi `paint()` khi dựng ảnh ngoại tuyến cho kiểm thử.
     pub preview: Option<Pic>,
 }
 
 impl Surface {
-    /// Bìa động sắc nét (không mờ, mờ dần vào trong 300 ms).
     pub fn cover(id: u64, brush: Option<CompositionSurfaceBrush>) -> Self {
         Self {
             id,
@@ -79,8 +65,6 @@ impl Surface {
         }
     }
 
-    /// Quầng màu nền ô Nhạc toả ra từ bìa vuông: làm mờ sâu bằng Composition (GPU), phủ nền tối
-    /// giữ tương phản >= 4,5:1 kể cả bìa trắng tinh, tan dần về 0 ở mép phải, trên và dưới.
     pub fn backdrop(id: u64, brush: Option<CompositionSurfaceBrush>) -> Self {
         Self {
             id,
@@ -137,8 +121,6 @@ impl fmt::Debug for Surface {
     }
 }
 
-// ---- Hiệu ứng Gaussian Blur của Composition (GPU) riêng cho Surface ----
-
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct SurfaceBlurEffect {
     name: Mutex<HSTRING>,
@@ -173,7 +155,6 @@ impl IGraphicsEffectD2D1Interop_Impl for SurfaceBlurEffect_Impl {
         if name.is_null() || index.is_null() || mapping.is_null() {
             return Err(E_INVALIDARG.into());
         }
-        // SAFETY: `name` là chuỗi UTF-16 kết thúc NUL do Composition truyền vào.
         let prop = unsafe { name.to_string() }.unwrap_or_default();
         let idx = match prop.as_str() {
             "BlurAmount" => D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
@@ -181,7 +162,6 @@ impl IGraphicsEffectD2D1Interop_Impl for SurfaceBlurEffect_Impl {
             "BorderMode" => D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
             _ => return Err(E_INVALIDARG.into()),
         };
-        // SAFETY: `index` và `mapping` hợp lệ theo hợp đồng COM.
         unsafe {
             *index = idx;
             *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
@@ -215,9 +195,6 @@ impl IGraphicsEffectD2D1Interop_Impl for SurfaceBlurEffect_Impl {
     }
 }
 
-/// Mặt nạ quầng toả elip ở toạ độ chuẩn hoá `(u, v) ∈ [0, 1] × [0, 1]`.
-/// Đậm nhất quanh tâm bìa vuông `(0.12, 0.48)`, ôm tràn sát mép trái bảng rồi tan êm về đúng `0.0`
-/// ở mép phải, mép trên và mép dưới (đạo hàm bậc 1 và 2 bằng 0 tại biên để không bao giờ thấy gờ).
 fn edge_mask_alpha(u: f32, v: f32, vertical:bool) -> f32 {
     if vertical {return (v.min(1.-v)*5.).clamp(0.,1.);}
     const CX: f32 = 0.12;
@@ -253,7 +230,6 @@ fn create_edge_mask_surface(
             let u = (x as f32 + 0.5) / W as f32;
             let a = (edge_mask_alpha(u, v, vertical) * 255.0).round().clamp(0.0, 255.0) as u8;
             let i = ((y * W + x) * 4) as usize;
-            // Tiền nhân alpha với màu trắng: mặt nạ Composition chỉ lấy kênh alpha.
             px[i] = a;
             px[i + 1] = a;
             px[i + 2] = a;
@@ -269,7 +245,6 @@ fn create_edge_mask_surface(
             dpiX: 96.0,
             dpiY: 96.0,
         };
-        // SAFETY: `px` có đúng `W * H * 4` byte trong suốt lệnh tạo và vẽ bitmap.
         unsafe {
             if let Ok(bmp) = rt.CreateBitmap(D2D_SIZE_U { width: W, height: H }, Some(px.as_ptr().cast()), W * 4, &props) {
                 let dst = D2D_RECT_F { left: 0.0, top: 0.0, right: W as f32, bottom: H as f32 };
@@ -283,8 +258,6 @@ fn create_edge_mask_surface(
     Ok((surface, brush))
 }
 
-/// Cây visual Composition bọc một [`Surface`] bên ngoài trong `LayerSet`.
-/// Không bao giờ gọi `.Close()` lên `Surface::brush` gốc vì bên ngoài đang giữ quyền sở hữu và dùng chung nó.
 pub(crate) struct ExternalVisual {
     root: ContainerVisual,
     base_sprite: Option<SpriteVisual>,
@@ -330,7 +303,6 @@ impl ExternalVisual {
             (None, None)
         };
 
-        // 1. Nền tối bên dưới mặt vẽ (cùng mặt nạ tan mép) để chữ luôn đạt tương phản >= 4,5:1.
         let base_sprite = if let Some(tint) = surf.base_tint
             && tint.a > 0.0
         {
@@ -356,7 +328,6 @@ impl ExternalVisual {
             None
         };
 
-        // 2. Mặt vẽ từ ngoài (nguyên gốc hoặc làm mờ bằng Gaussian Blur trên GPU).
         let art_sprite = if let Some(ext_brush) = &surf.brush {
             let source_brush: CompositionBrush = if surf.blur > 0.01 {
                 let src_param = CompositionEffectSourceParameter::Create(h!("source"))?;
@@ -442,9 +413,6 @@ impl ExternalVisual {
     }
 }
 
-// ---- Vẽ mô phỏng ngoại tuyến cho `paint()` (chỉ dùng trong kiểm thử và ảnh mẫu) ----
-
-/// Bìa album làm nền cả bảng: mềm vừa đủ để che điểm ảnh bị phóng to, vẫn nhận ra hình trên bìa.
 pub fn album_backdrop(src: &Pic) -> Pic {
     let mut small = src.0.shrunk(240);
     if let Some(b) = std::sync::Arc::get_mut(&mut small.0)
@@ -508,7 +476,6 @@ fn box_blur_rgba(buf: &mut [u8], w: usize, h: usize, radius: usize) {
     }
 }
 
-/// Vẽ [`Surface::preview`] lên `ID2D1RenderTarget` khi dựng ảnh tĩnh ngoại tuyến (`paint()`).
 pub(crate) fn paint_preview(
     _ink: &Ink,
     rt: &ID2D1RenderTarget,
@@ -527,7 +494,6 @@ pub(crate) fn paint_preview(
         return;
     }
 
-    // Dựng bitmap nền đã thu nhỏ, làm mờ và áp mặt nạ mép giống hệt đường dẫn Composition.
     let w = (rect.w * scale).round().clamp(1.0, 512.0) as usize;
     let h = (rect.h * scale).round().clamp(1.0, 256.0) as usize;
     let sw = pic.0.w as f32;
@@ -564,14 +530,12 @@ pub(crate) fn paint_preview(
             let i = (y * w + x) * 4;
             let (sb, sg, sr) = (f32::from(out[i]), f32::from(out[i + 1]), f32::from(out[i + 2]));
 
-            // Lớp 1: `base_tint` * `m` (tiền nhân alpha).
             let (mut pb, mut pg, mut pr, mut pa) = if let Some(t) = tint {
                 let ta = t.a.clamp(0.0, 1.0) * m;
                 (f32::from(t.b) * ta, f32::from(t.g) * ta, f32::from(t.r) * ta, ta)
             } else {
                 (0.0, 0.0, 0.0, 0.0)
             };
-            // Lớp 2: ảnh mờ * `art_opacity` * `m` chồng lên trên (Porter-Duff SrcOver).
             let aa = art_a * m;
             pb = sb * aa + pb * (1.0 - aa);
             pg = sg * aa + pg * (1.0 - aa);
@@ -593,7 +557,6 @@ pub(crate) fn paint_preview(
         dpiX: 96.0,
         dpiY: 96.0,
     };
-    // SAFETY: `out` dài đúng `w * h * 4` byte trong suốt lệnh CreateBitmap và DrawBitmap.
     unsafe {
         if let Ok(bmp) = rt.CreateBitmap(
             D2D_SIZE_U { width: w as u32, height: h as u32 },
@@ -612,7 +575,6 @@ pub(crate) fn paint_preview(
     }
 }
 
-/// Tính tỉ lệ tương phản WCAG 2.1 giữa chữ màu `fg` (trộn alpha lên `bg_rgb`) và nền `bg_rgb`.
 pub fn wcag_contrast(fg: Color, bg_rgb: (u8, u8, u8)) -> f32 {
     let blend = |f: u8, b: u8, a: f32| (f32::from(f) * a + f32::from(b) * (1.0 - a)) / 255.0;
     let lin = |c: f32| {
@@ -726,7 +688,6 @@ mod tests {
         assert!(set.has_layer(Key::of("art-bg")));
         assert!(set.has_layer(Key::of("art-cover")));
 
-        // Bỏ lớp nền nhưng vẫn giữ `shared_brush` sống để bìa vuông dùng tiếp.
         let only_cover: Node<()> = stack([surface(Surface::cover(42, Some(shared_brush.clone())), 65.0, 65.0)
             .radius(14.0)
             .key(Key::of("art-cover"), Motion::Slide)])

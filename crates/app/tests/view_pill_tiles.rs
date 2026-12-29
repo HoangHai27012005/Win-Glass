@@ -1,7 +1,3 @@
-//! Các ô trong bảng chính theo ý người dùng, và trang Pill để sắp xếp chúng.
-//!
-//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì ảnh PNG được ghi vào đó để soi bằng mắt.
-
 use std::collections::{HashMap, HashSet};
 
 use pilune::view::{self, Cx};
@@ -35,7 +31,6 @@ fn draw(name: &str, ink: &Ink, n: &Node<Action>) -> Laid {
     laid
 }
 
-/// Các ô mốc kéo được (bỏ qua mục chỉ là nguồn ở kho), theo thứ tự trên màn hình.
 fn tiles(n: &Node<Action>, laid: &Laid) -> Vec<(u64, RectF)> {
     let mut out = vec![];
     walk(n, laid, &mut |n, r| {
@@ -44,7 +39,6 @@ fn tiles(n: &Node<Action>, laid: &Laid) -> Vec<(u64, RectF)> {
     out
 }
 
-/// Các mục chỉ là nguồn kéo ở kho bên phải.
 fn sources(n: &Node<Action>, laid: &Laid) -> Vec<(u64, RectF)> {
     let mut out = vec![];
     walk(n, laid, &mut |n, r| {
@@ -121,7 +115,6 @@ fn the_panel_shows_exactly_the_tiles_the_user_chose_in_that_order() {
     assert_eq!([0, 1, 2, 3, 4, 5, 6].map(wide), [true, true, false, false, false, false, true], "ô lẻ đôi giãn hết hàng");
     assert!(names.contains(&"Máy tính".to_string()) && !names.contains(&"Thông báo".to_string()));
 
-    // Tiện ích không có trang riêng trong pill thì mở thẻ của nó.
     let n = view::panel(&Cx::new(&app, 0, &ink), Page::Home);
     let laid = layout(&ink, &n, 500.0, 1000.0);
     let mut opens = vec![];
@@ -129,7 +122,6 @@ fn the_panel_shows_exactly_the_tiles_the_user_chose_in_that_order() {
     assert!(opens.contains(&Action::Open(Place::Card(Card::Widget(intern("network"))))));
     assert!(opens.contains(&Action::Open(Place::Panel(Page::Todos))));
 
-    // Đang kéo: ô mờ đi ở chỗ mới, kéo hẳn ra ngoài thì các ô còn lại khép lại.
     run(&mut app, Do::TileSort { id: code("network"), step: Sorted::Start });
     run(&mut app, Do::TileSort { id: code("network"), step: Sorted::Near(code("todos"), false) });
     let (shown, _, _) = home("pill-tiles-dragging", &ink, &app);
@@ -158,7 +150,6 @@ fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
     run(&mut app, Do::Pick(Some(intern("todos"))));
     let (_, names) = page("settings-pill-picked", &ink, &app);
     assert!(names.contains(&"Hiện trên thanh".to_string()) && names.contains(&"Bỏ khỏi pill".to_string()));
-    // Agent chỉ có trong pill nên không mời đặt lên thanh.
     run(&mut app, Do::Pick(Some(intern("agent"))));
     assert!(!page("settings-pill-agent", &ink, &app).1.contains(&"Hiện trên thanh".to_string()));
 
@@ -171,17 +162,14 @@ fn the_pill_page_arranges_tiles_and_the_store_leaves_them_out() {
     let list = store(&app, "settings-store-widgets");
     assert!(list.contains(&"network"));
     assert!(app.tiles().iter().all(|id| !list.contains(id)), "{list:?}");
-    // Bỏ khỏi pill thì nó trở lại kho.
     run(&mut app, Do::Tile(intern("todos"), false));
     assert!(store(&app, "settings-store-after-remove").contains(&"todos"));
 
-    // Tìm thì vẫn thấy, và dẫn sang trang Pill.
     run(&mut app, Do::Query("hẹn giờ".into()));
     let (_, names) = page("settings-store-search", &ink, &app);
     assert!(names.contains(&"Hẹn giờ trong pill".to_string()), "{names:?}");
 }
 
-/// Cuộn trang Thanh và tiện ích thì chỉ danh sách tiện ích chạy, tên kho, ô tìm và các nhóm đứng yên.
 #[test]
 fn the_store_heading_stays_put_and_bar_placement_lives_in_bar_style() {
     let ink = Ink::new().unwrap();
@@ -235,7 +223,6 @@ fn the_store_heading_stays_put_and_bar_placement_lives_in_bar_style() {
     }
 }
 
-/// Thanh thời gian của bài hát: bấm hay kéo chỗ nào thì nhạc tới chỗ đó, núm hiện khi chuột ở trên mà không xê dịch gì.
 #[test]
 fn the_song_bar_can_be_dragged_and_shows_a_knob_only_when_needed() {
     let ink = Ink::new().unwrap();
@@ -246,7 +233,6 @@ fn the_song_bar_can_be_dragged_and_shows_a_knob_only_when_needed() {
         let tree = hit::build(&n, &laid, (0.0, 0.0), &HashMap::new());
         let t = tree.targets.iter().find(|t| t.drag.is_some()).map(|t| (t.rect, t.drag.clone().unwrap()));
         let reached = t.as_ref().map(|(r, _)| {
-            // Thanh mảnh nhưng vùng bấm vẫn đủ cao.
             hit::at(&tree, r.x + r.w * 0.5, r.y + r.h * 0.5 + 12.0).is_some_and(|t| t.drag.is_some())
         });
         (t, reached, laid.rect)
@@ -268,7 +254,6 @@ fn the_song_bar_can_be_dragged_and_shows_a_knob_only_when_needed() {
     assert!(bar(&app, "seek-not-allowed").0.is_none(), "app nhạc không cho tua thì không mời kéo");
 }
 
-/// Tập 16 ô giống cấu hình thực tế, đủ dữ liệu cho mọi ô để so khớp và soi ảnh.
 fn full_16_tiles_app(ink: &Ink) -> App {
     let mut app = sample::coding(&|name| sample_pic(ink, name));
     app.config.weather.place = "Hà Nội".into();
@@ -340,12 +325,10 @@ fn collect_texts(n: &Node<Action>, laid: &Laid) -> Vec<String> {
 fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     let ink = Ink::new().unwrap();
 
-    // 0. Ảnh bảng chính thật cùng dữ liệu 16 ô để đặt cạnh soi bằng mắt.
     let mut full = full_16_tiles_app(&ink);
     let real_home = view::panel(&Cx::new(&full, 0, &ink), Page::Home);
     let _ = draw("main-panel-reference", &ink, &real_home);
 
-    // 1. Trang Pill, phần "Sắp xếp ô" với 16 ô, trộn cả ô đang có nội dung và ô mờ chưa có nội dung.
     let mut mixed = full_16_tiles_app(&ink);
     mixed.config.weather.place.clear();
     mixed.coding.ports.clear();
@@ -368,7 +351,6 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     assert!(texts_mixed.iter().any(|t| t == "Kéo ô lên số trang để chuyển, kéo ra ngoài để bỏ."));
     assert!(texts_mixed.iter().any(|t| t.contains("tự hiện khi")), "ô mờ phải ghi khi nào tự hiện");
 
-    // Kiểm tra mọi nút bấm bên trong cột pill giả lập chỉ phát Do::Pick (không phát Media/Open/Widget/Seek).
     let mut bad_actions = vec![];
     walk(&n_mixed, &l_mixed, &mut |node, r| {
         if r.x >= 216.0 && r.x + r.w <= 216.0 + 26.0 + 289.0 + 1.0 && r.y >= 114.0 && r.y + r.h <= 580.0 {
@@ -383,13 +365,11 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     });
     assert!(bad_actions.is_empty(), "nút trong pill giả lập phát hành động thật: {bad_actions:?}");
 
-    // 1b. Bản đủ nội dung cả 16 ô (giống hệt bang-chinh-tham-khao.png).
     run(&mut full, Do::Tiles(None));
     let n_full = view::settings::settings(&Cx::new(&full, 0, &ink), full.settings.as_ref().unwrap());
     let l_full = draw("settings-pill-full-16-tiles", &ink, &n_full);
     check_settings_invariants("settings-pill-full-16-tiles", &n_full, &l_full);
 
-    // 2. Đang kéo một mục từ kho ("mang") vào giữa pill (trước "viec").
     let mut dragging = full_16_tiles_app(&ink);
     run(&mut dragging, Do::Tiles(None));
     run(&mut dragging, Do::TileSort { id: code("network"), step: Sorted::Start });
@@ -402,7 +382,6 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     let todo_pos = drag_ids.iter().position(|&id| id == code("todos")).unwrap();
     assert_eq!(network_pos + 1, todo_pos);
 
-    // 3. Đang chọn một ô ("viec").
     let mut picked = full_16_tiles_app(&ink);
     run(&mut picked, Do::Tiles(None));
     run(&mut picked, Do::Pick(Some(intern("todos"))));
@@ -413,7 +392,6 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     assert!(pick_labels.contains(&"Hiện trên thanh".to_string()));
     assert!(pick_labels.contains(&"Bỏ khỏi pill".to_string()));
 
-    // 4. Pill trống: hiện ô "Kéo một mục vào đây" làm mốc nhận thả (id 0, không phải nguồn).
     let mut empty = full_16_tiles_app(&ink);
     empty.config.pill.tiles.clear();
     run(&mut empty, Do::Tiles(None));
@@ -429,7 +407,6 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     });
     assert!(has_drop_slot, "pill trống phải có ô mốc nhận thả");
 
-    // 5. Phần "Kiểu dáng" và tìm kiếm nhảy tới dòng đó.
     let mut behavior = full_16_tiles_app(&ink);
     run(&mut behavior, Do::Open(Tab::Pill));
     let n_beh = view::settings::settings(&Cx::new(&behavior, 0, &ink), behavior.settings.as_ref().unwrap());
@@ -447,7 +424,6 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     assert_eq!(behavior.settings.as_ref().unwrap().tab, Tab::Music);
     assert!(!behavior.settings.as_ref().unwrap().arrange);
 
-    // 6. Cửa sổ thấp 500 px: hai cột co theo, không tràn ra ngoài 500 px.
     let mut low = full_16_tiles_app(&ink);
     low.monitors = vec![MonitorInfo { rect: Rect { x: 0, y: 0, w: 1920, h: 556 }, scale: 1.0, hz: 60 }];
     run(&mut low, Do::Tiles(None));
@@ -455,7 +431,6 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     let l_low = draw("settings-pill-short-500", &ink, &n_low);
     check_settings_invariants("settings-pill-short-500", &n_low, &l_low);
     assert!((l_low.rect.h - 500.0).abs() < 0.5, "cửa sổ phải co còn 500 px: {}", l_low.rect.h);
-    // Kiểm tra dòng dưới cùng (about_tile) vẫn nằm trọn trong 500 px.
     walk(&n_low, &l_low, &mut |node, r| {
         if let Kind::Text(s, _) = &node.kind
             && s.contains("Kéo một mục vào pill")
@@ -464,7 +439,6 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
         }
     });
 
-    // 7. Thanh ở dưới + dáng Notch (có backdrop), và Notch không backdrop.
     let mut notch_bot = full_16_tiles_app(&ink);
     notch_bot.config.bar.position = Edge::Bottom;
     notch_bot.config.pill.shape = Shape::Notch;
@@ -482,12 +456,10 @@ fn pill_page_renders_all_states_with_simulated_pill_and_spare_list() {
     check_settings_invariants("settings-pill-notch-no-background", &n_nobg, &l_nobg);
 }
 
-/// Thứ tự và cách ghép hàng (trọn hàng / cặp nửa hàng) của pill giả lập trùng bảng thật khi mọi ô đều có nội dung.
 #[test]
 fn simulated_pill_matches_real_panel_order_and_row_packing() {
     let ink = Ink::new().unwrap();
     let mut app = full_16_tiles_app(&ink);
-    // Bỏ một ô nửa hàng ở giữa để kiểm tra cả trường hợp ô lẻ đôi giãn ra trọn hàng.
     app.config.pill.tiles.retain(|x| x != "layouts");
     run(&mut app, Do::Tiles(None));
 
@@ -520,7 +492,6 @@ fn simulated_pill_matches_real_panel_order_and_row_packing() {
     assert_eq!(sim_pack, real_pack, "cách ghép hàng của pill giả lập phải trùng bảng thật");
 }
 
-/// Đồng hồ và nhạc chạy từng giây: chỉ đúng lớp đổi được vẽ lại, cả trang đứng yên.
 #[test]
 fn live_clock_and_media_ticks_only_repaint_changed_layer_in_pill_page() {
     let ink = Ink::new().unwrap();
@@ -529,14 +500,12 @@ fn live_clock_and_media_ticks_only_repaint_changed_layer_in_pill_page() {
     let build = |a: &App| view::settings::settings(&Cx::new(a, 0, &ink), a.settings.as_ref().unwrap());
     let (w, h) = view::settings::SIZE;
 
-    // 1. Nhạc chạy thêm 1 giây: chỉ lớp `tile/nhac` vẽ lại.
     let old = build(&app);
     app.now += 1_000;
     let new = build(&app);
     let ops = changes(&ink, &old, &new, w, h);
     assert_eq!(ops, vec![LayerOp::Repaint { key: Key::at("tile", "music"), motion: pilune_ui::node::Motion::Slide }]);
 
-    // 2. Đồng hồ sang phút kế: chỉ đầu pill giả lập (`pill-preview-head`) vẽ lại.
     let old2 = build(&app);
     app.clock.minute = (app.clock.minute + 1) % 60;
     let new2 = build(&app);

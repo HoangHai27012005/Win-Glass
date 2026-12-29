@@ -1,4 +1,3 @@
-//! Trạng thái phiên khi không dùng T3 Code.
 mod config;
 pub(crate) mod pipe;
 #[cfg(test)]
@@ -117,7 +116,6 @@ impl State {
     fn publish(&mut self, emit: &Emit, now: Unix) {
         self.sessions.retain(|(a, seen)| {
             self.hooks.iter().any(|h| h.on && h.tool == a.tool)
-                // Đóng cửa sổ lệnh giữa chừng thì không có tin kết thúc, nên phiên im quá lâu phải tự rời đi.
                 && now.saturating_sub(*seen) < if a.state == AgentState::WaitingCommand { 4 * 3600 } else { 1800 }
         });
         let next = self
@@ -271,7 +269,6 @@ fn location(tool: Tool) -> Option<PathBuf> {
     root.is_absolute().then(|| root.join(file))
 }
 
-/// Các cặp `(tên công cụ, đường dẫn file cấu hình)` mà Pilune hỗ trợ gắn hook.
 pub(crate) fn configured_files() -> Vec<(String, PathBuf)> {
     TOOLS
         .into_iter()
@@ -279,13 +276,11 @@ pub(crate) fn configured_files() -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// Nếu file đã có hook của Pilune thì sửa đường dẫn sang `exe`; chưa bật thì giữ nguyên.
 pub(crate) fn relink_file(path: &Path, key: &str, exe: &Path) -> std::io::Result<bool> {
     let exe = exe.to_str().ok_or(std::io::ErrorKind::InvalidInput)?;
     config::update(path, key, exe, None)
 }
 
-/// Gỡ hook của Pilune khỏi file cấu hình nếu đang bật.
 pub(crate) fn remove_file(path: &Path, key: &str) -> std::io::Result<bool> {
     config::update(path, key, "", Some(false))
 }
@@ -295,7 +290,6 @@ pub(crate) fn relink_or_enable_for_test(path: &Path, key: &str, exe: &Path) {
     config::update(path, key, exe.to_str().unwrap(), Some(true)).unwrap();
 }
 
-/// Tiến trình --hook luôn thoát thành công, kể cả khi công cụ không đóng stdin.
 pub fn relay(tool: &str) -> ExitCode {
     relay_to(tool, pipe::name)
 }

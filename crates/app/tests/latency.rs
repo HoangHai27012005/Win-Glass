@@ -1,5 +1,3 @@
-//! Đo thời gian dựng một khung của Start. Chạy tay: `cargo test --release -p pilune --test latency -- --ignored --nocapture`.
-
 use std::time::Instant;
 
 use pilune::frames;

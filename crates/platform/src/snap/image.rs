@@ -1,4 +1,3 @@
-//! Bộ giải/mã WIC qua Windows.Graphics.Imaging. Tạo khung mới để không mang theo EXIF/GPS.
 use pilune_core::{
     snap::{Preset, SnapEvent, Source},
     t, tf,
@@ -173,7 +172,6 @@ mod tests {
         })
         .unwrap();
         let (mut jpg, _) = convert(&png, Preset::Jpeg).unwrap();
-        // APP1 EXIF little endian, orientation 6 (90°).
         let marker = [
             0xff, 0xe1, 0, 34, 69, 120, 105, 102, 0, 0, 73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3,
             0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,

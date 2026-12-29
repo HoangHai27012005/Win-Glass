@@ -1,5 +1,3 @@
-//! Kiểm thử ảnh mẫu và hành vi của thanh và viên pill (Việc 14).
-
 use std::sync::Arc;
 
 use pilune::view::{self, ARROW, Cluster, Cx, tray_key};
@@ -18,13 +16,11 @@ const TOL: Diff = Diff { mean: 4.0, edge: 1.0 };
 
 fn sample_app(ink: &Ink) -> App {
     let mut app = sample::app(&|name| sample_pic(ink, name));
-    // Ảnh mẫu tĩnh chụp khi chưa bật chấm cam góc pill.
     app.waiting = false;
     before_a_line(&mut app);
     app
 }
 
-/// Ảnh mẫu vẽ pill nhạc lúc sắp vào câu hát, rộng đủ 288 px.
 fn before_a_line(app: &mut App) {
     use pilune_core::lyrics::{media_position, parse_lrc, track_key};
     let m = app.media.as_ref().unwrap();
@@ -116,7 +112,6 @@ fn collect_text<A>(n: &Node<A>) -> String {
     out
 }
 
-/// Dựng ảnh cửa sổ Cài đặt đã cuộn tới đúng nhóm chứa `anchor` (bỏ các nhóm phía trên trong cột cuộn).
 fn paint_settings_from(ink: &Ink, f: pilune_ui::Frame<Action>, anchor: &str) -> Bitmap {
     fn trim(n: &mut Node<Action>, anchor: &str) -> bool {
         if n.key == Some(Key::at("settings-page", "Look"))
@@ -187,7 +182,6 @@ fn smart_bar_settings() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
 
-    // Trang Thanh và tiện ích trở lại như trước: không còn phần chỉnh thanh chen vào Kho tiện ích.
     let bar_page = pilune::frames::settings(&Cx::new(&app, 0, &ink), &Settings { tab: Tab::Bar, arrange: true, ..Settings::default() });
     let bar_text = collect_text(&bar_page.content);
     for moved in [
@@ -202,7 +196,6 @@ fn smart_bar_settings() {
         assert!(!bar_text.contains(moved), "trang Thanh không còn chứa `{moved}`");
     }
 
-    // Tìm cài đặt dẫn đúng sang trang Giao diện cho mọi mục đã chuyển.
     let cx = Cx::new(&app, 0, &ink);
     for query in [
         "Chiều cao thanh",
@@ -455,7 +448,6 @@ fn bar_charge_samples() {
         found
     };
 
-    // Kiểm tra đủ bốn kiểu thông báo pin: đang sạc (50%, 100%), rút sạc (50%), pin yếu 20% (WARN) và 10% (BAD).
     for (name, start, percent, charging) in [
         ("min", Battery { percent: 52, charging: false }, 10, false),
         ("low20", Battery { percent: 52, charging: false }, 20, false),
@@ -506,7 +498,6 @@ fn bar_charge_samples() {
                     let mut n = f.content.fill(f.fill.clone()).size(r.w, r.h);
                     let rad = f.radius[0].max(f.radius[2]);
                     if rad > 0.0 && f.radius[0] != f.radius[2] {
-                        // Dáng Notch chỉ bo hai góc phía trong màn hình, giữ vuông phía dính mép.
                         let edge_align = if cx.below() {
                             pilune_ui::node::Align::End
                         } else {
@@ -665,7 +656,6 @@ fn pill_follows_bar_height_across_states_and_shapes() {
                     } else {
                         assert_eq!(pf.rect.y + pf.rect.h, 1080.0);
                     }
-                    // Cỡ chữ chính trong pill giữ nguyên 14.5 ở mọi chiều cao thanh.
                     let mut saw_14_5 = false;
                     walk_nodes(&pill_node, &mut |n| {
                         if let Kind::Text(_, st) = &n.kind
@@ -739,7 +729,6 @@ fn mockup_bars_match() {
 
     let mut app_clock_notch = sample_app(&ink);
     app_clock_notch.config.pill.shape = Shape::Notch;
-    // Ảnh mẫu vẽ trên một hình nền khác, nên so với dải tối dùng khi chưa có hình nền.
     app_clock_notch.themes[0].strip = None;
     app_clock_notch.pill = Pill::Date;
     let d3 = check_bar(&ink, &app_clock_notch, "bar-clock-notch");
@@ -760,7 +749,6 @@ fn mockup_pills_match() {
     let ink = Ink::new().unwrap();
     let base = sample_app(&ink);
 
-    // Các pill đạt chuẩn chặt mean <= 4.0, edge <= 1.0 ngay trên crates/ui hiện tại.
     let strict = |a: &App, name: &str| {
         let (_, bmp) = render_pill(&ink, a);
         let d = compare_with(name, &bmp, TOL)
@@ -779,9 +767,6 @@ fn mockup_pills_match() {
     a_code.pill = Pill::Code { app: "Google".into(), code: "482913".into(), ends: 46_800 };
     strict(&a_code, "pill-code");
 
-    // shortcut: các pill nhiều chữ giữ edge <= 1.00 px, tạm nới ngưỡng mean chờ crates/ui sửa hai lỗi:
-    // (1) chữ thang xám vs ClearType RGB của Chrome đẩy mean vùng chữ lên ~14/255 dù đúng 0 px;
-    // (2) compare_with cắt cứng crop_x = 24 nên lệch 1 px với pill bề rộng lẻ (149, 295, 317, 341).
     let edge_strict = |a: &App, name: &str, mean_cap: f32| {
         let (_, bmp) = render_pill(&ink, a);
         let d = compare_with(name, &bmp, Diff { mean: mean_cap, edge: 1.0 })
@@ -832,8 +817,6 @@ fn mockup_pills_match() {
     a_msg.pill = Pill::Notice(msg);
     edge_strict(&a_msg, "pill-msg", 6.5);
 
-    // pill-timer: trạng thái đứng yên (48/60 giây).
-    // Lưu ảnh so sánh và kiểm tra số đo thực tế vì Timer không có nhãn "Nghỉ mắt" và Shape::Edge bắt đầu từ đỉnh giữa.
     let mut a_timer = sample_app(&ink);
     a_timer.pill = Pill::Timer(Timer { kind: TimerKind::Timer, ends_at: sample::NOW + 48, total: 60 });
     let cx_t = Cx::new(&a_timer, 0, &ink);
@@ -865,7 +848,6 @@ fn clusters_hide_by_priority_and_never_overlap_pill() {
     let cx = Cx::new(&app, 0, &ink);
     let pill_w = layout(&ink, &view::pill(&cx), 440.0, 100.0).rect.w;
 
-    // 1920: đủ cả bốn cụm.
     let full = view::bar(&cx, 1920.0, pill_w);
     let names: Vec<Cluster> = full.iter().map(|(c, _)| *c).collect();
     assert!(names.contains(&Cluster::Machine));
@@ -873,7 +855,6 @@ fn clusters_hide_by_priority_and_never_overlap_pill() {
     assert!(names.contains(&Cluster::Apps));
     assert!(names.contains(&Cluster::Status));
 
-    // Thu hẹp dần: bên trái mất Machine trước rồi mới mất Quota; Status luôn còn; không cụm nào chồng lên pill.
     let mut machine_gone_at = None;
     let mut quota_gone_at = None;
     let mut apps_gone_at = None;
@@ -923,7 +904,6 @@ fn clusters_hide_by_priority_and_never_overlap_pill() {
     );
     assert!(apps_gone_at.is_some(), "Apps phải ẩn khi màn quá hẹp");
 
-    // Đủ bảy cụm (Đợt 3): bên trái ẩn Walls -> Project -> Machine -> Quota; bên phải ẩn GitHub -> Apps; Status luôn còn.
     let mut coding = sample::coding(&|name| sample_pic(&ink, name));
     coding.waiting = false;
     let cx3 = Cx::new(&coding, 0, &ink);
@@ -1008,35 +988,30 @@ fn clusters_hide_by_priority_and_never_overlap_pill() {
 fn status_reflects_battery_net_mute_and_date() {
     let ink = Ink::new().unwrap();
 
-    // Không có pin -> không có số pin.
     let mut app = sample_app(&ink);
     app.battery = None;
     let cx = Cx::new(&app, 0, &ink);
     let st = view::cluster(&cx, Cluster::Status);
     assert!(!collect_text(&st).contains("84"), "không có pin thì không hiện số pin");
 
-    // Net::Offline -> f-wifi-off.
     let mut app = sample_app(&ink);
     app.net = Net::Offline;
     let cx = Cx::new(&app, 0, &ink);
     let st = view::cluster(&cx, Cluster::Status);
     assert!(has_icon(&st, "f-wifi-off"), "Net::Offline phải dùng icon f-wifi-off");
 
-    // Tắt tiếng -> f-speaker-mute.
     let mut app = sample_app(&ink);
     app.volume.muted = true;
     let cx = Cx::new(&app, 0, &ink);
     let st = view::cluster(&cx, Cluster::Status);
     assert!(has_icon(&st, "f-speaker-mute"), "tắt tiếng phải dùng icon f-speaker-mute");
 
-    // Pill hiện ngày -> cụm trạng thái bỏ phần ngày.
     let mut app = sample_app(&ink);
     app.pill = Pill::Date;
     let cx = Cx::new(&app, 0, &ink);
     let st_idle = view::cluster(&cx, Cluster::Status);
     assert!(!collect_text(&st_idle).contains("T5 24/12"), "pill hiện ngày thì cụm trạng thái bỏ ngày");
 
-    // Pill hiện nhạc -> cụm trạng thái có ngày.
     let app_music = sample_app(&ink);
     let cx_m = Cx::new(&app_music, 0, &ink);
     let st_music = view::cluster(&cx_m, Cluster::Status);
@@ -1047,7 +1022,6 @@ fn status_reflects_battery_net_mute_and_date() {
 fn long_title_clamps_to_440_and_all_targets_at_least_28() {
     let ink = Ink::new().unwrap();
 
-    // Tên bài 300 ký tự: pill rộng không quá 440.
     let mut app = sample_app(&ink);
     if let Pill::Media(ref mut m) = app.pill {
         m.title = "Bài hát có tiêu đề tiếng Việt siêu dài với emoji 🎵 ".repeat(10);
@@ -1058,7 +1032,6 @@ fn long_title_clamps_to_440_and_all_targets_at_least_28() {
     let pl = layout(&ink, &p, 800.0, 100.0);
     assert!(pl.rect.w > 100.0 && pl.rect.w <= 440.0, "pill nhạc vượt 440 px: {}", pl.rect.w);
 
-    // Tin nhắn 300 ký tự có xuống dòng: bỏ xuống dòng và không quá 440 px ở cả hai dáng.
     for shape in [Shape::Floating, Shape::Notch] {
         let mut app_msg = sample_app(&ink);
         app_msg.config.pill.shape = shape;
@@ -1073,7 +1046,6 @@ fn long_title_clamps_to_440_and_all_targets_at_least_28() {
         assert!(!collect_text(&p_msg).contains('\r'), "pill thông báo phải bỏ ký tự \\r");
     }
 
-    // Kiểm tra mọi vùng bấm >= 28 px trên cả hai dáng Nổi và Notch.
     for shape in [Shape::Floating, Shape::Notch] {
         let mut a = sample_app(&ink);
         a.config.pill.shape = shape;
@@ -1161,7 +1133,6 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     let mut app = sample_app(&ink);
     app.waiting = true;
 
-    // 1. Sóng nhạc dùng Cx::wave, mỗi cột có khoá Motion::Jump, và có chấm cam góc pill khi waiting.
     let mut cx = Cx::new(&app, 0, &ink);
     cx.wave = [0.25, 0.5, 0.75, 1.0];
     let p_music = view::pill(&cx);
@@ -1182,7 +1153,6 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     assert!((dot.w - 8.0).abs() < 0.01 && (dot.h - 8.0).abs() < 0.01);
     assert!((dot.x - (288.0 - 15.0)).abs() < 0.01 && (dot.y - 7.0).abs() < 0.01);
 
-    // 2. Đếm ngược từng chữ số có khoá Motion::Roll.
     let mut app_t = sample_app(&ink);
     app_t.pill = Pill::Timer(Timer { kind: TimerKind::Timer, ends_at: sample::NOW + 48, total: 60 });
     let p_timer = view::pill(&Cx::new(&app_t, 0, &ink));
@@ -1197,7 +1167,6 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     });
     assert_eq!(roll_digits, vec!["0", "4", "8"], "mỗi chữ số đếm ngược phải là nút có khoá Motion::Roll");
 
-    // 3. ARROW và tray_key, icon khay nhỏ hơn 17 px giữ cỡ gốc ở giữa ô.
     let small_pic = Pic(Arc::new(Bitmap { w: 12, h: 12, px: vec![255; 12 * 12 * 4] }));
     app.tray_pinned = vec![
         TrayIcon { id: 7, key: "small".into(), app: "Nhỏ".into(), tip: "Nhỏ".into(), icon: Some(small_pic), can_kill: true },
@@ -1229,7 +1198,6 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     assert!(saw_t7 && saw_t8, "icon khay ghim phải gắn khoá tray_key");
     assert_eq!(small_pic_size, Some((12.0, 12.0)), "ảnh khay nhỏ hơn 17 px phải giữ cỡ gốc");
 
-    // 4. Icon app None giữ nguyên ô, không vẽ hình thay thế.
     app.apps[0].icon = None;
     let apps_node = view::cluster(&Cx::new(&app, 0, &ink), Cluster::Apps);
     let mut first_app_has_pic_or_icon = false;
@@ -1245,7 +1213,6 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     });
     assert!(!first_app_has_pic_or_icon, "icon app None phải để trống ô, không vẽ hình thay thế");
 
-    // 5. Cụm máy tính chỉ có những số được chọn, và chọn thêm thì rộng ra.
     let machine = |app: &App| {
         let n = view::cluster(&Cx::new(app, 0, &ink), Cluster::Machine);
         let icons = ["k-cpu", "k-gpu", "k-ram"].map(|i| has_icon(&n, i));
@@ -1258,14 +1225,12 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     assert_eq!(icons, [false, true, true]);
     assert!(narrow < 90.0 && wide > narrow, "{narrow} {wide}");
 
-    // 6. Event::ConfigError qua App::on hiện icon f-error-circle và dòng lỗi.
     let mut err_app = App::new(Config::default(), Saved::default());
     err_app.on(10, Msg::Event(Event::ConfigError("dòng 12: invalid".into())));
     let p_err = view::pill(&Cx::new(&err_app, 0, &ink));
     assert!(has_icon(&p_err, "f-error-circle"));
     assert!(collect_text(&p_err).contains("dòng 12, đang dùng bản cũ"));
 
-    // 7. Các mảnh dùng chung trong view::mod.
     assert_eq!(view::wifi_icon(Net::Wifi(4)), "f-wifi-1");
     assert_eq!(view::wifi_icon(Net::Wifi(1)), "f-wifi-4");
     assert_eq!(view::wifi_icon(Net::Airplane), "f-airplane");
@@ -1281,7 +1246,6 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     assert_all_hit_targets_at_least_28(&ink, &ib, 100.0, 40.0, "icon_button");
 }
 
-/// Bộ gõ tự đổi icon theo chế độ gõ, nên thanh giữ nguyên icon và lời nhắc gốc.
 #[test]
 fn typing_app_keeps_its_own_icon_and_tip() {
     let ink = Ink::new().unwrap();
@@ -1298,7 +1262,6 @@ fn typing_app_keeps_its_own_icon_and_tip() {
         });
         assert_eq!((icon, badge, label, clicks), (true, false, true, true), "{tip}");
     }
-    // Máy có nhiều bàn phím của Windows: bấm mã ngôn ngữ là đổi.
     app.keyboard = Some("VI".into());
     let mut switches = false;
     walk_nodes(&view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status), &mut |n| {
@@ -1372,7 +1335,6 @@ fn app_slots_adapt_to_bar_width_across_1366_1920_2560_and_5_15_40_apps() {
         (shown, has_more, more_amber, has_github)
     };
 
-    // 2560: đủ rộng để hiện hết 15 app không cần nút "…" (bỏ MAX_VISIBLE_APPS = 12), 40 app hiện > 12 ô.
     let (s2560_5, m2560_5, _, gh2560_5) = inspect(2560.0, 5, true, false);
     assert_eq!((s2560_5, m2560_5, gh2560_5), (5, false, true));
     let (s2560_15, m2560_15, _, gh2560_15) = inspect(2560.0, 15, true, false);
@@ -1380,9 +1342,6 @@ fn app_slots_adapt_to_bar_width_across_1366_1920_2560_and_5_15_40_apps() {
     let (s2560_40, m2560_40, amber2560_40, gh2560_40) = inspect(2560.0, 40, true, false);
     assert!(s2560_40 > 12 && s2560_40 < 40 && m2560_40 && amber2560_40 && gh2560_40);
 
-    // 1920: 5 app hiện hết cùng GitHub; 15 app cắt vào "…" (có hổ phách); 40 app với pill ngày
-    // khi cụm GitHub đầy không đủ chỗ cạnh 12 ô thì ẩn GitHub để mở rộng hàng app, còn khi cụm ngoài
-    // vừa chỗ cạnh 12 ô thì cắt app chưa ghim ngoài 12 ô vào "…" trước để giữ cụm ngoài.
     let (s1920_5, m1920_5, _, gh1920_5) = inspect(1920.0, 5, true, false);
     assert_eq!((s1920_5, m1920_5, gh1920_5), (5, false, true));
     let (s1920_15, m1920_15, amber1920_15, gh1920_15) = inspect(1920.0, 15, true, false);
@@ -1407,7 +1366,6 @@ fn app_slots_adapt_to_bar_width_across_1366_1920_2560_and_5_15_40_apps() {
         "1920/40/narrow-gh phải giữ GitHub và cắt hàng app còn >= 12 ô: cap={cap_narrow}, full={s1920_40}"
     );
 
-    // 1366: pill ngày đủ hiện cả 5 app; với 15 và 40 app thì ẩn GitHub trước rồi co hàng app vừa khít chỗ còn lại.
     let (s1366_5_clk, m1366_5_clk, _, _) = inspect(1366.0, 5, true, true);
     assert_eq!((s1366_5_clk, m1366_5_clk), (5, false));
     let (s1366_5_mus, m1366_5_mus, amber1366_5_mus, gh1366_5_mus) = inspect(1366.0, 5, true, false);
@@ -1472,7 +1430,6 @@ fn tray_arrow_points_at_the_panel_and_menus_have_no_blank_icons() {
     }
 }
 
-/// Notch ở mép dưới: cả thanh, bảng mở ra, và mục chọn dáng trong Cài đặt. Chỉ dựng ảnh để xem khi có `PILUNE_OUT`.
 #[test]
 fn notch_at_the_bottom_edge() {
     use pilune_core::settings::{Settings, Tab};
@@ -1550,7 +1507,6 @@ fn disabled_menu_items_show_dimmed_icon_and_text() {
         (ic, tx)
     };
 
-    // 1. Menu::Pill khi tắt Chạy cùng Windows: vẫn có icon và mờ cùng mức với chữ.
     let mut app_off = sample_app(&ink);
     app_off.autostart = false;
     let pill_off = view::menu(&Cx::new(&app_off, 0, &ink), &Menu::Pill);
@@ -1567,7 +1523,6 @@ fn disabled_menu_items_show_dimmed_icon_and_text() {
     assert!(ic_col.a < MUTED.a && tx_col.a < MUTED.a, "mục đang tắt phải mờ hơn chữ thường: icon={ic_col:?}, text={tx_col:?}");
     assert_eq!(ic_col, tx_col, "icon của mục đang tắt phải mờ như chữ");
 
-    // Khi bật Chạy cùng Windows: giữ nguyên dấu tích MUTED và chữ trắng.
     let mut app_on = sample_app(&ink);
     app_on.autostart = true;
     let pill_on = view::menu(&Cx::new(&app_on, 0, &ink), &Menu::Pill);
@@ -1576,7 +1531,6 @@ fn disabled_menu_items_show_dimmed_icon_and_text() {
     assert_eq!(ic_on, Some(("f-checkmark", MUTED)));
     assert_eq!(tx_on, Some(WHITE));
 
-    // 2. Menu::Cluster("may_tinh") khi chỉ bật CPU, tắt RAM và GPU.
     let mut app_pc = sample_app(&ink);
     app_pc.config.machine.show = vec!["cpu".into()];
     let pc_menu = view::menu(&Cx::new(&app_pc, 0, &ink), &Menu::Cluster(intern("machine")));
@@ -1619,7 +1573,6 @@ fn bar_overflow_and_stale_pointer_guards() {
     let ink = Ink::new().unwrap();
     let screen_w = 1280.0;
 
-    // 1. dock_pointer returns None for stale coordinates outside the Apps cluster.
     let mut app = sample_app(&ink);
     app.config.dock.magnify = pilune_core::config::Magnify::Medium;
     app.config.dock.labels = false;
@@ -1641,8 +1594,6 @@ fn bar_overflow_and_stale_pointer_guards() {
     app.dock = Some(pilune_core::dock::Dock { monitor: 0, x: Some((apps.x + apps.w * 0.5) as i32) });
     assert!(view::dock_pointer(&Cx::new(&app, 0, &ink), screen_w, pill_w).is_some());
 
-    // 2. With dock.labels = true and an open/wide pill, all clusters fit within [0, screen_w]
-    //    and do not overlap the centered pill or Cluster::Status.
     let mut app_labels = sample_app(&ink);
     app_labels.config.dock.labels = true;
     app_labels.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
@@ -1677,7 +1628,6 @@ fn bar_overflow_and_stale_pointer_guards() {
         }
     }
 
-    // 3. With cx.apart() == true (bar Bottom, pill Top) and Status inside bar.right, Apps never overflows or collides with Status.
     let mut app_apart = sample_app(&ink);
     app_apart.config.bar.position = Edge::Bottom;
     app_apart.config.pill.edge = pilune_core::config::PillEdge::Top;

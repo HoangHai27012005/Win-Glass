@@ -1,5 +1,3 @@
-//! Nhận chữ trong ảnh bằng `Windows.Media.Ocr` với các ngôn ngữ đã cài sẵn trên Windows.
-
 use pilune_core::t;
 use std::cell::Cell;
 
@@ -9,16 +7,13 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Win32::System::WinRT::{IMemoryBufferByteAccess, RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::Interface;
 
-/// Lý do không nhận được chữ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OcrError {
-    /// Windows trên máy chưa cài bất kỳ gói ngôn ngữ OCR nào.
     NoLanguagePack,
     Failed(String),
 }
 
 impl OcrError {
-    /// Câu báo ngắn gọn cho người dùng trên pill.
     pub fn user_message(&self) -> String {
         match self {
             Self::NoLanguagePack => t!("Máy chưa cài gói ngôn ngữ để lấy chữ", "Install an OCR language pack").into(),
@@ -27,7 +22,6 @@ impl OcrError {
     }
 }
 
-/// Kết quả nhận chữ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrOut {
     pub prominent: Option<usize>,
@@ -42,20 +36,16 @@ fn ensure_winrt() {
     }
     INIT.with(|done| {
         if !done.get() {
-            // SAFETY: Khởi tạo WinRT một lần cho luồng hiện tại; không gọi `RoUninitialize` giữa chừng để
-            // `FactoryCache` của crate `windows` luôn còn hợp lệ ở các lần gọi tiếp theo.
             let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
             done.set(true);
         }
     });
 }
 
-/// Đếm số chữ (từ phân tách bằng khoảng trắng) để báo trên pill.
 pub fn count_words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
-/// Danh sách mã ngôn ngữ OCR đang có trên máy (ví dụ `en-US`, `vi`).
 pub fn available_languages() -> Vec<String> {
     ensure_winrt();
     let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() else {
@@ -105,7 +95,6 @@ fn to_software_bitmap(bmp: &Bitmap) -> Result<SoftwareBitmap, OcrError> {
             let access: IMemoryBufferByteAccess = reference.cast().map_err(|e| OcrError::Failed(e.to_string()))?;
             let mut ptr = std::ptr::null_mut();
             let mut cap = 0u32;
-            // SAFETY: `reference` giữ khoá bộ đệm `SoftwareBitmap` suốt lúc chép từng hàng vào `ptr` trong giới hạn `cap`.
             unsafe {
                 access.GetBuffer(&mut ptr, &mut cap).map_err(|e| OcrError::Failed(e.to_string()))?;
                 let start = plane.StartIndex.max(0) as usize;
@@ -171,8 +160,6 @@ fn run_engine(engine: &OcrEngine, sb: &SoftwareBitmap) -> Result<OcrOut, OcrErro
     Ok(OcrOut { text, words, language, prominent })
 }
 
-/// Nhận chữ từ ảnh BGRA bằng `Windows.Media.Ocr`.
-/// Ưu tiên ngôn ngữ theo cấu hình người dùng, sau đó thử các ngôn ngữ OCR khác có trên máy nếu chưa thấy chữ.
 pub fn recognize(bmp: &Bitmap) -> Result<OcrOut, OcrError> {
     ensure_winrt();
     let langs = OcrEngine::AvailableRecognizerLanguages().map_err(|e| OcrError::Failed(e.to_string()))?;
@@ -232,7 +219,6 @@ mod tests {
     };
     use windows::core::w;
 
-    /// Dựng ảnh nền trắng chữ đen hoàn toàn trong bộ nhớ (không chạm màn hình thật) để thử `Windows.Media.Ocr`.
     fn synthetic_text_bitmap(label: &str, w: i32, h: i32) -> Bitmap {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -248,7 +234,6 @@ mod tests {
         };
         let mut bits = std::ptr::null_mut();
         let mut wide: Vec<u16> = label.encode_utf16().collect();
-        // SAFETY: Vẽ chữ vào DIB nội bộ do chính test cấp phát, sau đó giải phóng hết handle GDI.
         unsafe {
             let dc = CreateCompatibleDC(None);
             let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();

@@ -1,5 +1,3 @@
-//! Kho tạm: các phép biến đổi chữ. Dữ liệu sai thì trả lỗi nói rõ, không đụng bản gốc.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fix {
     JsonPretty,
@@ -8,13 +6,10 @@ pub enum Fix {
     B64Encode,
     UrlDecode,
     UrlEncode,
-    /// Bỏ khoảng trắng thừa.
     Squeeze,
     Upper,
     Lower,
-    /// Sắp dòng theo chữ cái, không phân biệt dấu.
     Sort,
-    /// Bỏ dòng trùng, giữ lần gặp đầu.
     Dedup,
 }
 
@@ -307,7 +302,6 @@ mod tests {
         assert_eq!(apply(B64Decode, "TWE=").unwrap(), "Ma");
         let s = "Tiếng Việt có dấu: ắ ằ ẳ ẵ ặ đ 👍";
         assert_eq!(apply(B64Decode, &apply(B64Encode, s).unwrap()).unwrap(), s);
-        // Bảng chữ cho URL: 0xFB 0xFF -> "+/8" hoặc "-_8".
         assert_eq!(apply(B64Decode, "-_8").unwrap_err(), apply(B64Decode, "+/8").unwrap_err());
         for bad in ["abc$", "A", "TQ=a", "T===", "===="] {
             assert!(apply(B64Decode, bad).is_err(), "{bad:?}");

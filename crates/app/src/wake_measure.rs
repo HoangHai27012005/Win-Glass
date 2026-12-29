@@ -1,4 +1,3 @@
-//! Đếm riêng lần hẹn giờ, không cài hook, không kích hoạt thanh, không phát lệnh hệ thống.
 use super::*;
 use pilune_core::data::{Bitmap, Pic};
 use std::sync::atomic::AtomicUsize;
@@ -88,8 +87,6 @@ fn wave_only_where_media_is_drawn() {
 #[test]
 #[ignore = "đo trong 60 giây"]
 fn minute() {
-    // Cùng cửa sổ thời gian cho các cảnh. Mỗi bộ đếm là một nguồn, không cộng
-    // các nguồn dùng chung một luồng thành số lần chuyển ngữ cảnh của Windows.
     let worker = Worker::start();
     let game = Worker::start();
     let covered = bar_asleep(false, false, false);
@@ -137,14 +134,14 @@ fn minute() {
     let mut counts = [0; 11];
     let mut timers = HashMap::new();
     for (index, (on, ms)) in [
-        (true, 6000),  // Phím, chỉ tái hiện timer, không gắn hook.
-        (true, 60000), // Đồng hồ, một phút tròn.
+        (true, 6000),
+        (true, 60000),
         (music, WAVE_MS),
         (
             check_visibility(taskmgr::Page::Processes, false, false),
             TASKMGR_VIS_MS,
         ),
-        (true, FS_EDGE_MS), // Tuỳ chọn chạm mép.
+        (true, FS_EDGE_MS),
         (
             check_visibility(taskmgr::Page::Processes, false, true),
             TASKMGR_VIS_MS,
@@ -156,16 +153,13 @@ fn minute() {
     .enumerate()
     {
         if on {
-            // SAFETY: Timer của luồng thử, không callback, huỷ hết trước khi thoát.
             let id = unsafe { SetTimer(None, 0, ms, None) };
             assert_ne!(id, 0);
             timers.insert(id, index);
         }
     }
-    // Cùng chu kỳ và dung sai với TIMER_CHECK của khay. Không tạo Shell_TrayWnd.
     for (i, asleep) in [false, covered, away].into_iter().enumerate() {
         if !asleep {
-            // SAFETY: Chỉ dùng hàng đợi của luồng thử, không cài callback.
             let tray = unsafe { SetCoalescableTimer(None, 0, 1_000, None, 100) };
             assert_ne!(tray, 0);
             timers.insert(tray, 8 + i);
@@ -174,14 +168,12 @@ fn minute() {
     let t = Instant::now();
     let mut msg = MSG::default();
     while t.elapsed() < Duration::from_secs(60) {
-        // SAFETY: Chỉ nhận WM_TIMER trên luồng đo vào MSG hợp lệ.
         assert!(unsafe { GetMessageW(&mut msg, None, WM_TIMER, WM_TIMER) }.as_bool());
         if let Some(&i) = timers.get(&msg.wParam.0) {
             counts[i] += 1;
         }
     }
     for id in timers.keys() {
-        // SAFETY: Các mã do chính SetTimer trên luồng này cấp.
         unsafe {
             KillTimer(None, *id).unwrap();
         }

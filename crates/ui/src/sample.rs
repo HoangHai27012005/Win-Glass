@@ -1,5 +1,3 @@
-//! Công cụ kiểm chứng ảnh mẫu (`feature = "sample"` hoặc `#[cfg(test)]`): ảnh mẫu, lưu PNG và so ảnh.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -127,7 +125,7 @@ pub fn save_png(b: &Bitmap, path: &Path) -> io::Result<()> {
     let row_bytes = (b.w as usize) * 4;
     let mut raw = Vec::with_capacity((row_bytes + 1) * (b.h as usize));
     for y in 0..b.h as usize {
-        raw.push(0); // bộ lọc None
+        raw.push(0);
         let row = &b.px[y * row_bytes..(y + 1) * row_bytes];
         for px in row.as_chunks::<4>().0 {
             let a = px[3];
@@ -136,7 +134,6 @@ pub fn save_png(b: &Bitmap, path: &Path) -> io::Result<()> {
             } else if a == 255 {
                 raw.extend_from_slice(&[px[2], px[1], px[0], 255]);
             } else {
-                // Giải nhân sẵn alpha để đúng chuẩn RGBA của PNG.
                 let a32 = u32::from(a);
                 let unp = |c: u8| ((u32::from(c) * 255 + a32 / 2) / a32).min(255) as u8;
                 raw.extend_from_slice(&[unp(px[2]), unp(px[1]), unp(px[0]), a]);
@@ -162,7 +159,7 @@ pub fn save_png(b: &Bitmap, path: &Path) -> io::Result<()> {
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&b.w.to_be_bytes());
     ihdr.extend_from_slice(&b.h.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // RGBA 8-bit
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
 
     let mut png = Vec::with_capacity(zlib.len() + 128);
     png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
@@ -253,7 +250,6 @@ fn edge_distance_field(edges: &[bool], w: usize, h: usize) -> Vec<f32> {
             dist[i] = 0.0;
         }
     }
-    // Biến đổi khoảng cách Chamfer hai lượt (sai số < 0,1 px, chạy O(W*H)).
     const SQRT2: f32 = std::f32::consts::SQRT_2;
     for y in 0..h {
         for x in 0..w {
@@ -321,7 +317,6 @@ fn detect_edges(rgb: &[[u8; 3]], mask: &[bool], w: usize, h: usize) -> Vec<bool>
     out
 }
 
-/// So ảnh vẽ được với `docs/mockup/reference/<name>.png` (kèm số đo `<name>.json`) và ghi ảnh so sánh vào `target/reference/<name>.png`.
 pub fn compare_with(name: &str, b: &Bitmap, tolerance: Diff) -> Result<Diff, String> {
     let root = repo_root().ok_or_else(|| "không tìm thấy thư mục docs/mockup/reference".to_string())?;
     let reference_dir = root.join("docs").join("mockup").join("reference");
@@ -357,7 +352,6 @@ pub fn compare_with(name: &str, b: &Bitmap, tolerance: Diff) -> Result<Diff, Str
             .and_then(|a| a.first())
             .and_then(|o| o["radius"].as_str())
             .unwrap_or("0px");
-        // Mép trái trong mockup có thể rơi vào nửa pixel, khi đó Chrome làm tròn sang phải một cột.
         let cost = |x0: u32| -> u64 {
             let (cols, rows) = (w_r.min(b.w).min(ref_png.0.w - x0), h_r.min(b.h));
             let mut sum = 0;
@@ -460,7 +454,6 @@ pub fn compare_with(name: &str, b: &Bitmap, tolerance: Diff) -> Result<Diff, Str
     };
     let edge = size_edge.max(content_edge);
 
-    // Ghi ảnh so sánh ba cột (mẫu | bản vẽ | chênh lệch ×4) vào `target/reference/<name>.png`.
     let out_w = (cw * 3) as u32;
     let out_h = ch as u32;
     let mut strip = vec![0u8; (out_w * out_h * 4) as usize];
@@ -515,7 +508,6 @@ pub fn compare_with(name: &str, b: &Bitmap, tolerance: Diff) -> Result<Diff, Str
     }
 }
 
-/// Những việc tầng cửa sổ sẽ làm khi nội dung của một khung đổi từ `old` sang `new`: lớp nào hiện, mất, dời, vẽ lại.
 pub fn changes<A: Clone>(ink: &Ink, old: &Node<A>, new: &Node<A>, w: f32, h: f32) -> Vec<LayerOp> {
     let tree = |n: &Node<A>| {
         let mut n = n.clone();
@@ -526,8 +518,6 @@ pub fn changes<A: Clone>(ink: &Ink, old: &Node<A>, new: &Node<A>, w: f32, h: f32
     diff(&tree(old), &tree(new))
 }
 
-/// Những hình vẽ bị lớp có khoá che mất khi chạy thật. Lớp nằm trên mọi thứ không khoá của nút chứa nó, dù trong cây
-/// nó đứng trước. [`crate::layer::lift`] lo phần lớn, hàm này tìm chỗ còn sót. [`crate::paint`] vẽ phẳng nên không lộ ra.
 pub fn covered<A: Clone>(node: &Node<A>, laid: &Laid) -> Vec<String> {
     let mut lifted = node.clone();
     crate::layer::lift(&mut lifted, crate::node::Key(0));
@@ -553,13 +543,10 @@ pub fn covered<A: Clone>(node: &Node<A>, laid: &Laid) -> Vec<String> {
         let mut owner = owner;
         if own {
             owner = layers.len();
-            // Lớp chỉ che khi chính nó vẽ gì đó, tính cả con không khoá.
             layers.push(Seen { name: n.label.clone().unwrap_or(what.clone()), rect: RectF::default() });
         }
-        // Vòng số liệu và viền rỗng ở giữa nên không che gì.
         let hollow = own && matches!(n.kind, Kind::Shape(Shape::Ring { .. } | Shape::Edge { .. } | Shape::GlassRim { .. }));
         if draws && n.opacity > 0.0 && !hollow {
-            // Lớp đã gặp sau lớp chứa nút này thì nằm trên nút này.
             let above = layers.iter().skip(owner + 1).find(|s| rect_intersect(s.rect, rect).is_some());
             if let Some(s) = above.filter(|_| !own) {
                 out.push(format!("{what} ở {:.0},{:.0} nằm dưới lớp {}", rect.x, rect.y, s.name));

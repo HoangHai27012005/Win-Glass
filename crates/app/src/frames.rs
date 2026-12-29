@@ -1,5 +1,3 @@
-//! Đặt thanh, pill, bảng, thẻ và menu vào màn hình. Hàm thuần: cùng trạng thái thì ra cùng danh sách khung.
-
 use pilune_core::t;
 use pilune_core::color::{BLACK, Color, WHITE, adjust_chroma, mix_color};
 use pilune_core::config::Config;
@@ -14,19 +12,16 @@ use crate::view::{self, Cluster, Cx};
 const CLEAR: Fill = Fill::Color(BLACK.alpha(0.0));
 const EDGE: f32 = 14.0;
 
-/// Chiều cao của dải mà thanh hoặc pill nằm trong đó, âm khi ở mép dưới. Dáng Notch dính liền mép nên cửa sổ phóng to nằm sát nó.
 fn strip(c: &Config, below: bool) -> f32 {
     let h = c.bar_height_reserved();
     if below { -h } else { h }
 }
 
-/// Dải của thanh, dù nó có giữ chỗ hay không.
 pub fn bar_strip(c: &Config) -> f32 {
     let h = c.bar_height_reserved();
     if c.bar_below() { -h } else { h }
 }
 
-/// Chỗ cần giữ trên mỗi màn hình. Thanh hay pill tự ẩn thì không giữ chỗ nào.
 pub fn reserved(c: &Config) -> Vec<f32> {
     let pill = c.pill_apart() && c.pill.reserve_space;
     let bar = (!c.bar.auto_hide.enabled()).then(|| bar_strip(c));
@@ -41,12 +36,10 @@ fn bar_shadow(cx: &Cx) -> Shadow {
     }
 }
 
-/// Mọi chỗ đứng được tính như khi thanh ở trên, thanh ở dưới thì lật lại qua giữa màn hình.
 fn at_edge(cx: &Cx, r: RectF) -> RectF {
     if cx.below() { RectF { y: cx.screen_h() - r.y - r.h, ..r } } else { r }
 }
 
-/// Góc bo của khung dính mép màn hình: chỉ bo hai góc phía trong.
 fn against_edge(cx: &Cx, r: f32) -> [f32; 4] {
     if cx.below() { [r, r, 0.0, 0.0] } else { [0.0, 0.0, r, r] }
 }
@@ -67,10 +60,7 @@ fn frame(id: Key, rect: RectF, content: Node<Action>) -> Frame<Action> {
     }
 }
 
-/// Khi bật kính mờ, đổi nền đặc thành `Fill::Glass` phủ màu tối của theme theo ba thanh kéo kính mờ
-/// (mặc định 0,62–0,68 để chữ trắng luôn đạt tương phản >= 4,5 kể cả trên nền trắng hoàn toàn phía sau).
 pub fn glass_fill(cx: &Cx, fill: Fill) -> Fill {
-    // Tránh yêu cầu DWM lấy mẫu nền game khi vừa chuyển từ independent flip sang ghép hình.
     if !cx.glass() || is_clear(&fill) || cx.app.fullscreen.get(cx.monitor) == Some(&true) {
         return fill;
     }
@@ -119,7 +109,6 @@ pub fn glass_fill(cx: &Cx, fill: Fill) -> Fill {
     Fill::Glass(Box::new(tint))
 }
 
-/// Nhân hệ số bo góc khung; hình tròn và viên thuốc (`r >= min(w, h) / 2`) luôn giữ tròn.
 pub fn scale_frame_radius(r: RectF, rad: [f32; 4], factor: f32) -> [f32; 4] {
     if (factor - 1.0).abs() < 0.001 {
         return rad;
@@ -149,7 +138,6 @@ fn scale_node_radii_fast(n: &mut Node<Action>, factor: f32) {
     }
 }
 
-/// Áp hệ số bo góc chung và viền mảnh 1 px tại một điểm duy nhất khi dựng khung.
 pub(crate) fn decorate(cx: &Cx, mut f: Frame<Action>, allow_border: bool) -> Frame<Action> {
     let s = cx.theme().surface;
     let factor = s.corners.factor();
@@ -184,14 +172,11 @@ pub(crate) fn decorate(cx: &Cx, mut f: Frame<Action>, allow_border: bool) -> Fra
     f
 }
 
-/// Điểm trượt ra từ mép màn hình khi thanh tự ẩn, hoặc khi nó hiện đè lên app toàn màn hình (`cham_mep`).
 fn off_edge(cx: &Cx, r: RectF) -> Option<RectF> {
     let peeking = cx.app.fullscreen.get(cx.monitor).copied().unwrap_or(false);
     (peeking || cx.app.config.bar.auto_hide.enabled()).then(|| beyond(cx, r))
 }
 
-/// Dải nhận chuột của thanh tự ẩn. Thanh đang ẩn thì chỉ là một vạch trong suốt sát mép; đang hiện thì phủ hết
-/// chiều cao của thanh, để chuột đi qua khoảng trống giữa các cụm vẫn tính là còn ở trên thanh.
 fn edge_strip(cx: &Cx, screen_w: f32, tucked: bool) -> Frame<Action> {
     let h = if tucked { 2.0 } else { bar_strip(&cx.app.config).abs() + 6.0 };
     let area = row([]).size(screen_w, h);
@@ -199,7 +184,6 @@ fn edge_strip(cx: &Cx, screen_w: f32, tucked: bool) -> Frame<Action> {
     frame(Key::of("bar-edge"), at_edge(cx, RectF { x: 0.0, y: 0.0, w: screen_w, h }), area)
 }
 
-/// The frames that hold the empty parts of the bar: floating, notch and auto-hiding.
 pub const BAR_SPACE: [&str; 3] = ["bar-space", "notch-band", "bar-edge"];
 
 fn blank_area(cx: &Cx, mut n: Node<Action>) -> Node<Action> {
@@ -216,12 +200,10 @@ fn blank_area(cx: &Cx, mut n: Node<Action>) -> Node<Action> {
     n
 }
 
-/// Chỗ của `r` khi đã trượt hẳn ra ngoài mép màn hình.
 fn beyond(cx: &Cx, r: RectF) -> RectF {
     RectF { y: if cx.below() { cx.screen_h() + 4.0 } else { -r.h - 4.0 }, ..r }
 }
 
-/// Nền và góc bo của nút gốc chuyển sang cho khung, để khung tự co giãn mà không phải vẽ lại.
 fn lift(content: &mut Node<Action>) -> (Fill, f32) {
     let radius = std::mem::take(&mut content.radius);
     (content.fill.take().unwrap_or(CLEAR), radius)
@@ -235,7 +217,6 @@ fn cluster_key(c: Cluster) -> Key {
     Key::at("cluster", c.id())
 }
 
-/// Nơi đang mở trên màn hình này.
 fn open_place<'a>(cx: &Cx<'a>) -> Option<&'a Place> {
     cx.app.open.as_ref().filter(|o| o.monitor == cx.monitor).map(|o| &o.place)
 }
@@ -246,9 +227,7 @@ pub fn tucked_strip(cx: &Cx, screen_w: f32) -> Frame<Action> {
     strip
 }
 
-/// Các khung của cửa sổ thanh, và chỗ của từng cụm.
 pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>) {
-    // Pill bung ra tới đâu thì các cụm hai bên dạt ra tới đó.
     let pill_w = match open_place(cx) {
         _ if cx.apart() => 0.0,
         Some(Place::Panel(_)) => view::PANEL_W,
@@ -266,13 +245,11 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     if let Some(s) = carried {
         let (y, h) = places.last().map_or((0.0, 0.0), |p| (p.1.y, p.1.h));
         let c = Cluster::of(s.id);
-        // Bên trái không còn cụm nào thì vẫn có chỗ để thả về.
         let left = (screen_w - pill_w) * 0.5;
         if !cx.apart() && !places.iter().any(|p| p.0 != Cluster::Walls && p.1.x < left) {
             let zone = at_edge(cx, RectF { x: left - 60.0, y, w: 46.0, h });
             zones.push(frame(Key::of("left-end"), zone, row([]).size(zone.w, h).sort(settings::LEFT_END, None)));
         }
-        // Khi kéo cụm trạng thái khỏi góc phải, hoặc bên phải trống, đặt mốc góc phải để thả về.
         let right_edge = (screen_w + pill_w) * 0.5;
         let need_right_zone = (s.id == settings::STATUS_ID && cx.app.side_of(settings::STATUS_ID).is_some())
             || (!cx.apart() && !places.iter().any(|p| p.1.x >= right_edge));
@@ -282,7 +259,6 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
             zones.push(frame(Key::of("right-end"), zone, row([]).size(zone.w, h).sort(settings::RIGHT_END, None)));
         }
         if !places.iter().any(|p| p.0 == c) {
-            // Đã ra khỏi hàng, hoặc nơi định thả không đủ chỗ: cụm vẫn nằm dưới chuột.
             let w = layout(cx.ink, &view::cluster(cx, c), screen_w, h).rect.w;
             places.push((c, RectF { x: EDGE, y, w, h }));
         }
@@ -295,7 +271,6 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
     }
     let bar = &cx.app.config.bar;
     if !hides && !cx.notch() {
-        // Up to the screen edge, so a pointer pushed against it still lands here.
         let rect = at_edge(cx, RectF { x: 0., y: 0., w: screen_w, h: cx.bar_gap() + cx.app.bar_height() });
         frames.push(frame(Key::of(BAR_SPACE[0]), rect, blank_area(cx, row([]).size(rect.w, rect.h))));
     }
@@ -308,11 +283,9 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         frames.push(Frame { fill: glass_fill(cx, fill), from: slide, into: slide, ..frame(Key::of("notch-band"), rect, band) });
     }
     let places: Vec<_> = places.into_iter().map(|(c, r)| (c, at_edge(cx, r))).collect();
-    // Thanh đang ẩn vẫn cho biết chỗ của từng cụm, để thẻ mở bằng phím biết chảy ra từ đâu.
     for &(c, rect) in places.iter().filter(|_| !tucked) {
         let mut content = view::cluster(cx, c);
         let (fill, radius) = lift(&mut content);
-        // Icon phóng to thò ra ngoài cụm, nên hàng icon có khung riêng nằm trên nền của cụm.
         let dock = (c == Cluster::Apps).then(|| {
             let icons = std::mem::replace(&mut content, view::movable(row([]), c.id()));
             let h = view::dock_height(cx);
@@ -359,7 +332,6 @@ fn cluster_frame(cx: &Cx, c: Cluster, rect: RectF, content: Node<Action>, fill: 
     }, !cx.notch())
 }
 
-/// Nếu cụm đổi bề rộng (ví dụ CPU lên 100%) thì cần tính lại cả hàng.
 pub(crate) fn update_machine(cx: &Cx, screen_w: f32, bar: &pilune_ui::Win<Action>, cache: &mut [Frame<Action>]) -> bool {
     let c = Cluster::Machine;
     if !cx.app.cluster_enabled(cx.monitor, c.id()) || cx.app.bar_tucked(cx.monitor) {
@@ -381,16 +353,12 @@ pub(crate) fn update_machine(cx: &Cx, screen_w: f32, bar: &pilune_ui::Win<Action
     true
 }
 
-/// Chỗ cho pill hiện lời bài hát. Các cụm hai bên to nhỏ vài pixel theo số liệu, nên chỉ đổi khi không còn đủ chỗ
-/// hoặc dư ra hẳn, để pill khỏi co giãn liên tục.
 pub fn steady_room(old: f32, room: f32) -> f32 {
     if (old..=old + 48.0).contains(&room) { old } else { ((room / 8.0).floor() * 8.0 - 8.0).max(view::LYRIC_W) }
 }
 
-/// Các khung của cửa sổ pill: pill, hoặc bảng chính khi đang mở trên màn hình này. Khung đầu là pill.
 pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
     if cx.apart() && matches!(open_place(cx), Some(Place::Start)) {
-        // Pill ở xa nút Windows, nên Start trượt lên từ thanh, còn pill nhường chỗ cho tới khi đóng.
         let y = cx.app.bar_height() + 8. + cx.bar_gap();
         let mut start = grown(cx, view::start(cx), screen_w, y);
         let away = beyond(cx, start.rect);
@@ -400,7 +368,6 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
     }
     let cx = &cx.for_pill();
     if cx.app.pill_tucked(cx.monitor) && cx.app.terminal_alert.is_none() {
-        // Thu lại còn một vạch sát mép: chạm vào là pill hiện ra, mà gần như không chắn gì của app bên dưới.
         let rect = at_edge(cx, centered(screen_w, 0.0, view::TUCKED));
         let handle = row([])
             .size(rect.w, rect.h)
@@ -450,7 +417,6 @@ pub fn pill(cx: &Cx, screen_w: f32) -> Vec<Frame<Action>> {
     out
 }
 
-/// Pill đã giãn ra thành bảng chính hoặc Start.
 fn grown(cx: &Cx, mut content: Node<Action>, screen_w: f32, y: f32) -> Frame<Action> {
     let max_w = if matches!(open_place(cx), Some(Place::Start)) {
         view::start_width(cx)
@@ -477,7 +443,6 @@ fn grown(cx: &Cx, mut content: Node<Action>, screen_w: f32, y: f32) -> Frame<Act
     )
 }
 
-/// Cụm trên thanh mà thẻ này thuộc về.
 pub fn home(c: &Card) -> Cluster {
     match c {
         Card::Machine(_) => Cluster::Machine,
@@ -491,7 +456,6 @@ pub fn home(c: &Card) -> Cluster {
     }
 }
 
-/// Vẫn là thẻ đang mở, chỉ đổi trang hay số liệu. Khi đó thẻ giữ chỗ cũ dù cụm trên thanh có xê dịch.
 pub fn same_spot(a: &Place, b: &Place) -> bool {
     match (a, b) {
         (Place::Card(Card::Windows(a)), Place::Card(Card::Windows(b))) => a == b,
@@ -502,12 +466,10 @@ pub fn same_spot(a: &Place, b: &Place) -> bool {
     }
 }
 
-/// Các khung của cửa sổ Màn hình chính (desktop home layer).
 pub fn home_screen(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> {
     view::home::home_frames(cx, screen_w, screen_h)
 }
 
-/// Các khung của cửa sổ pop, gồm cả thẻ/menu neo vào thanh và các overlay toàn màn hình.
 pub fn pop_frames(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Vec<Frame<Action>> {
     let screen_h = cx.screen_h();
     match place {
@@ -521,15 +483,12 @@ pub fn pop_frames(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Vec<F
     }
 }
 
-/// Khung của thẻ hoặc menu, chảy ra từ `anchor` và nằm trọn trong màn hình.
 pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame<Action>> {
-    // Pill và thanh ở hai mép khác nhau thì thẻ đi theo thứ nó chảy ra.
     let low = anchor.y + anchor.h * 0.5 > cx.screen_h() * 0.5;
     let cx = &Cx { below: if cx.apart() { low } else { cx.below }, ..*cx };
     let (id, mut content, grows) = match place {
         Place::Card(c) => {
             let key = match c {
-                // Lướt sang app hoặc nhóm khác thì nội dung mờ chéo sang nhau.
                 Card::Windows(id) if !id.is_empty() => Key::at("card", id.as_str()),
                 Card::Group(i) => Key::at("card-group", *i),
                 Card::Machine(_) => Key::at("card", "machine"),
@@ -542,7 +501,6 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
                 Card::Walls(_) => Key::at("card", "walls"),
                 Card::Widget(id) => Key::at("card", id),
             };
-            // Cùng một khung cho mọi thẻ, nên bấm sang cụm khác thì thẻ trượt sang và mờ chéo nội dung.
             ("card", view::card(cx, c).key(key, Motion::Slide), true)
         }
         Place::Menu(m) => {
@@ -573,11 +531,9 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
     let (fill, radius) = lift(&mut content);
     let x = (anchor.x + (anchor.w - size.w) * 0.5).clamp(EDGE, (screen_w - EDGE - size.w).max(EDGE));
     let y = match place {
-        // Menu của app trong Start nằm sát ô của app đó.
         Place::Menu(Menu::StartApp(_)) => {
             (anchor.y + anchor.h - 12.0).min(cx.screen_h() - EDGE - size.h).max(EDGE)
         }
-        // Dưới một icon trên Dock thì chừa chỗ cho icon phóng to.
         Place::Card(Card::Windows(_) | Card::Group(_)) | Place::Menu(Menu::App(_) | Menu::Group(_)) => {
             view::dock_height(cx) + cx.bar_gap()
         }
@@ -602,9 +558,7 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
     ))
 }
 
-/// Khung Alt+Tab, giữa mép trên màn hình, kể cả khi thanh ở dưới.
 pub fn switch(cx: &Cx, screen_w: f32) -> Frame<Action> {
-    // Chừa chỗ cho bóng để bảng không lấn sang màn hình chạy trên GPU khác.
     let margin = Shadow::Large.margin();
     let room = screen_w - (2.0 * EDGE).max(margin[0] + margin[2]);
     let mut content = view::switch(cx, room);
@@ -622,7 +576,6 @@ pub fn switch(cx: &Cx, screen_w: f32) -> Frame<Action> {
     )
 }
 
-/// Khung duy nhất của cửa sổ Cài đặt. Bóng và góc bo do Windows lo.
 pub fn settings(cx: &Cx, s: &pilune_core::settings::Settings) -> Frame<Action> {
     let mut content = view::settings::settings(cx, s);
     let (fill, _) = lift(&mut content);
@@ -630,7 +583,6 @@ pub fn settings(cx: &Cx, s: &pilune_core::settings::Settings) -> Frame<Action> {
     decorate(cx, Frame { fill, ..frame(Key::of("settings"), RectF { x: 0.0, y: 0.0, w, h }, content) }, false)
 }
 
-/// Khung duy nhất của cửa sổ Trình quản lý tác vụ. Bóng và góc bo do Windows lo.
 pub fn taskmgr(cx: &Cx, tm: &pilune_core::taskmgr::TaskMgrState) -> Frame<Action> {
     let mut content = view::taskmgr::taskmgr(cx, tm);
     let (fill, _) = lift(&mut content);
@@ -638,12 +590,10 @@ pub fn taskmgr(cx: &Cx, tm: &pilune_core::taskmgr::TaskMgrState) -> Frame<Action
     decorate(cx, Frame { fill, ..frame(Key::of("taskmgr"), RectF { x: 0.0, y: 0.0, w, h }, content) }, false)
 }
 
-/// Kính lúp lúc lấy màu.
 pub fn loupe(rect: RectF, content: Node<Action>) -> Frame<Action> {
     frame(Key::of("loupe-frame"), rect, content)
 }
 
-/// Màu trong suốt vẫn là nền hợp lệ, dùng cho khung không có nền riêng.
 pub fn is_clear(f: &Fill) -> bool {
     matches!(f, Fill::Color(Color { a, .. }) if *a == 0.0)
 }

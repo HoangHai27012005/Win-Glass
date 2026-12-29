@@ -1,5 +1,3 @@
-//! Kho tạm: 30 mục vừa chép giữ trong RAM (tổng ảnh tối đa 32 MB), tối đa 50 mục chữ đã ghim mã hoá DPAPI.
-
 use pilune_core::{t, tf};
 use std::{
     cell::RefCell,
@@ -106,19 +104,16 @@ impl Clips {
     fn send(&self, cmd: Cmd) {
         let _ = self.tx.send(cmd);
         if self.hwnd != 0 {
-            // SAFETY: Đánh thức vòng lặp tin của cửa sổ kho tạm trên luồng riêng.
             unsafe {
                 let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_CMD, WPARAM(0), LPARAM(0));
             }
         }
     }
 
-    /// Đưa mục này trở lại clipboard và lên đầu danh sách (nếu chưa ghim).
     pub fn copy(&self, id: u32) {
         self.send(Cmd::Copy(id));
     }
 
-    /// Chép (hoặc chữ trơn khi `plain`) rồi trả tiêu điểm và gửi `Ctrl+V` vào `target`.
     pub fn paste(&self, id: u32, plain: bool, target: Option<isize>) {
         self.send(Cmd::Paste { id, plain, target });
     }
@@ -143,7 +138,6 @@ impl Clips {
         self.send(Cmd::Read(id));
     }
 
-    /// Đếm trên luồng kho tạm, không sao chép ảnh sang luồng giao diện.
     pub fn image_bytes(&self) -> mpsc::Receiver<usize> {
         let (tx, rx) = mpsc::channel();
         self.send(Cmd::ImageBytes(tx));
@@ -163,8 +157,6 @@ impl Drop for Clips {
         }
     }
 }
-
-// ---- Kho lưu trữ trong RAM và danh sách ghim mã hoá DPAPI ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ImageFmt {
@@ -208,11 +200,8 @@ struct Deleted {
 #[derive(Default)]
 struct Store {
     next_id: u32,
-    /// Mục đã ghim (chỉ đoạn chữ, tối đa 50), giữ nguyên chỗ khi có mục mới.
     pinned: Vec<Entry>,
-    /// Mục chưa ghim (chỉ trong RAM, tối đa 30), mới nhất đứng trước.
     recent: VecDeque<Entry>,
-    /// Mục vừa xoá, chờ hoàn tác tối đa 5 giây.
     undo: Option<Deleted>,
 }
 
@@ -235,7 +224,6 @@ impl Store {
         self.recent.iter().filter(|e| !e.payload.is_image()).map(|e| e.bytes).sum()
     }
 
-    /// Đưa mục mới vào kho. Mục bị đánh dấu riêng tư bị bỏ qua hoàn toàn, không vào RAM hay đĩa.
     fn ingest(&mut self, payload: Payload, thumb: Option<Pic>, at: Unix, private: bool) -> bool {
         if private {
             return false;
@@ -248,7 +236,6 @@ impl Store {
         if bytes == 0 {
             return false;
         }
-        // Mục đã ghim không đổi chỗ và không nhân đôi khi người dùng chép lại đúng nội dung đó.
         if let Some(e) = self.pinned.iter_mut().find(|e| e.payload == payload) {
             if e.clip.at == at {
                 return false;
@@ -272,7 +259,6 @@ impl Store {
                 return false;
             }
             while self.image_bytes().saturating_add(bytes) > MAX_IMAGE_BYTES {
-                // Bỏ ảnh cũ nhất chưa ghim trước.
                 let Some(pos) = self.recent.iter().rposition(|e| !e.clip.pinned && e.payload.is_image()) else {
                     break;
                 };
@@ -325,7 +311,6 @@ impl Store {
     }
 
     fn promote(&mut self, id: u32, at: Unix) -> bool {
-        // Mục đã ghim giữ nguyên vị trí.
         if self.pinned.iter().any(|e| e.clip.id == id) {
             return false;
         }
@@ -374,7 +359,6 @@ impl Store {
     fn toggle_saved(&mut self, id: u32, save: impl FnOnce(&Store) -> std::io::Result<()>) -> Result<bool, &'static str> {
         if let Some(pos) = self.pinned.iter().position(|e| e.clip.id == id) {
             let mut e = self.pinned.remove(pos);
-            // Chỉ đẩy mục cũ khỏi kho sau khi đã lưu thành công.
             if save(self).is_err() {
                 self.pinned.insert(pos, e);
                 return Err(pin_error());
@@ -415,7 +399,6 @@ impl Store {
         Ok(true)
     }
 
-    /// Xoá mục vào bộ nhớ hoàn tác; trả về `Some(was_pinned)` nếu xoá được.
     fn remove(&mut self, id: u32) -> Option<bool> {
         if let Some(pos) = self.pinned.iter().position(|e| e.clip.id == id) {
             let entry = self.pinned.remove(pos);
@@ -430,7 +413,6 @@ impl Store {
         None
     }
 
-    /// Khôi phục mục vừa xoá; trả về `Some(was_pinned)` nếu khôi phục được.
     fn undo_remove(&mut self) -> Option<bool> {
         let Deleted { entry, index } = self.undo.take()?;
         if entry.clip.pinned {
@@ -471,7 +453,6 @@ impl Store {
         self.undo = None;
     }
 
-    /// Xoá hết các mục chưa ghim; giữ nguyên mọi mục đã ghim.
     fn clear(&mut self) -> bool {
         let had = !self.recent.is_empty();
         self.recent.clear();
@@ -577,15 +558,12 @@ fn is_private_clip(exclude_monitor: bool, viewer_ignore: bool, can_history: Opti
     exclude_monitor || viewer_ignore || can_history == Some(0)
 }
 
-// ---- Mã hoá DPAPI cho danh sách ghim (tài khoản người dùng hiện tại) ----
-
 fn dpapi_protect(plain: &[u8]) -> Option<Vec<u8>> {
     let mut data = plain.to_vec();
     let mut ent = DPAPI_ENTROPY.to_vec();
     let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).ok()?, pbData: data.as_mut_ptr() };
     let entropy = CRYPT_INTEGER_BLOB { cbData: ent.len() as u32, pbData: ent.as_mut_ptr() };
     let mut output = CRYPT_INTEGER_BLOB::default();
-    // SAFETY: Mã hoá DPAPI gắn tài khoản hiện tại (`CRYPTPROTECT_UI_FORBIDDEN`); vùng nhớ kết quả do Windows cấp và được trả bằng `LocalFree`.
     unsafe {
         CryptProtectData(
             &input,
@@ -617,7 +595,6 @@ fn dpapi_unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).ok()?, pbData: data.as_mut_ptr() };
     let entropy = CRYPT_INTEGER_BLOB { cbData: ent.len() as u32, pbData: ent.as_mut_ptr() };
     let mut output = CRYPT_INTEGER_BLOB::default();
-    // SAFETY: Giải mã DPAPI của tài khoản hiện tại; vùng nhớ kết quả do Windows cấp và được trả bằng `LocalFree`.
     unsafe {
         CryptUnprotectData(&input, None, Some(&entropy), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output).ok()?;
         let bytes = if output.pbData.is_null() {
@@ -706,7 +683,6 @@ fn read_pins(path: &Path, store: &mut Store) -> PinLoad {
         }
         Err(_) => return PinLoad::Blocked,
     };
-    // DPAPI giải mã thất bại có thể do lỗi tạm thời hoặc sai ngữ cảnh: không xoá hay ghi đè kho cũ.
     let Some(plain) = dpapi_unprotect(&cipher) else {
         return PinLoad::Blocked;
     };
@@ -720,13 +696,10 @@ fn read_pins(path: &Path, store: &mut Store) -> PinLoad {
         }
     };
     let before = store.pinned.len();
-    // Không ghi đè kho cũ bằng bản gộp bị cắt mất mục ở cuối.
     if before > 0 && !store.fits(&pins) { return PinLoad::Blocked; }
     store.load_saved_pins(pins);
     PinLoad::Ready { loaded: store.pinned.len().saturating_sub(before), disk: Some(cipher) }
 }
-
-// ---- Trả tiêu điểm và gửi Ctrl+V vào cửa sổ trước đó ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PastePlan {
@@ -748,7 +721,6 @@ fn decide_paste(target_valid: bool, target_elevated: bool, self_elevated: bool) 
 pub(crate) fn is_token_elevated(token: HANDLE) -> Option<bool> {
     let mut elev = TOKEN_ELEVATION::default();
     let mut len = 0u32;
-    // SAFETY: `token` là handle mở với `TOKEN_QUERY`; `elev` đúng cỡ `TOKEN_ELEVATION`.
     unsafe {
         GetTokenInformation(
             token,
@@ -764,13 +736,11 @@ pub(crate) fn is_token_elevated(token: HANDLE) -> Option<bool> {
 
 pub(crate) fn is_self_elevated() -> bool {
     let mut token = HANDLE::default();
-    // SAFETY: Mở token của chính tiến trình hiện tại chỉ để đọc quyền nâng cao rồi đóng ngay.
     let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_ok() };
     if !ok {
         return false;
     }
     let res = is_token_elevated(token).unwrap_or(false);
-    // SAFETY: `token` vừa mở thành công ở trên.
     unsafe {
         let _ = CloseHandle(token);
     }
@@ -779,24 +749,20 @@ pub(crate) fn is_self_elevated() -> bool {
 
 fn is_window_elevated(hwnd: HWND) -> bool {
     let mut pid = 0u32;
-    // SAFETY: Chỉ đọc PID của cửa sổ đích.
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
     if pid == 0 {
         return false;
     }
-    // SAFETY: Mở tiến trình đích chỉ với quyền đọc giới hạn để kiểm tra token nâng cao; luôn đóng handle.
     let proc = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
         Ok(h) => h,
         Err(e) => return e.code() == ERROR_ACCESS_DENIED.to_hresult() || e.code() == E_ACCESSDENIED,
     };
     let mut token = HANDLE::default();
-    // SAFETY: `proc` hợp lệ vừa mở ở trên; luôn đóng cả `token` và `proc`.
     let res = match unsafe { OpenProcessToken(proc, TOKEN_QUERY, &mut token) } {
         Ok(()) => {
             let elevated = is_token_elevated(token).unwrap_or(false);
-            // SAFETY: `token` vừa mở thành công ở trên.
             unsafe {
                 let _ = CloseHandle(token);
             }
@@ -804,7 +770,6 @@ fn is_window_elevated(hwnd: HWND) -> bool {
         }
         Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult() || e.code() == E_ACCESSDENIED,
     };
-    // SAFETY: `proc` vừa mở thành công ở trên.
     unsafe {
         let _ = CloseHandle(proc);
     }
@@ -816,8 +781,6 @@ fn same_clip(written: u32, current: u32) -> bool {
 }
 
 fn send_ctrl_v(target: HWND, written: u32) -> bool {
-    // Tay còn giữ Shift của `Shift+Enter` hay Win của `Win+V` thì `Ctrl+V` thành tổ hợp khác, nên đợi nhả hết mới gửi.
-    // SAFETY: Trả tiêu điểm về cửa sổ đích nếu cần, còn lại chỉ đọc trạng thái phím.
     let ready = unsafe {
         if GetForegroundWindow() != target {
             let _ = SetForegroundWindow(target);
@@ -845,7 +808,6 @@ fn send_ctrl_v(target: HWND, written: u32) -> bool {
         key(VK_V, KEYEVENTF_KEYUP),
         key(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
-    // SAFETY: Mảng `INPUT` 4 phần tử hợp lệ suốt lời gọi `SendInput`; gửi dở thì nhả các phím để không kẹt Ctrl.
     unsafe {
         if !same_clip(written, GetClipboardSequenceNumber()) {
             return false;
@@ -860,8 +822,6 @@ fn send_ctrl_v(target: HWND, written: u32) -> bool {
         false
     }
 }
-
-// ---- Luồng cửa sổ ẩn và đọc/ghi clipboard Windows ----
 
 struct Formats {
     png: u32,
@@ -913,7 +873,6 @@ fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mps
         let _ = ready.send(0);
         return;
     };
-    // SAFETY: Đăng ký 4 tên định dạng clipboard tĩnh chuẩn Windows.
     let fmts = unsafe {
         Formats {
             png: RegisterClipboardFormatW(w!("PNG")),
@@ -922,9 +881,7 @@ fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mps
             history: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
         }
     };
-    // SAFETY: Gắn nghe sự kiện clipboard cho cửa sổ ẩn của luồng này; gỡ trong `WM_DESTROY`.
     if unsafe { AddClipboardFormatListener(hwnd) }.is_err() {
-        // SAFETY: Huỷ cửa sổ vừa tạo nếu không gắn nghe được.
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
@@ -937,7 +894,6 @@ fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mps
         PinLoad::Blocked => (0, false, None),
     };
     if !pins_writable {
-        // SAFETY: Cửa sổ nhận tin còn sống trên luồng này.
         unsafe { SetTimer(Some(hwnd), 1, 2000, None); }
     }
     let initial = (loaded > 0).then(|| (emit.clone(), store.clips()));
@@ -958,9 +914,7 @@ fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mps
         emit(Event::Clips(clips));
     }
     let mut msg = MSG::default();
-    // SAFETY: Vòng lặp tin chuẩn của luồng cửa sổ ẩn.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-        // SAFETY: Xử lý tin vừa nhận cho cửa sổ của luồng này.
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -970,7 +924,6 @@ fn run_thread(rx: mpsc::Receiver<Cmd>, pin_path: PathBuf, emit: Emit, ready: mps
 }
 
 fn create_clip_window() -> Option<HWND> {
-    // SAFETY: Lấy handle module và đăng ký lớp cửa sổ tĩnh một lần.
     let hinst = unsafe { GetModuleHandleW(None).ok()?.into() };
     REGISTER_CLASS.call_once(|| {
         let wc = WNDCLASSW {
@@ -979,12 +932,10 @@ fn create_clip_window() -> Option<HWND> {
             lpszClassName: CLASS_NAME,
             ..Default::default()
         };
-        // SAFETY: `CLASS_NAME` và `clip_wnd_proc` sống hết tiến trình.
         unsafe {
             let _ = RegisterClassW(&wc);
         }
     });
-    // SAFETY: Tạo cửa sổ `HWND_MESSAGE` chỉ nhận tin, không hiện trên màn hình.
     unsafe {
         CreateWindowExW(
             Default::default(),
@@ -1009,7 +960,6 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_CLIPBOARDUPDATE => {
             let send = RUNNER.with_borrow_mut(|slot| {
                 let r = slot.as_mut()?;
-                // SAFETY: Chỉ đọc số thứ tự clipboard hiện tại.
                 if r.last_seq == Some(unsafe { GetClipboardSequenceNumber() }) || written_by_ime() {
                     return None;
                 }
@@ -1026,7 +976,6 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 let Some(r) = slot.as_mut() else { return };
                 let before = r.store.pinned.len();
                 if r.retry(false) {
-                    // SAFETY: Hẹn giờ thuộc cửa sổ đang xử lý tin.
                     unsafe { let _ = KillTimer(Some(hwnd), 1); }
                 }
                 if before != r.store.pinned.len() { (r.emit)(Event::Clips(r.store.clips())); }
@@ -1060,7 +1009,6 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                                     clips_dirty = true;
                                 }
                                 let target_hwnd = target.map(|h| HWND(h as *mut c_void));
-                                // SAFETY: Kiểm tra handle cửa sổ đích còn hợp lệ trước khi tra quyền nâng cao.
                                 let valid = target_hwnd
                                     .is_some_and(|h| !h.0.is_null() && unsafe { IsWindow(Some(h)).as_bool() });
                                 let elev = valid && target_hwnd.is_some_and(is_window_elevated);
@@ -1074,7 +1022,6 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                                     }
                                     PastePlan::AdminCopyOnly => {
                                         if let Some(h) = target_hwnd {
-                                            // SAFETY: Chỉ trả tiêu điểm về cửa sổ đích, không gửi phím.
                                             unsafe { let _ = SetForegroundWindow(h); }
                                         }
                                         events.push((
@@ -1095,14 +1042,12 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                                     save_pins(&r.pin_path, store, true, &mut r.last_pin_disk)
                                 } else {
                                     r.dirty = !store.pinned.is_empty();
-                                    // SAFETY: Cửa sổ còn sống, dùng lại cùng mã hẹn giờ.
                                     unsafe { SetTimer(Some(hwnd), 1, 2000, None); }
                                     Ok(())
                                 }
                             }) {
                                 Ok(changed) => clips_dirty |= changed,
                                 Err(msg) => {
-                                    // Giao diện đã bỏ dòng hoặc nút hoàn tác trước khi nhận kết quả.
                                     restore_undo |= dropping;
                                     events.push((r.emit.clone(), Event::Say(msg.into())));
                                 }
@@ -1141,7 +1086,6 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 emit(ev);
             }
             if quit {
-                // SAFETY: Huỷ cửa sổ do chính luồng này tạo.
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -1149,14 +1093,12 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             LRESULT(0)
         }
         WM_DESTROY => {
-            // SAFETY: Gỡ bộ nghe clipboard và dừng vòng lặp tin của luồng này.
             unsafe {
                 let _ = RemoveClipboardFormatListener(hwnd);
                 PostQuitMessage(0);
             }
             LRESULT(0)
         }
-        // SAFETY: Giao các tin khác cho Windows xử lý mặc định.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
 }
@@ -1164,7 +1106,6 @@ unsafe extern "system" fn clip_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 struct ClipGuard;
 impl Drop for ClipGuard {
     fn drop(&mut self) {
-        // SAFETY: Khớp 1-1 với `OpenClipboard` thành công trên cùng luồng.
         unsafe {
             let _ = CloseClipboard();
         }
@@ -1173,7 +1114,6 @@ impl Drop for ClipGuard {
 
 fn open_clipboard(hwnd: HWND) -> Option<ClipGuard> {
     for i in 0..5 {
-        // SAFETY: Mở clipboard gắn với cửa sổ ẩn của luồng này.
         if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
             return Some(ClipGuard);
         }
@@ -1185,7 +1125,6 @@ fn open_clipboard(hwnd: HWND) -> Option<ClipGuard> {
 }
 
 fn read_global(fmt: u32, max: usize) -> Option<Vec<u8>> {
-    // SAFETY: Clipboard đang mở; kiểm tra `GlobalSize` trước khi khoá để không chép khối quá lớn.
     unsafe {
         let g = HGLOBAL(GetClipboardData(fmt).ok()?.0);
         let size = GlobalSize(g);
@@ -1202,10 +1141,8 @@ fn read_global(fmt: u32, max: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// Bộ gõ tiếng Việt ở chế độ "dùng clipboard" chép từng chữ vừa gõ rồi trả lại nội dung cũ, không phải người dùng chép.
 fn written_by_ime() -> bool {
     let mut pid = 0u32;
-    // SAFETY: Chỉ hỏi cửa sổ đang giữ clipboard và PID của nó.
     unsafe {
         let Ok(owner) = GetClipboardOwner() else { return false };
         GetWindowThreadProcessId(owner, Some(&mut pid));
@@ -1218,7 +1155,6 @@ fn written_by_ime() -> bool {
 
 fn read_clipboard(hwnd: HWND, fmts: &Formats) -> Option<(Payload, Option<Pic>)> {
     let guard = open_clipboard(hwnd)?;
-    // SAFETY: Clipboard đang mở trên luồng này; kiểm tra định dạng riêng tư trước khi đọc nội dung.
     let (ex, ig, hist) = unsafe {
         let ex = fmts.exclude != 0 && IsClipboardFormatAvailable(fmts.exclude).is_ok();
         let ig = fmts.ignore != 0 && IsClipboardFormatAvailable(fmts.ignore).is_ok();
@@ -1231,12 +1167,9 @@ fn read_clipboard(hwnd: HWND, fmts: &Formats) -> Option<(Payload, Option<Pic>)> 
     if is_private_clip(ex, ig, hist) {
         return None;
     }
-    // SAFETY: Clipboard đang mở trên luồng này.
     if unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok() {
         return read_hdrop().map(|paths| (Payload::Files(paths), None));
     }
-    // Chữ trước ảnh: Excel, Word chép ô hay đoạn văn kèm cả một bức ảnh chụp chính chữ đó.
-    // SAFETY: Clipboard đang mở trên luồng này.
     if unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT.0)) }.is_ok()
         && let Some(bytes) = read_global(u32::from(CF_UNICODETEXT.0), MAX_ITEM_BYTES * 2 + 2)
     {
@@ -1258,11 +1191,9 @@ fn read_clipboard(hwnd: HWND, fmts: &Formats) -> Option<(Payload, Option<Pic>)> 
         (u32::from(CF_DIB.0), ImageFmt::Dib),
     ] {
         if id != 0
-            // SAFETY: Clipboard đang mở trên luồng này.
             && unsafe { IsClipboardFormatAvailable(id) }.is_ok()
             && let Some(raw) = read_global(id, MAX_IMAGE_BYTES)
         {
-            // Trả clipboard trước khi giải mã, ảnh lớn mất cả trăm mili giây.
             drop(guard);
             let (w, h, thumb) = decode_image(kind, &raw)?;
             return Some((Payload::Image { fmt: kind, w, h, raw }, Some(thumb)));
@@ -1272,7 +1203,6 @@ fn read_clipboard(hwnd: HWND, fmts: &Formats) -> Option<(Payload, Option<Pic>)> 
 }
 
 fn read_hdrop() -> Option<Vec<String>> {
-    // SAFETY: Clipboard đang mở; chỉ đọc handle `CF_HDROP` không giải phóng và đếm số file.
     let (hdrop, count) = unsafe {
         let h = HDROP(GetClipboardData(u32::from(CF_HDROP.0)).ok()?.0);
         (h, DragQueryFileW(h, u32::MAX, None))
@@ -1282,7 +1212,6 @@ fn read_hdrop() -> Option<Vec<String>> {
     }
     let (mut paths, mut buf, mut total) = (Vec::with_capacity(count.min(256) as usize), Vec::new(), 0usize);
     for i in 0..count {
-        // SAFETY: Đọc độ dài đường dẫn file thứ `i` rồi chép vào `buf` đủ chỗ kể cả NUL.
         let got = unsafe {
             let len = DragQueryFileW(hdrop, i, None) as usize;
             if len == 0 {
@@ -1301,7 +1230,6 @@ fn read_hdrop() -> Option<Vec<String>> {
     (!paths.is_empty()).then_some(paths)
 }
 
-/// Cỡ thật của ảnh và hình nhỏ. WIC thu nhỏ ngay lúc giải mã, vì ảnh PNG vài trăm KB có thể bung ra cả GB.
 fn decode_image(fmt: ImageFmt, raw: &[u8]) -> Option<(u32, u32, Pic)> {
     image_at(fmt, raw, THUMB_SIDE).filter(|(w, h, _)| *w >= 3 && *h >= 3)
 }
@@ -1315,7 +1243,6 @@ fn image_at(fmt: ImageFmt, raw: &[u8], side: u32) -> Option<(u32, u32, Pic)> {
             &owned_bmp
         }
     };
-    // SAFETY: COM đã khởi tạo qua `ComGuard`; WIC giải mã ảnh trong bộ nhớ sang 32bppPBGRA.
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let stream = SHCreateMemStream(Some(data))?;
@@ -1390,7 +1317,6 @@ fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn terminal_formats() -> Formats {
-    // SAFETY: Tên tĩnh kết thúc NUL. Người dùng chủ động dán, không ghi lịch sử.
     Formats { png: unsafe { RegisterClipboardFormatW(w!("PNG")) }, exclude: 0, ignore: 0, history: 0 }
 }
 
@@ -1424,7 +1350,6 @@ struct OwnedGlobal(Option<HGLOBAL>);
 impl Drop for OwnedGlobal {
     fn drop(&mut self) {
         if let Some(block) = self.0.take() {
-            // SAFETY: Khối `HGLOBAL` vẫn thuộc quyền sở hữu của ta vì chưa giao cho `SetClipboardData`.
             unsafe {
                 let _ = GlobalFree(Some(block));
             }
@@ -1433,7 +1358,6 @@ impl Drop for OwnedGlobal {
 }
 
 fn alloc_global(bytes: &[u8]) -> Option<OwnedGlobal> {
-    // SAFETY: Cấp khối `GMEM_MOVEABLE` đúng `bytes.len()`, sao chép và mở khoá; nếu lỗi thì `OwnedGlobal` tự giải phóng.
     unsafe {
         let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
         let owned = OwnedGlobal(Some(block));
@@ -1472,7 +1396,6 @@ fn prepare_clipboard_payload(fmts: &Formats, payload: &Payload) -> Option<(u32, 
                 fWide: BOOL(1),
             };
             let mut bytes = Vec::with_capacity(size_of::<DROPFILES>() + paths.len() * 64);
-            // SAFETY: `DROPFILES` là struct POD đóng gói 1 byte không chứa padding chưa khởi tạo.
             bytes.extend_from_slice(unsafe {
                 std::slice::from_raw_parts((&raw const hdr).cast::<u8>(), size_of::<DROPFILES>())
             });
@@ -1485,28 +1408,23 @@ fn prepare_clipboard_payload(fmts: &Formats, payload: &Payload) -> Option<(u32, 
     }
 }
 
-/// Chỉ sao lưu các định dạng HGLOBAL chuẩn/an toàn (tránh handle GDI hay render trễ) để khôi phục khi ghi thất bại.
 fn snapshot_safe_clipboard_formats() -> Option<Vec<(u32, OwnedGlobal)>> {
     const MAX_BACKUP_BYTES: usize = 16 * 1024 * 1024;
     let allowed = [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT, CF_LOCALE, CF_HDROP, CF_DIBV5, CF_DIB];
-    // SAFETY: Luồng gọi giữ clipboard mở trong suốt lúc chụp và phục hồi.
     let count = usize::try_from(unsafe { CountClipboardFormats() }).ok()?;
     let mut saved = Vec::new();
     let mut used = 0usize;
     let mut fmt = 0u32;
     let mut bitmap = false;
     for _ in 0..count {
-        // SAFETY: Liệt kê khi clipboard đang mở.
         fmt = unsafe { EnumClipboardFormats(fmt) };
         if fmt == u32::from(CF_BITMAP.0) {
             bitmap = true;
             continue;
         }
-        // Định dạng đăng ký (kể cả RTF) dùng HGLOBAL. Không suy đoán các loại handle khác.
         if fmt < 0xc000 && !allowed.iter().any(|f| u32::from(f.0) == fmt) {
             return None;
         }
-        // SAFETY: Chỉ đọc HGLOBAL của Windows trong lúc khoá, luôn mở khoá trước khi trả lỗi.
         unsafe {
             let global = HGLOBAL(GetClipboardData(fmt).ok()?.0);
             let len = GlobalSize(global);
@@ -1527,11 +1445,10 @@ fn snapshot_safe_clipboard_formats() -> Option<Vec<(u32, OwnedGlobal)>> {
 
 fn restore_clipboard_formats(saved: Vec<(u32, OwnedGlobal)>) {
     for (fmt, mut block) in saved {
-        if let Some(raw) = block.0 {
-            // SAFETY: Chuyển quyền sở hữu khối đã chuẩn bị cho Windows khi ghi thành công.
-            if unsafe { SetClipboardData(fmt, Some(HANDLE(raw.0))) }.is_ok() {
-                block.0 = None;
-            }
+        if let Some(raw) = block.0
+            && unsafe { SetClipboardData(fmt, Some(HANDLE(raw.0))) }.is_ok()
+        {
+            block.0 = None;
         }
     }
 }
@@ -1540,11 +1457,9 @@ fn write_clipboard_with<F>(hwnd: HWND, fmts: &Formats, payload: &Payload, set_da
 where
     F: FnOnce(u32, HGLOBAL) -> bool,
 {
-    // Chuẩn bị xong toàn bộ dữ liệu và khối nhớ trước khi đụng vào clipboard hiện tại.
     let (format, mut block) = prepare_clipboard_payload(fmts, payload)?;
     let guard = open_clipboard(hwnd)?;
     let backup = snapshot_safe_clipboard_formats()?;
-    // SAFETY: Clipboard đang mở trên luồng này.
     unsafe { EmptyClipboard() }.ok()?;
     let raw = block.0?;
     let written = if set_data(format, raw) {
@@ -1555,19 +1470,15 @@ where
         restore_clipboard_formats(backup);
         false
     };
-    // Lúc đóng, Windows tự thêm các định dạng đi kèm và số thứ tự tăng theo, nên phải đóng rồi mới đọc.
     drop(guard);
-    // SAFETY: Chỉ đọc. Đọc số trước rồi mới xem chủ: vẫn là cửa sổ này thì số vừa đọc đúng là của lần ghi này.
     written.then(|| unsafe {
         let seq = GetClipboardSequenceNumber();
         if GetClipboardOwner().is_ok_and(|owner| owner == hwnd) { seq } else { 0 }
     })
 }
 
-/// Trả về số thứ tự clipboard của lần ghi này, hoặc 0 khi ghi xong đã có app khác chép đè.
 fn write_clipboard(hwnd: HWND, fmts: &Formats, payload: &Payload) -> Option<u32> {
     write_clipboard_with(hwnd, fmts, payload, |format, raw| {
-        // SAFETY: Clipboard đang mở sau `EmptyClipboard`; `raw` là `HGLOBAL` hợp lệ của `GMEM_MOVEABLE`.
         unsafe { SetClipboardData(format, Some(HANDLE(raw.0))) }.is_ok()
     })
 }
@@ -1600,7 +1511,6 @@ mod tests {
         }
     }
 
-    /// Chạy trong tiến trình con có trạm cửa sổ riêng, vì mỗi trạm có một clipboard: không đụng clipboard đang dùng.
     #[test]
     fn a_written_clip_can_be_pasted_until_someone_else_copies() {
         const CHILD: &str = "PILUNE_TEST_CLIPBOARD";
@@ -1614,7 +1524,6 @@ mod tests {
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             return;
         }
-        // SAFETY: Tiến trình con này chỉ chạy đúng một test, trạm và desktop riêng của nó mất theo khi nó thoát.
         unsafe {
             let station = CreateWindowStationW(None, 0, 0x37f, None).unwrap();
             SetProcessWindowStation(station).unwrap();
@@ -1622,7 +1531,6 @@ mod tests {
             SetThreadDesktop(desktop).unwrap();
         }
         let hwnd = create_clip_window().unwrap();
-        // SAFETY: Chỉ đọc số thứ tự.
         let now = || unsafe { GetClipboardSequenceNumber() };
         for payload in [Payload::Text("chữ có dấu".into()), Payload::Files(vec![r"C:\a.txt".into()])] {
             let seq = write_clipboard(hwnd, &terminal_formats(), &payload).unwrap();
@@ -1706,7 +1614,6 @@ mod tests {
         save_pins(&path, &store, true, &mut disk).unwrap();
         assert!(!path.exists(), "mục riêng tư không bao giờ được ghi ra đĩa");
 
-        // Ngay cả khi có mục thường được ghim, nội dung riêng tư không xuất hiện trong file đĩa.
         assert!(store.ingest(Payload::Text("ghi chú công khai".into()), None, 11, false));
         let id = store.clips()[0].id;
         assert_eq!(store.toggle_pin(id), Ok(true));
@@ -1734,13 +1641,11 @@ mod tests {
         let id_img = by_line(&store, "Ảnh");
         let id_file = by_line(&store, "a.rs");
 
-        // Ảnh và file không ghim được.
         assert!(store.toggle_pin(id_img).is_err());
         assert!(store.toggle_pin(id_file).is_err());
         assert_eq!(store.toggle_pin(id_vi), Ok(true));
         assert_eq!(store.toggle_pin(id_json), Ok(true));
 
-        // Mục đã ghim không đổi chỗ khi có mục mới hoặc khi chép lại chính nó.
         let before_pins: Vec<u32> = store.clips().iter().filter(|c| c.pinned).map(|c| c.id).collect();
         assert_eq!(before_pins, [id_vi, id_json]);
         assert!(store.push(Payload::Text("Mục mới sau cùng".into()), None, 60));
@@ -1750,7 +1655,6 @@ mod tests {
         assert_eq!((after[0].id, after[1].id), (id_vi, id_json));
         assert_eq!(after[2].line, "Mục mới sau cùng");
 
-        // Lưu ra đĩa bằng DPAPI: file không chứa chữ trơn, mở lại chỉ giữ đúng 2 mục đã ghim.
         let mut disk_snap = None;
         save_pins(&path, &store, true, &mut disk_snap).unwrap();
         let disk = fs::read(&path).unwrap();
@@ -1765,7 +1669,6 @@ mod tests {
         assert_eq!((&list[0].kind, list[0].line.as_str()), (&ClipKind::Text, "Đoạn tiếng Việt có dấu"));
         assert_eq!((&list[1].kind, list[1].line.as_str()), (&ClipKind::Json, r#"{"khoá": "giá trị"}"#));
 
-        // Giới hạn tối đa 50 mục ghim.
         for i in 0..55 {
             assert!(reopened.push(Payload::Text(format!("pin-{i}")), None, 100 + i));
             let id = reopened.clips().iter().find(|c| c.line == format!("pin-{i}")).unwrap().id;
@@ -1784,25 +1687,21 @@ mod tests {
         let tmp = TempDir::new("corrupt");
         let path = tmp.0.join(PIN_FILE);
 
-        // File rác ngẫu nhiên: chặn ghi, không xoá bản gốc.
         fs::write(&path, b"not-dpapi-garbage-1234567890").unwrap();
         let mut s = Store::default();
         assert!(matches!(load_pins(&path, &mut s), PinLoad::Blocked));
         assert!(s.clips().is_empty());
         assert!(path.exists());
 
-        // File rỗng: chặn ghi.
         fs::write(&path, b"").unwrap();
         assert!(matches!(load_pins(&path, &mut s), PinLoad::Blocked));
 
-        // File DPAPI hợp lệ nhưng bên trong là JSON hỏng: cách ly sang tên .broken rồi mới cho ghi mới.
         let bad_json = dpapi_protect(b"{json hong").unwrap();
         fs::write(&path, &bad_json).unwrap();
         assert!(matches!(load_pins(&path, &mut s), PinLoad::Ready { loaded: 0, disk: None }));
         assert!(s.clips().is_empty());
         assert!(!path.exists());
 
-        // File DPAPI bị cắt dở: chặn ghi.
         fs::write(&path, &bad_json[..bad_json.len() / 2]).unwrap();
         assert!(matches!(load_pins(&path, &mut s), PinLoad::Blocked));
     }
@@ -1828,11 +1727,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // 4 ảnh x 11 MB: chỉ còn 2 ảnh mới nhất (4 và 3), 2 ảnh cũ nhất (1, 2) đã bị bỏ.
         assert_eq!(imgs, [4, 3]);
         assert!(store.pinned.iter().any(|e| e.clip.id == pin_id));
 
-        // Một ảnh vượt 32 MB bị từ chối.
         assert!(!store.push(
             Payload::Image { fmt: ImageFmt::Png, w: 4000, h: 4000, raw: vec![9; MAX_IMAGE_BYTES + 1] },
             None,
@@ -1851,7 +1748,6 @@ mod tests {
         assert_eq!(store.undo_remove(), Some(false));
         assert_eq!(store.clips()[0].id, id_two);
 
-        // Chữ tiếng Việt dài quá 200 KB: cắt đúng biên UTF-8 và đặt `cut = true`.
         let long_vi = "Tiếng Việt ".repeat(25_000);
         assert!(long_vi.len() > PREVIEW_MAX_BYTES);
         assert!(store.push(Payload::Text(long_vi), None, 3));
@@ -1865,7 +1761,6 @@ mod tests {
             other => panic!("phải là Text: {other:?}"),
         }
 
-        // Dán chữ trơn chuyển danh sách file thành đường dẫn từng dòng.
         assert!(store.push(Payload::Files(vec![r"D:\a.rs".into(), r"D:\b.rs".into()]), None, 4));
         let fid = store.clips()[0].id;
         assert_eq!(store.payload_for_paste(fid, true), Some(Payload::Text("D:\\a.rs\nD:\\b.rs".into())));
@@ -1926,7 +1821,6 @@ mod tests {
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             return;
         }
-        // SAFETY: Tiến trình con dùng trạm và desktop riêng, không đụng clipboard đang dùng của người dùng.
         unsafe {
             let station = CreateWindowStationW(None, 0, 0x37f, None).unwrap();
             SetProcessWindowStation(station).unwrap();
@@ -1936,7 +1830,6 @@ mod tests {
         let hwnd = create_clip_window().unwrap();
         let fmts = terminal_formats();
         assert!(write_clipboard(hwnd, &fmts, &Payload::Text("private-password".into())).is_some());
-        // Định dạng PNG = 0 khiến ghi thất bại: clipboard cũ tuyệt đối không được bị xoá rỗng.
         let bad_fmts = Formats { png: 0, exclude: 0, ignore: 0, history: 0 };
         let res = write_clipboard(
             hwnd,
@@ -1947,13 +1840,11 @@ mod tests {
         let kept = read_clipboard(hwnd, &fmts).map(|(p, _)| p);
         assert_eq!(kept, Some(Payload::Text("private-password".into())));
 
-        // Ngay cả khi SetClipboardData lỗi sau EmptyClipboard, nội dung văn bản cũ vẫn được khôi phục.
         let res2 = write_clipboard_with(hwnd, &fmts, &Payload::Text("new".into()), |_, _| false);
         assert!(res2.is_none());
         let kept2 = read_clipboard(hwnd, &fmts).map(|(p, _)| p);
         assert_eq!(kept2, Some(Payload::Text("private-password".into())));
 
-        // SAFETY: Chỉ dùng trạm riêng của tiến trình con, giao quyền khối nhớ khi ghi thành công.
         let rtf = unsafe {
             let _guard = open_clipboard(hwnd).unwrap();
             let fmt = RegisterClipboardFormatW(w!("Rich Text Format"));
@@ -1965,7 +1856,6 @@ mod tests {
         };
         assert!(write_clipboard_with(hwnd, &fmts, &Payload::Text("mới".into()), |_, _| false).is_none());
         let _guard = open_clipboard(hwnd).unwrap();
-        // SAFETY: Clipboard riêng đang mở, chỉ kiểm tra định dạng.
         assert!(unsafe { GetClipboardData(rtf) }.is_ok());
     }
 
@@ -2023,7 +1913,6 @@ mod tests {
         let mut disk1 = None;
         s1.edit_pin(Cmd::Pin(id1), |s| save_pins(&path, s, true, &mut disk1)).unwrap();
 
-        // Phiên khác đã sửa ghim.bin trên đĩa.
         let mut s2 = Store::default();
         let mut disk2 = match load_pins(&path, &mut s2) {
             PinLoad::Ready { disk, .. } => disk,
@@ -2034,7 +1923,6 @@ mod tests {
         s2.edit_pin(Cmd::Pin(id2), |s| save_pins(&path, s, true, &mut disk2)).unwrap();
         let disk_after_s2 = fs::read(&path).unwrap();
 
-        // Phiên 1 cầm snapshot cũ không được ghi đè mất pin-2 của phiên 2.
         assert!(s1.push(Payload::Text("pin-3".into()), None, 3));
         let id3 = s1.clips().iter().find(|c| c.line == "pin-3").unwrap().id;
         let res = s1.edit_pin(Cmd::Pin(id3), |s| save_pins(&path, s, true, &mut disk1));

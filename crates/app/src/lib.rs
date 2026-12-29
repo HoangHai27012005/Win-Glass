@@ -1,5 +1,3 @@
-//! Giao diện và vòng chạy của Pilune.
-
 mod check;
 pub mod frames;
 pub mod shell;

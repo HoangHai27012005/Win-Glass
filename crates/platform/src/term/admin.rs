@@ -1,4 +1,3 @@
-//! Một lần runas cho từng tab. Không dùng đường lệnh của trợ thủ thường trực.
 use super::{Connection, Input, Session, Size, pty::Pty};
 use crate::{clean, elevation};
 use std::{
@@ -31,7 +30,6 @@ fn handle(f: &impl AsRawHandle) -> HANDLE {
 
 fn peer(file: &File, client: bool, expected: u32) -> Result<()> {
     let mut pid = 0;
-    // SAFETY: Chỉ hỏi PID của đầu đối diện trên chính kết nối đang giữ.
     unsafe {
         if client {
             GetNamedPipeClientProcessId(handle(file), &mut pid)?;
@@ -58,7 +56,6 @@ fn event(id: &str, kind: &str) -> HSTRING {
 pub(super) struct Stop(OwnedHandle);
 impl Drop for Stop {
     fn drop(&mut self) {
-        // SAFETY: Đánh thức cả khi luồng ghi đang kẹt trong một lần dán lớn.
         unsafe {
             let _ = SetEvent(handle(&self.0));
         }
@@ -75,7 +72,6 @@ struct Server {
 
 impl Server {
     fn new() -> Result<Self> {
-        // SAFETY: Windows cấp descriptor cho cả hai ống và sự kiện. Giải phóng sau khi tạo.
         unsafe {
             let id = format!("{:032x}", CoCreateGuid()?.to_u128());
             let mut sd = PSECURITY_DESCRIPTOR::default();
@@ -129,7 +125,6 @@ impl Server {
         }
     }
     fn verify(&self, process: HANDLE) -> Result<()> {
-        // SAFETY: Giữ handle tiến trình từ lúc khởi chạy đến sau khi kiểm cả hai PID.
         let pid = unsafe {
             if WaitForMultipleObjects(&[handle(&self.ready), process], false, 15000)
                 != WAIT_OBJECT_0
@@ -187,10 +182,8 @@ impl Session {
         wake: impl Fn() + Send + Sync + 'static,
         cancelled: impl Fn() -> bool,
     ) -> Result<Self> {
-        // SAFETY: Handle giả của tiến trình hiện tại không cần đóng.
         match elevation::higher(unsafe { GetCurrentProcess() }) {
             Some(false) => {}
-            // Máy tắt hẳn UAC thì Pilune vốn đã có quyền quản trị, mở thẳng.
             Some(true) => return Self::open(&super::shell(shell).ok_or(E_FAIL)?, dir, size, wake),
             None => return Err(E_ACCESSDENIED.into()),
         }
@@ -203,10 +196,8 @@ impl Session {
         if process.is_invalid() {
             return Err(E_FAIL.into());
         }
-        // SAFETY: launch chuyển quyền sở hữu handle cho bên gọi.
         let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
         server.verify(handle(&process))?;
-        // Người dùng có thể đã đóng tab trong lúc Windows đang hỏi quyền.
         if cancelled() {
             return Err(ERROR_CANCELLED.to_hresult().into());
         }
@@ -263,7 +254,6 @@ fn block<'a>(f: &mut impl Read, buf: &'a mut [u8]) -> io::Result<&'a [u8]> {
 
 fn command(code: u8) -> Result<String> {
     let mut buf = [0; 32768];
-    // SAFETY: Windows ghi đường dẫn thư mục hệ thống vào vùng UTF-16 đã cấp.
     let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
     if n == 0 || n >= buf.len() {
         return Err(E_FAIL.into());
@@ -285,7 +275,6 @@ fn command(code: u8) -> Result<String> {
 }
 
 fn open_parent(pid: u32) -> Result<OwnedHandle> {
-    // SAFETY: Chỉ mở để kiểm tra danh tính và chờ tiến trình kết thúc.
     unsafe {
         Ok(OwnedHandle::from_raw_handle(
             OpenProcess(
@@ -298,13 +287,11 @@ fn open_parent(pid: u32) -> Result<OwnedHandle> {
     }
 }
 
-/// Điểm vào riêng của pilune-clean --terminal. Không nhận lệnh từ --serve.
 pub fn serve_admin(id: &str, pid: &str) -> Result<()> {
     let pid = pid.parse::<u32>().map_err(|_| E_INVALIDARG)?;
     let parent = open_parent(pid)?;
     let mut buf = [0; 32768];
     let mut len = buf.len() as u32;
-    // SAFETY: Handle tiến trình còn sống và bộ đệm chứa đủ len mã UTF-16.
     unsafe {
         if elevation::higher(GetCurrentProcess()) != Some(true)
             || elevation::higher(handle(&parent)) != Some(false)
@@ -338,7 +325,6 @@ fn serve(id: &str, pid: u32, parent: OwnedHandle) -> Result<()> {
     };
     let mut input = connect("in")?;
     let mut output = connect("out")?;
-    // SAFETY: Tên sự kiện chứa mã đã kiểm tra. Chỉ lấy quyền báo sẵn sàng và chờ đóng.
     let stop = unsafe {
         let stop = OwnedHandle::from_raw_handle(
             OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &event(id, "stop"))?.0,
@@ -374,8 +360,6 @@ fn serve(id: &str, pid: u32, parent: OwnedHandle) -> Result<()> {
             }
         }
     })?;
-    // SAFETY: Chờ chặn trên bốn handle đang sống. Luồng chính giữ job để luôn
-    // dừng được cả cây tiến trình, kể cả khi vỏ không còn đọc dữ liệu dán.
     let done = unsafe {
         WaitForMultipleObjects(
             &[
@@ -437,7 +421,6 @@ mod tests {
         child
     }
     fn wait(mut child: Child) {
-        // SAFETY: Chờ có hạn trên handle do chính test tạo.
         let result = unsafe { WaitForSingleObject(handle(&child), 10000) };
         if result != WAIT_OBJECT_0 {
             let _ = child.kill();
@@ -446,7 +429,6 @@ mod tests {
         assert_eq!(result, WAIT_OBJECT_0);
     }
     fn shell_process(parent: u32) -> OwnedHandle {
-        // SAFETY: Snapshot chỉ đọc, tìm đúng cmd con của tiến trình thử vừa tạo.
         unsafe {
             let snap =
                 windows::core::Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap());
@@ -496,7 +478,6 @@ mod tests {
         let child = launch(&s, &s.id, std::process::id(), false);
         s.input.write_all(&[1, 80, 0, 24, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(read::<1>(&mut s.output).unwrap(), [1]);
-        // Chỉ gửi đầu khung. Trợ thủ phải từ chối trước khi cấp phát hoặc đọc thân.
         s.input.write_all(&[1, 1, 0, 1, 0]).unwrap();
         wait(child);
     }
@@ -510,7 +491,6 @@ mod tests {
         session.write("x".repeat(MB));
         drop(session);
         wait(child);
-        // SAFETY: Chỉ chờ cmd con đã nhận diện của bài thử này.
         unsafe {
             assert_eq!(WaitForSingleObject(handle(&shell), 5000), WAIT_OBJECT_0);
         }
@@ -523,13 +503,11 @@ mod tests {
         s.input.write_all(&[1, 80, 0, 24, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(read::<1>(&mut s.output).unwrap(), [1]);
         let shell = shell_process(child.id());
-        // SAFETY: Giữ handle chỉ để xác minh đúng tiến trình con đã dừng.
         unsafe {
             assert_eq!(WaitForSingleObject(handle(&shell), 0), WAIT_TIMEOUT);
         }
         drop(s.input);
         wait(child);
-        // SAFETY: Cùng handle đã giữ từ trước khi ngắt ống.
         unsafe {
             assert_eq!(WaitForSingleObject(handle(&shell), 5000), WAIT_OBJECT_0);
         }
@@ -541,7 +519,6 @@ mod tests {
             return;
         }
         let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
-        // SAFETY: Chỉ dùng console riêng của bài thử con, tắt echo để đo đúng số byte nhận.
         unsafe {
             GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE).unwrap(), &mut info)
                 .unwrap();

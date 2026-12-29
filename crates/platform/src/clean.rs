@@ -1,4 +1,3 @@
-//! Dọn phần thuộc người dùng trước khi xin quyền cho các vùng hệ thống.
 use crate::elevation::{Ask, Handle};
 use pilune_core::{
     data::{Cleaned, Zone},
@@ -29,7 +28,6 @@ use windows::{
 };
 
 pub(crate) fn processes() -> Result<Vec<(u32, String)>> {
-    // SAFETY: Snapshot chỉ đọc, dwSize khớp cấu trúc và handle được đóng cả khi lỗi.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?;
         let mut entry = PROCESSENTRY32W {
@@ -64,7 +62,6 @@ fn skip_process(pid: u32, name: &str, protected: &HashSet<u32>, skip: &[String])
         || skip.iter().any(|s| s.to_lowercase() == name.to_lowercase())
 }
 pub(crate) fn com<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    // SAFETY: Cân bằng số lần khởi tạo thành công trên cùng luồng; không giải phóng COM của bên gọi.
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr != RPC_E_CHANGED_MODE {
@@ -78,7 +75,6 @@ pub(crate) fn com<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 fn playing() -> Result<HashSet<u32>> {
-    // SAFETY: Các interface chỉ sống trong apartment này; chỉ số lấy theo Count.
     unsafe {
         let devices: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
@@ -99,14 +95,12 @@ fn playing() -> Result<HashSet<u32>> {
 }
 fn window_pid(window: HWND) -> u32 {
     let mut pid = 0;
-    // SAFETY: HWND có thể đã đóng, khi đó giữ PID 0.
     unsafe {
         GetWindowThreadProcessId(window, Some(&mut pid));
     }
     pid
 }
 unsafe extern "system" fn fullscreen(hwnd: HWND, param: LPARAM) -> BOOL {
-    // SAFETY: EnumWindows chạy đồng bộ và param trỏ đến tập PID độc quyền của trim.
     unsafe {
         let mut rect = RECT::default();
         let mut m = MONITORINFO {
@@ -128,7 +122,6 @@ unsafe extern "system" fn fullscreen(hwnd: HWND, param: LPARAM) -> BOOL {
     }
 }
 pub fn owner(process: HANDLE) -> Result<Vec<usize>> {
-    // SAFETY: Vùng nhớ căn hàng con trỏ chứa TOKEN_USER cùng SID; giữ nguyên địa chỉ khi trả Vec.
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
@@ -164,12 +157,10 @@ impl Outcome {
     }
 }
 
-/// Trả về `true` khi có ít nhất một app nhả bộ nhớ. App nào không cho thì bỏ qua, lần dọn nào cũng có vài app như thế.
 fn trim(skip: &[String]) -> Result<bool> {
     let mut any = false;
     let mut protected = playing()?;
     let list = processes()?;
-    // SAFETY: Các SID nằm trong bộ đệm token còn sống; xác định lại tên trên cùng handle trước khi dọn.
     unsafe {
         let me = owner(GetCurrentProcess())?;
         EnumWindows(Some(fullscreen), LPARAM((&raw mut protected) as isize))?;
@@ -238,7 +229,6 @@ pub(crate) fn launch(path: &Path, args: &str) -> Result<HANDLE> {
         nShow: SW_HIDE.0,
         ..Default::default()
     };
-    // SAFETY: Chuỗi tồn tại suốt ShellExecuteExW; chỉ chờ tiến trình vừa tạo.
     unsafe {
         ShellExecuteExW(&mut info)?;
         Ok(info.hProcess)
@@ -246,7 +236,6 @@ pub(crate) fn launch(path: &Path, args: &str) -> Result<HANDLE> {
 }
 fn elevate(path: &Path, args: &str) -> Result<()> {
     let process = launch(path, args)?;
-    // SAFETY: Tiến trình vừa tạo, đóng handle sau khi chờ.
     unsafe {
         let mut code = 1;
         let wait = WaitForSingleObject(process, INFINITE);
@@ -261,7 +250,6 @@ fn elevate(path: &Path, args: &str) -> Result<()> {
 }
 
 pub(crate) fn scheduler() -> Result<(ITaskService, ITaskFolder)> {
-    // SAFETY: COM đã khởi tạo; các VARIANT rỗng chọn máy và tài khoản hiện tại.
     unsafe {
         let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
         let v = VARIANT::default();
@@ -270,18 +258,13 @@ pub(crate) fn scheduler() -> Result<(ITaskService, ITaskFolder)> {
         Ok((service, folder))
     }
 }
-/// Hỏi quyền rồi chạy `pilune-clean` một lần.
 fn run_helper(args: &str) -> Result<()> {
     let path = helper().map_err(|_| Error::from(E_FAIL))?;
     com(|| elevate(&path, args))
 }
 
-/// Đóng lần lượt các cửa sổ (kèm PID) chạy bằng quyền quản trị rồi chờ chúng đóng thật.
-/// Trả về câu cần báo khi không đóng được. Người dùng từ chối cấp quyền thì thôi, không báo.
-/// Có trợ thủ quyền quản trị thì nhờ nó, không thì Windows hỏi quyền.
 pub fn close_windows(list: &[(isize, u32)], admin: Option<&Handle>) -> Option<&'static str> {
     for &(w, pid) in list {
-        // Đóng cửa sổ trước có thể đã kéo theo cả app, khỏi hỏi quyền thêm lần nữa.
         if !crate::apps::is_open(w, pid) {
             continue;
         }
@@ -305,7 +288,6 @@ pub fn close_windows(list: &[(isize, u32)], admin: Option<&Handle>) -> Option<&'
     None
 }
 
-/// Nhờ `pilune-clean` gửi `WM_CLOSE` tới cửa sổ chạy bằng quyền quản trị.
 fn close_window(hwnd: isize, pid: u32) -> Result<()> {
     if hwnd == 0 || pid <= 4 || pid == std::process::id() {
         return Err(E_INVALIDARG.into());
@@ -314,7 +296,6 @@ fn close_window(hwnd: isize, pid: u32) -> Result<()> {
     run_helper(&args)
 }
 
-/// Nhờ `pilune-clean` buộc tắt tiến trình chạy bằng quyền quản trị sau khi khớp PID và giờ khởi động. Luôn hỏi quyền.
 pub fn force_kill(pid: u32, start: u64) -> Result<()> {
     if pid <= 4 || pid == std::process::id() || start == 0 {
         return Err(E_INVALIDARG.into());
@@ -365,7 +346,6 @@ fn trusted(sid: PSID) -> Result<bool> {
     if sid.0.is_null() {
         return Ok(false);
     }
-    // SAFETY: SID do Windows trả về trong security descriptor còn sống.
     unsafe {
         if IsWellKnownSid(sid, WinBuiltinAdministratorsSid).as_bool()
             || IsWellKnownSid(sid, WinLocalSystemSid).as_bool()
@@ -376,7 +356,6 @@ fn trusted(sid: PSID) -> Result<bool> {
         ConvertSidToStringSidW(sid, &mut text)?;
         let result = text.to_string();
         let _ = LocalFree(Some(HLOCAL(text.0.cast())));
-        // SID dịch vụ Windows Modules Installer (TrustedInstaller).
         Ok(result? == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
     }
 }
@@ -386,7 +365,6 @@ fn protected_path(path: &Path) -> Result<()> {
     let mut owner = PSID::default();
     let mut acl = std::ptr::null_mut();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: Owner và DACL nằm trong descriptor, chỉ giải phóng sau khi duyệt xong.
     unsafe {
         GetNamedSecurityInfoW(
             PCWSTR(name.as_ptr()),
@@ -420,7 +398,6 @@ fn protected_path(path: &Path) -> Result<()> {
                 if header.AceFlags & INHERIT_ONLY_ACE.0 as u8 != 0 || header.AceType == 1 {
                     continue;
                 }
-                // Chỉ chấp nhận ACE cho phép thông thường; loại khác chưa chứng minh được an toàn.
                 if header.AceType != 0
                     || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>()
                 {
@@ -439,7 +416,6 @@ fn protected_path(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn program_files() -> io::Result<PathBuf> {
-    // SAFETY: Lấy thư mục hệ thống của Windows, không tin biến môi trường của bên gọi.
     let root = unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)?;
         let value = path.to_string();
@@ -479,7 +455,6 @@ pub(crate) fn checked_path(exe: PathBuf) -> io::Result<PathBuf> {
     Ok(exe)
 }
 
-/// Mỗi tài khoản một tác vụ, để nhiều người dùng chung máy không ghi đè lên nhau.
 fn task_name(sid: &str) -> BSTR {
     BSTR::from(format!("Pilune Helper {sid}"))
 }
@@ -492,7 +467,6 @@ pub(crate) fn checked_installed() -> io::Result<PathBuf> {
     checked_path(installed_path()?)
 }
 
-/// Cài hoặc gỡ trợ thủ phím, Windows hỏi quyền một lần. `helper` là `pilune-clean.exe` dùng để làm việc đó.
 pub fn configure_helper(enable: bool, helper: &Path) -> io::Result<()> {
     let mode = if enable { "--install-helper" } else { "--remove-helper" };
     let sid = crate::hooks::pipe::user()?;
@@ -504,7 +478,6 @@ pub(crate) fn start_helper() -> io::Result<()> {
     checked_installed()?;
     let name = task_name(&crate::hooks::pipe::user()?);
     com(|| {
-        // SAFETY: Tác vụ cố định, không truyền tham số.
         unsafe { scheduler()?.1.GetTask(&name)?.Run(&VARIANT::default()).map(|_| ()) }
     })?;
     Ok(())
@@ -513,29 +486,22 @@ pub(crate) fn start_helper() -> io::Result<()> {
 pub(crate) fn helper_installed() -> bool {
     let Ok(name) = crate::hooks::pipe::user().map(|sid| task_name(&sid)) else { return false };
     com(|| {
-        // SAFETY: Chỉ tra tác vụ cố định trong apartment hiện tại.
         unsafe { scheduler()?.1.GetTask(&name).map(|_| ()) }
     }).is_ok()
 }
 
-/// Mở file của chính chương trình đang chạy và giữ nó, không cho ghi, đổi tên hay xoá.
-/// Thư mục người dùng thì chương trình nào cũng ghi được: file có thể bị đổi tên rồi thay bằng file khác ngay khi đang chạy,
-/// nên phải đối chiếu file vừa mở với file mà Windows đã nạp vào bộ nhớ.
 fn own_image() -> io::Result<std::fs::File> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     let file = std::fs::File::options().read(true).share_mode(FILE_SHARE_READ.0).open(std::env::current_exe()?)?;
     let (mut opened, mut loaded) = (vec![0u16; 32768], vec![0u16; 32768]);
-    // SAFETY: Hai bộ đệm sống suốt lời gọi, handle và module là của chính tiến trình này.
     let (a, b) = unsafe {
         let base = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
-        // Giữ cách viết 8.3 như tên ảnh đã nạp, không mở lại đường dẫn để đối chiếu.
         let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(VOLUME_NAME_NT.0 | FILE_NAME_OPENED.0);
         (
             GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut opened, flags) as usize,
             windows::Win32::System::ProcessStatus::GetMappedFileNameW(GetCurrentProcess(), base.0, &mut loaded) as usize,
         )
     };
-    // Windows giữ tên lúc nạp y như bên gọi viết, có thể khác hoa thường.
     let same = |x: &[u16], y: &[u16]| String::from_utf16_lossy(x).to_lowercase() == String::from_utf16_lossy(y).to_lowercase();
     if a == 0 || a >= opened.len() || b == 0 || b >= loaded.len() || !same(&opened[..a], &loaded[..b]) {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -575,7 +541,6 @@ fn own_image_refuses_a_swapped_file() {
     assert!(ok);
 }
 
-/// Xoá file chương trình. Trợ thủ còn đang chạy thì đổi tên để nhường chỗ, Windows xoá nốt khi khởi động lại.
 fn remove_running(path: &Path) -> io::Result<()> {
     for _ in 0..20 {
         if std::fs::remove_file(path).is_ok() {
@@ -585,24 +550,19 @@ fn remove_running(path: &Path) -> io::Result<()> {
     }
     let old = path.with_extension(format!("old-{}", std::process::id()));
     std::fs::rename(path, &old)?;
-    // SAFETY: Đường dẫn nằm trong thư mục chỉ quản trị ghi được, không có đích đổi tên.
     unsafe { MoveFileExW(PCWSTR(wide(&old).as_ptr()), None, MOVEFILE_DELAY_UNTIL_REBOOT)? };
     Ok(())
 }
 
 pub fn setup_helper(enable: bool, caller: &str) -> io::Result<()> {
     use std::os::windows::fs::MetadataExt;
-    // Quản trị viên khác duyệt hộ thì tác vụ sẽ mang quyền sai người, nên không cài. Gỡ thì ai có quyền cũng gỡ được.
     let valid = caller.starts_with("S-1-") && caller.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'S' | b'-'));
     if !crate::clips::is_self_elevated() || !valid || enable && crate::hooks::pipe::user()? != caller {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let sid = caller.to_owned();
-    // Giữ file của chính mình ngay từ đầu, trước mọi việc có thể kéo dài.
     let src = if enable { Some(own_image()?) } else { None };
-    // Bật lại hay cập nhật cũng gỡ bản cũ trước, để tác vụ và file luôn do lần này tạo ra.
     com(|| {
-        // SAFETY: Chỉ xoá tác vụ do Pilune đăng ký. Chưa có thì thôi.
         match unsafe { scheduler()?.1.DeleteTask(&task_name(&sid), 0) } {
             Err(e) if e.code() != ERROR_FILE_NOT_FOUND.to_hresult() => Err(e),
             _ => Ok(()),
@@ -627,14 +587,12 @@ pub fn setup_helper(enable: bool, caller: &str) -> io::Result<()> {
     }
     let Some(mut src) = src else { return Ok(()) };
 
-    // Không ghi đè liên kết. Tệp mới thừa hưởng ACL của thư mục.
     let mut dst = std::fs::File::create_new(&path)?;
     let result = (|| -> io::Result<()> {
         std::io::copy(&mut src, &mut dst)?;
         drop(dst);
         let exe = checked_installed()?;
         com(|| {
-            // SAFETY: Không trigger, không biến thay thế, chỉ dùng SID vừa đối chiếu.
             unsafe {
                 let (service, folder) = scheduler()?;
                 let task = service.NewTask(0)?;
@@ -646,7 +604,6 @@ pub fn setup_helper(enable: bool, caller: &str) -> io::Result<()> {
                 settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE)?;
                 settings.SetStopIfGoingOnBatteries(VARIANT_FALSE)?;
                 settings.SetExecutionTimeLimit(&BSTR::from("PT0S"))?;
-                // Trợ thủ cũ có thể còn đang thoát, bản mới tự chờ tới lượt.
                 settings.SetMultipleInstances(TASK_INSTANCES_PARALLEL)?;
                 settings.SetPriority(4)?;
                 let action: IExecAction = task.Actions()?.Create(TASK_ACTION_EXEC)?.cast()?;

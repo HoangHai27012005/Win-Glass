@@ -3,7 +3,6 @@ on:
   push:
     branches: [main]
 
-# Đẩy liên tiếp thì chỉ giữ lượt mới nhất.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -20,15 +19,15 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_BUILD_JOBS: "2"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: |
           rustup update stable --no-self-update
           rustup default stable
           rustup component add clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --locked check licenses
@@ -37,7 +36,6 @@ jobs:
         shell: pwsh
         run: |
           $skip = @(
-            # Desktop focus, hit testing, composition, capture and monitor layout
             'non_activating_window_preserves_foreground'
             'v37_focus_on_private_desktop'
             'v38_start_focus_on_private_desktop'
@@ -54,7 +52,6 @@ jobs:
             'screens_returns_valid_displays'
             'reads_every_screen_once'
             'hidden_host_shares_window_coalesces_wallpaper_300ms_and_cleans_up'
-            # Windows 11 shell, Store apps, Explorer pins and indexed search
             'list_has_settings_and_ids_match_open_windows'
             'extracts_real_icons_for_windows_settings_and_tools'
             'verb_resolves_location_for_win32_and_store_without_opening_windows'
@@ -64,7 +61,6 @@ jobs:
             'icon_of_system_exe_and_aumid_returns_valid_pic'
             'measures_windows_search_timing_without_printing_paths'
             'system_index_accepts_escaped_query'
-            # Audio endpoints, wireless radios, USB, power and battery
             'reads_sound_and_power_without_changes'
             'windows_accepts_the_device_query'
             'reads_radios_without_hanging'

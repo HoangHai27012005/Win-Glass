@@ -1,8 +1,3 @@
-//! Nguồn đọc thư qua Graph, Gmail API và IMAP qua TLS bằng `Windows.Networking.Sockets.StreamSocket` (cổng 993, TLS 1.2 trở lên).
-//!
-//! Không chạy chương trình ngoài, không bao giờ bỏ qua lỗi chứng chỉ TLS, không lưu mật khẩu hay tiêu đề thư
-//! ra đĩa hoặc log. Sai mật khẩu thì dừng hẳn cho tới khi người dùng đổi mật khẩu trong Cài đặt.
-
 mod discovery;
 mod web;
 
@@ -39,7 +34,6 @@ use crate::worker::{self, PollHandle};
 
 const INTERVAL_SECS: Unix = 5 * 60;
 const TURN_TIMEOUT: Duration = Duration::from_secs(20);
-// Tuần tự hoá cả việc đổi mã làm mới và xoá, tránh ghi lại sau khi người dùng gỡ.
 static WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
@@ -71,7 +65,6 @@ struct RoGuard {
 
 impl RoGuard {
     fn init() -> io::Result<Self> {
-        // SAFETY: Khởi tạo WinRT MTA trên luồng nền; nếu luồng đã khởi tạo COM chế độ khác thì không huỷ lại.
         match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
             Ok(()) => Ok(Self { uninit: true }),
             Err(e) if e.code() == RPC_E_CHANGED_MODE => Ok(Self { uninit: false }),
@@ -83,7 +76,6 @@ impl RoGuard {
 impl Drop for RoGuard {
     fn drop(&mut self) {
         if self.uninit {
-            // SAFETY: Khớp với `RoInitialize` thành công trên chính luồng này sau khi mọi đối tượng WinRT đã thả.
             unsafe { RoUninitialize() };
         }
     }
@@ -139,7 +131,6 @@ fn wait_op<T: RuntimeType + Send + 'static>(
     }
 }
 
-/// Luồng TLS 1.2+ dùng `Windows.Networking.Sockets.StreamSocket` có hạn giờ chung cho cả lượt.
 struct WinRtTlsStream {
     socket: StreamSocket,
     reader: DataReader,
@@ -153,7 +144,6 @@ impl WinRtTlsStream {
     fn connect(host: &str, port: &str, deadline: Instant) -> io::Result<Self> {
         let socket = StreamSocket::new().map_err(|_| io::Error::other("không tạo được socket mạng"))?;
         let control = socket.Control().map_err(|_| io::Error::other("không cấu hình được TLS"))?;
-        // Bắt buộc tối thiểu TLS 1.2 và không bao giờ thêm ngoại lệ vào `IgnorableServerCertificateErrors`.
         control
             .SetMinProtectionLevel(SocketProtectionLevel::Tls12)
             .map_err(|_| io::Error::other("không đặt được mức TLS 1.2"))?;
@@ -161,7 +151,6 @@ impl WinRtTlsStream {
         let host_name = HostName::CreateHostName(&HSTRING::from(host))
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "tên máy chủ không hợp lệ"))?;
         let service = HSTRING::from(port);
-        // `Tls13` cho phép đàm phán TLS 1.3 hoặc hạ xuống TLS 1.2 (bị chặn đáy bởi `MinProtectionLevel = Tls12`).
         let op = socket
             .ConnectWithProtectionLevelAsync(&host_name, &service, SocketProtectionLevel::Tls13)
             .or_else(|_| socket.ConnectWithProtectionLevelAsync(&host_name, &service, SocketProtectionLevel::Tls12))
@@ -241,7 +230,6 @@ impl Drop for WinRtTlsStream {
     }
 }
 
-/// Đọc một hòm thư qua TLS 1.2+ cổng 993 với hạn giờ 20 giây cho cả lượt.
 pub(crate) fn fetch_tls(spec: &BoxSpec, password: &str) -> Result<MailboxSnapshot, MailError> {
     let _ro = RoGuard::init().map_err(|e| MailError::Io(e.to_string()))?;
     let deadline = Instant::now() + TURN_TIMEOUT;
@@ -250,8 +238,6 @@ pub(crate) fn fetch_tls(spec: &BoxSpec, password: &str) -> Result<MailboxSnapsho
         .map_err(|e| MailError::Io(e.to_string()))?;
     fetch_mailbox(&mut stream, &spec.email, password, MAX_SESSION_BYTES)
 }
-
-// ---- Theo dõi từng hòm thư: 5 phút/lần, lùi dần khi lỗi mạng, dừng hẳn khi sai mật khẩu ----
 
 struct BoxTracker {
     access: oauth::Access,
@@ -298,7 +284,6 @@ impl BoxTracker {
                 });
             }
             Err(MailError::AuthFailed | MailError::AppPassword | MailError::Disabled) => {
-                // Sai mật khẩu: dừng hẳn tới khi người dùng đổi mật khẩu để tránh bị khoá tài khoản.
                 self.halted = true;
                 self.report = Some(BoxReport {
                     key: self.key.clone(),
@@ -391,7 +376,6 @@ impl Inner {
         if !self.trackers.iter().any(|t| t.key == key) {
             self.trackers.push(BoxTracker::new(entry.into()));
         }
-        // Cả hòm vừa thêm cũng cần số phiên mới để loại kết quả từ lần trước.
         self.reset(key);
     }
 
@@ -458,7 +442,6 @@ impl Mail {
         }
     }
 
-    // Bỏ tiện ích chỉ dừng lịch đọc. Giữ cờ sai mật khẩu đến khi thoát ứng dụng.
     pub(super) fn want(&mut self, ctx: &Ctx, on: bool, opened: bool) {
         if on != self.poll.is_some() {
             self.shared.active.store(on, Ordering::Release);
@@ -562,7 +545,6 @@ fn persist(shared: &Shared, verified: Verified, cancel: &AtomicBool,
             t.apply(unix_now(), &spec, Ok(snapshot));
         }
     }
-    // File được đọc lại bất đồng bộ. Phát lại báo cáo cả sau khi đọc.
     let synced = st.config.accounts.iter().any(|e| mail::entry_key(e) == key);
     if synced && !removing { st.publish(&shared.emit); } else { st.last_emitted = None; }
     drop(st);
@@ -753,10 +735,8 @@ mod tests {
         t.apply(1_000, &spec, Err(MailError::AuthFailed));
         assert!(t.halted);
         assert_eq!(t.report.as_ref().unwrap().status, BoxStatus::AuthFailed);
-        // Dù qua nhiều giờ sau vẫn không thử lại để tránh khoá tài khoản.
         assert!(!t.is_due(1_000 + 86_400));
 
-        // Đổi mật khẩu trong Cài đặt -> cho phép đọc lại ngay.
         t.reset_after_secret();
         assert!(!t.halted);
         assert!(t.is_due(1_000 + 86_400));
@@ -770,7 +750,6 @@ mod tests {
         assert!(!t.is_due(1_299));
         assert!(t.is_due(1_300));
 
-        // Mất mạng: giữ số cũ ở trạng thái Stale và lùi lịch 60s -> 120s -> 240s -> 300s.
         let mut now = 1_300;
         for delay in [60, 120, 240, 300] {
             t.apply(now, &spec, Err(MailError::Io("mất mạng".into())));
@@ -818,7 +797,6 @@ mod tests {
         let spec = sample_spec();
         let key = mail::entry_key(&spec.email);
         let mut st = Inner::default();
-        // Cả hai lượt lưu đều hoàn tất trước khi luồng đọc cấu hình nhận ra hòm mới.
         st.saved(&spec.email, &key);
         st.sync_entries(&[spec.email.clone(), "b@gmail.com".into()]);
         let old = st.trackers[0].version;

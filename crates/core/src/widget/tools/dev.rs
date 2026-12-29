@@ -1,5 +1,3 @@
-//! Đồ nghề viết code: JSON, Base64, URL, Băm, UUID, Giờ Unix, Hệ cơ số, Chữ, JWT.
-
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 
@@ -11,7 +9,6 @@ use crate::widget::time;
 use crate::widget::{Block, Button, Choice, Do as WidgetDo, Face, Field, Line, Tile, Tone};
 
 pub const TAB_COUNT: usize = 9;
-
 
 pub struct State {
     pub inputs: [String; TAB_COUNT],
@@ -77,9 +74,6 @@ pub fn face(app: &App) -> Face {
     Face { chip: vec![], card }
 }
 
-// ---- 1. JSON ----
-
-/// Kiểm tra bằng `serde_json`, rồi thụt dòng và làm gọn theo ký tự để giữ nguyên thứ tự khoá và số viết nguyên văn.
 pub fn json_format(input: &str) -> Result<(String, String), (usize, usize, String)> {
     serde_json::from_str::<serde::de::IgnoredAny>(input).map_err(|e| {
         let kind = match e.classify() {
@@ -222,8 +216,6 @@ fn preview_lines(s: &str, max_lines: usize) -> String {
     out
 }
 
-// ---- 2. Base64 ----
-
 fn base64_blocks(input: &str, card: &mut Vec<Block>) {
     card.push(Block::Field(Field { hint: crate::t!("Gõ chữ hoặc dán Base64, nhấn Enter", "Enter text or Base64, press Enter").into(), make: dev_input }));
     if input.is_empty() {
@@ -247,8 +239,6 @@ fn base64_blocks(input: &str, card: &mut Vec<Block>) {
     card.push(Block::Lines(lines));
 }
 
-// ---- 3. URL ----
-
 fn url_blocks(input: &str, card: &mut Vec<Block>) {
     card.push(Block::Field(Field { hint: crate::t!("Gõ hoặc dán chữ / URL, nhấn Enter", "Enter text or URL, press Enter").into(), make: dev_input }));
     if input.is_empty() {
@@ -263,8 +253,6 @@ fn url_blocks(input: &str, card: &mut Vec<Block>) {
     }
     card.push(Block::Lines(lines));
 }
-
-// ---- 4. Băm ----
 
 fn hash_blocks(input: &str, card: &mut Vec<Block>) {
     card.push(Block::Field(Field { hint: crate::t!("Gõ chuỗi cần băm, nhấn Enter", "Enter text to hash, press Enter").into(), make: dev_input }));
@@ -283,10 +271,6 @@ fn hash_blocks(input: &str, card: &mut Vec<Block>) {
     ]));
 }
 
-// ---- 5. UUID ----
-
-/// Sinh số giả ngẫu nhiên từ `RandomState` trộn với `app.now`.
-/// Không đạt chuẩn mật mã, chỉ dùng làm mã định danh — tuyệt đối không dùng làm khoá bí mật.
 fn pseudo_random_bytes(seed_a: u64, seed_b: u64) -> [u8; 16] {
     let rs = RandomState::new();
     let x = rs.hash_one((seed_a, seed_b, 0x9e37_79b9_7f4a_7c15_u64));
@@ -336,14 +320,12 @@ pub fn generate_uuids(app: &mut App) {
     dev.uuid_gen = Some(make_uuid_pair(unix_ms, seed_a, seed_b));
 }
 
-/// Tạo cặp UUID cố định từ hạt giống để hiển thị ổn định trước khi bấm "Tạo mới".
 fn preview_uuid_pair(app: &App) -> (String, String) {
     if let Some(pair) = &app.widgets.tools.dev.uuid_gen {
         return pair.clone();
     }
     let s = app.widgets.tools.dev.uuid_salt;
     let unix_ms = app_unix_ms(app);
-    // Không gọi `RandomState::new()` trong `face` để ảnh dựng ra ổn định giữa các khung hình.
     let mix = |x: u64| {
         let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -379,8 +361,6 @@ fn uuid_blocks(app: &App, card: &mut Vec<Block>) {
     ]));
     card.push(Block::Note(crate::t!("Bấm dòng để chép. Chỉ dùng làm mã định danh, không dùng làm khoá bí mật.", "Click a row to copy. For IDs only. Never use as secrets.").into()));
 }
-
-// ---- 6. Giờ Unix ----
 
 fn local_offset_secs(c: &Clock) -> i64 {
     if c.year == 0 {
@@ -428,13 +408,11 @@ fn format_utc_iso(ms: i64) -> String {
     }
 }
 
-/// Đọc số giây/mili giây Unix hoặc chuỗi ngày giờ, trả về `(giây, mili giây)`.
 pub fn parse_unix_or_date(raw: &str, clock: &Clock) -> Option<(i64, i64)> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
     }
-    // 1. Thử đọc số nguyên Unix (có thể kèm hậu tố `s` hoặc `ms`).
     let (num_part, forced_ms) = if let Some(p) = s.strip_suffix("ms") {
         (p.trim(), Some(true))
     } else if let Some(p) = s.strip_suffix('s') {
@@ -450,7 +428,6 @@ pub fn parse_unix_or_date(raw: &str, clock: &Clock) -> Option<(i64, i64)> {
             Some((n, n.checked_mul(1_000)?))
         };
     }
-    // 2. Thử đọc chuỗi ngày ISO (`YYYY-MM-DD[...]`) hoặc kiểu Việt Nam (`DD/MM/YYYY[...]`).
     parse_datetime(s, local_offset_secs(clock)).map(|ms| (ms.div_euclid(1_000), ms))
 }
 
@@ -590,8 +567,6 @@ fn unix_blocks(app: &App, input: &str, card: &mut Vec<Block>) {
     }
 }
 
-// ---- 7. Hệ cơ số ----
-
 pub fn parse_radix(raw: &str) -> Option<i128> {
     let cleaned: String = raw.trim().chars().filter(|&c| c != '_' && c != ' ').collect();
     if cleaned.is_empty() {
@@ -669,8 +644,6 @@ fn radix_blocks(input: &str, card: &mut Vec<Block>) {
     ]));
 }
 
-// ---- 8. Chữ ----
-
 const VI_MAP: [(&str, char); 14] = [
     ("àáạảãâầấậẩẫăằắặẳẵ", 'a'),
     ("ÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴ", 'A'),
@@ -688,7 +661,6 @@ const VI_MAP: [(&str, char); 14] = [
     ("Đ", 'D'),
 ];
 
-/// Bỏ dấu tiếng Việt và giữ nguyên chữ hoa / chữ thường.
 pub fn strip_vietnamese(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -705,7 +677,6 @@ pub fn strip_vietnamese(s: &str) -> String {
     out
 }
 
-/// Tách từ thông minh cho camelCase, PascalCase, snake_case, kebab-case và tiếng Việt.
 fn split_words(s: &str) -> Vec<String> {
     let plain = strip_vietnamese(s);
     let chars: Vec<char> = plain.chars().collect();
@@ -783,9 +754,6 @@ fn text_blocks(input: &str, card: &mut Vec<Block>) {
     ]));
 }
 
-// ---- 9. JWT ----
-
-/// Đọc phần đầu và phần thân của JWT. Không kiểm tra chữ ký.
 pub fn decode_jwt(token: &str) -> Result<(String, String, Option<i64>), &'static str> {
     let raw = token.trim();
     let raw = raw.strip_prefix("Bearer ").or_else(|| raw.strip_prefix("bearer ")).unwrap_or(raw).trim();
@@ -905,7 +873,6 @@ mod tests {
 
     #[test]
     fn unix_time_two_way() {
-        // 14:05:00 +07:00 ngày 24/12/2026 = 1798095900
         let clock = Clock { unix: 1_798_095_900, year: 2026, month: 12, day: 24, weekday: 3, hour: 14, minute: 5 };
         assert_eq!(parse_unix_or_date("1798095900", &clock), Some((1_798_095_900, 1_798_095_900_000)));
         assert_eq!(parse_unix_or_date("1798095900123", &clock), Some((1_798_095_900, 1_798_095_900_123)));

@@ -1,5 +1,3 @@
-//! Ẩn taskbar của Windows an toàn, giữ chỗ ở mép trên và bản canh chừng luôn trả lại taskbar.
-
 use pilune_core::{t, tf};
 use std::cell::{Cell, RefCell};
 use std::env;
@@ -77,15 +75,12 @@ thread_local! {
     static TRAY_SHOWN: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
 
-// ---- Lưu trạng thái và giới hạn khởi động lại ----
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct TaskbarState {
     autohide: bool,
     work_areas: Vec<(RECT, RECT)>,
 }
 
-/// Bản này do tiến trình canh mở, nên có chết đột ngột thì taskbar vẫn được trả lại.
 pub fn has_guard() -> bool {
     env::var(GUARD_PID_ENV).ok().and_then(|s| s.parse::<u32>().ok()).is_some_and(|pid| pid != 0)
 }
@@ -112,7 +107,6 @@ fn load_state_strict(path: &Path) -> io::Result<TaskbarState> {
     let mut work_areas = Vec::new();
     for area in areas {
         match *area.as_slice() {
-            // Bản cũ chỉ có vùng làm việc, để Explorer tự tính lại.
             [l, t, r, b] if l < r && t < b => {}
             [l, t, r, b, left, top, right, bottom]
                 if l <= left && left < right && right <= r && t <= top && top < bottom && bottom <= b =>
@@ -128,7 +122,6 @@ fn load_state_strict(path: &Path) -> io::Result<TaskbarState> {
     Ok(TaskbarState { autohide, work_areas })
 }
 
-/// File trạng thái hỏng thì trả về mặc định (tắt tự ẩn, để Explorer tự đặt vùng làm việc) để không bao giờ kẹt mất taskbar.
 fn load_state(path: &Path) -> TaskbarState {
     load_state_strict(path).unwrap_or_default()
 }
@@ -148,9 +141,6 @@ impl Restarts {
     }
 }
 
-// ---- Xử lý hình học, nhận diện xung đột và kế hoạch khôi phục ----
-
-/// Chiều cao âm là thanh nằm ở mép dưới màn hình.
 fn physical_height(height: f32, scale: f32) -> i32 {
     let s = if scale.is_finite() && scale > 0.0 {
         scale
@@ -170,7 +160,6 @@ fn strip(mut r: RECT, height: i32) -> RECT {
     r
 }
 
-/// Dải của thanh còn nằm sát mép màn hình, chưa bị thanh khác đẩy vào.
 fn at_edge(r: RECT, monitor: RECT, height: i32) -> bool {
     if height < 0 { r.bottom == monitor.bottom } else { r.top == monitor.top }
 }
@@ -294,8 +283,6 @@ fn top_strip_score(win: RECT, monitor: RECT, work_top: i32) -> Option<i32> {
     Some(exact + overlap_w)
 }
 
-// ---- Bọc handle Win32 để luôn giải phóng sạch ----
-
 struct OwnedHandle(HANDLE);
 
 impl OwnedHandle {
@@ -307,7 +294,6 @@ impl OwnedHandle {
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() && !self.0.0.is_null() {
-            // SAFETY: Handle thuộc quyền sở hữu của OwnedHandle và chỉ đóng một lần ở đây.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -315,24 +301,19 @@ impl Drop for OwnedHandle {
     }
 }
 
-/// Handle sự kiện dùng chung giữa luồng giao diện và luồng ẩn taskbar; chỉ đóng sau khi đã `join`.
 struct SyncEvent(OwnedHandle);
 
-// SAFETY: Event handle của nhân Windows an toàn khi báo hiệu (`SetEvent`) từ luồng khác.
 unsafe impl Send for SyncEvent {}
-// SAFETY: Event handle của nhân Windows an toàn khi báo hiệu (`SetEvent`) từ luồng khác.
 unsafe impl Sync for SyncEvent {}
 
 impl SyncEvent {
     fn new(manual_reset: bool) -> Result<Self, String> {
-        // SAFETY: Tạo sự kiện cục bộ không tên, ban đầu chưa báo hiệu.
         let h = unsafe { CreateEventW(None, manual_reset, false, None) }
             .map_err(|e| format!("CreateEventW: {e}"))?;
         Ok(Self(OwnedHandle(h)))
     }
 
     fn signal(&self) {
-        // SAFETY: Handle sự kiện còn hiệu lực suốt vòng đời của SyncEvent.
         unsafe {
             let _ = SetEvent(self.0.raw());
         }
@@ -347,7 +328,6 @@ struct MutexGuard(OwnedHandle);
 
 impl Drop for MutexGuard {
     fn drop(&mut self) {
-        // SAFETY: Luồng này đang giữ mutex này và thả nó trước khi OwnedHandle đóng handle.
         unsafe {
             let _ = ReleaseMutex(self.0.raw());
         }
@@ -355,11 +335,9 @@ impl Drop for MutexGuard {
 }
 
 fn acquire_mutex(name: PCWSTR, timeout_ms: u32) -> Result<Option<MutexGuard>, String> {
-    // SAFETY: Tạo hoặc mở mutex đặt tên trong phiên người dùng hiện tại.
     let raw =
         unsafe { CreateMutexW(None, false, name) }.map_err(|e| format!("CreateMutexW: {e}"))?;
     let handle = OwnedHandle(raw);
-    // SAFETY: handle vừa tạo hợp lệ, chờ sở hữu trong giới hạn timeout_ms.
     let wait = unsafe { WaitForSingleObject(handle.raw(), timeout_ms) };
     match wait {
         WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(MutexGuard(handle))),
@@ -373,7 +351,6 @@ struct CtrlGuard;
 impl CtrlGuard {
     fn install(stop: HANDLE) -> Self {
         GUARD_STOP_HANDLE.store(stop.0 as usize, Ordering::Release);
-        // SAFETY: ctrl_handler tĩnh, chỉ đặt sự kiện dừng khi GUARD_STOP_HANDLE khác 0.
         unsafe {
             let _ = SetConsoleCtrlHandler(Some(ctrl_handler), true);
         }
@@ -383,7 +360,6 @@ impl CtrlGuard {
 
 impl Drop for CtrlGuard {
     fn drop(&mut self) {
-        // SAFETY: Gỡ handler và xoá con trỏ handle trước khi đóng sự kiện dừng.
         unsafe {
             let _ = SetConsoleCtrlHandler(Some(ctrl_handler), false);
         }
@@ -397,7 +373,6 @@ unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
         | CTRL_SHUTDOWN_EVENT => {
             let addr = GUARD_STOP_HANDLE.load(Ordering::Acquire);
             if addr != 0 {
-                // SAFETY: Handle còn sống cho tới khi CtrlGuard bị drop.
                 unsafe {
                     let _ = SetEvent(HANDLE(addr as *mut c_void));
                 }
@@ -409,10 +384,7 @@ unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
     }
 }
 
-// ---- Tiện ích Win32 cho taskbar và màn hình ----
-
 fn state_path() -> Result<PathBuf, String> {
-    // SAFETY: Sao chép chuỗi UTF-16 kết thúc bằng NUL do Shell cấp rồi giải phóng bằng CoTaskMemFree.
     unsafe {
         let p = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None)
             .map_err(|e| format!("SHGetKnownFolderPath: {e}"))?;
@@ -426,7 +398,6 @@ fn process_image_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
-    // SAFETY: Xin quyền đọc tối thiểu để lấy đường dẫn exe, luôn đóng handle ngay sau khi dùng.
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return None;
@@ -447,7 +418,6 @@ fn process_image_path(pid: u32) -> Option<String> {
 
 fn window_app_name(h: HWND) -> Option<String> {
     let mut pid = 0u32;
-    // SAFETY: pid là biến cục bộ hợp lệ trên stack.
     unsafe {
         GetWindowThreadProcessId(h, Some(&mut pid));
     }
@@ -466,7 +436,6 @@ fn primary(bars: &[HWND]) -> bool {
 fn is_tray(h: HWND, primary_only: bool) -> bool {
     let mut class = [0u16; 64];
     let mut pid = 0u32;
-    // SAFETY: Bộ đệm nằm trên stack, chỉ chấp nhận cửa sổ thuộc explorer.exe.
     unsafe {
         let n = GetClassNameW(h, &mut class) as usize;
         let name = String::from_utf16_lossy(&class[..n]);
@@ -485,7 +454,6 @@ fn is_tray(h: HWND, primary_only: bool) -> bool {
 fn primary_explorer_pid(bars: &[HWND]) -> Option<u32> {
     let h = bars.iter().copied().find(|&h| is_tray(h, true))?;
     let mut pid = 0u32;
-    // SAFETY: h là cửa sổ Shell_TrayWnd vừa xác minh; pid là biến cục bộ hợp lệ.
     unsafe {
         GetWindowThreadProcessId(h, Some(&mut pid));
     }
@@ -495,13 +463,11 @@ fn primary_explorer_pid(bars: &[HWND]) -> Option<u32> {
 fn taskbars() -> Result<Vec<HWND>, String> {
     unsafe extern "system" fn collect(h: HWND, p: LPARAM) -> BOOL {
         if taskbar(h) {
-            // SAFETY: EnumWindows mượn vector đồng bộ trên cùng luồng.
             unsafe { (*(p.0 as *mut Vec<HWND>)).push(h) }
         }
         BOOL(1)
     }
     let mut bars = Vec::new();
-    // SAFETY: Địa chỉ bars còn hiệu lực suốt lời gọi đồng bộ EnumWindows.
     unsafe { EnumWindows(Some(collect), LPARAM((&raw mut bars) as isize)) }
         .map_err(|e| format!("EnumWindows: {e}"))?;
     Ok(bars)
@@ -513,7 +479,6 @@ fn monitors() -> Result<Vec<MONITORINFO>, String> {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        // SAFETY: GDI cấp h hợp lệ và p trỏ tới vector đang sống của monitors().
         unsafe {
             if !GetMonitorInfoW(h, &mut info).as_bool() {
                 return BOOL(0);
@@ -523,7 +488,6 @@ fn monitors() -> Result<Vec<MONITORINFO>, String> {
         BOOL(1)
     }
     let mut list: Vec<MONITORINFO> = Vec::new();
-    // SAFETY: EnumDisplayMonitors chạy đồng bộ trên cùng luồng, không giữ con trỏ sau khi trả về.
     unsafe {
         EnumDisplayMonitors(None, None, Some(collect), LPARAM((&raw mut list) as isize))
             .ok()
@@ -538,7 +502,6 @@ fn monitors() -> Result<Vec<MONITORINFO>, String> {
 
 fn shell(msg: u32, data: &mut APPBARDATA) -> usize {
     data.cbSize = size_of::<APPBARDATA>() as u32;
-    // SAFETY: Cấu trúc APPBARDATA đã khởi tạo đủ cbSize hợp lệ.
     unsafe { SHAppBarMessage(msg, data) }
 }
 
@@ -563,7 +526,6 @@ fn set_auto(on: bool) -> Result<(), String> {
 }
 
 fn visible(h: HWND) -> bool {
-    // SAFETY: Handle cửa sổ lấy từ lượt duyệt hiện tại.
     unsafe { IsWindowVisible(h).as_bool() }
 }
 
@@ -574,7 +536,6 @@ fn snapshot(ms: &[MONITORINFO]) -> TaskbarState {
     }
 }
 
-/// Lật qua giữa màn hình, để mép dưới xét được như mép trên.
 fn flip(r: RECT, monitor: RECT) -> RECT {
     let sum = monitor.top + monitor.bottom;
     RECT { top: sum - r.bottom, bottom: sum - r.top, ..r }
@@ -597,7 +558,6 @@ fn foreign_autohide_top(monitor: RECT, bars: &[HWND], own: &[HWND]) -> Option<HW
     Some(hwnd)
 }
 
-/// App đang chiếm dải giữa mép màn hình và `work`, ở mép dưới nếu `below`.
 fn find_occupying_app(
     monitor: RECT,
     work: RECT,
@@ -618,13 +578,11 @@ fn find_occupying_app(
         best: Option<(i32, HWND)>,
     }
     unsafe extern "system" fn inspect(h: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: lparam trỏ tới Search trên stack của find_occupying_app().
         let s = unsafe { &mut *(lparam.0 as *mut Search<'_>) };
         if s.own.contains(&h) || taskbar(h) {
             return BOOL(1);
         }
         let mut r = RECT::default();
-        // SAFETY: Lấy hình chữ nhật cửa sổ từ handle do EnumWindows cung cấp.
         let ok = unsafe { GetWindowRect(h, &mut r).is_ok() };
         if !ok {
             return BOOL(1);
@@ -649,14 +607,11 @@ fn find_occupying_app(
         own,
         best: None,
     };
-    // SAFETY: search sống suốt lời gọi đồng bộ EnumWindows.
     let _ = unsafe { EnumWindows(Some(inspect), LPARAM((&raw mut search) as isize)) };
     let (_, hwnd) = search.best?;
     window_app_name(hwnd)
 }
 
-/// Vùng làm việc đúng của màn hình này khi phần chừa ở mép không có thanh nào của Pilune hay của app khác, `None` nếu
-/// không có gì thừa. `held` là mép trên và mép dưới Pilune đang giữ.
 fn without_leftovers(monitor: RECT, work: RECT, held: [bool; 2], occupied: impl Fn(bool) -> bool) -> Option<RECT> {
     let mut fixed = work;
     if work.top > monitor.top && !held[0] && !occupied(false) {
@@ -668,7 +623,6 @@ fn without_leftovers(monitor: RECT, work: RECT, held: [bool; 2], occupied: impl 
     (fixed != work).then_some(fixed)
 }
 
-/// Có thanh nào đang hiện trong dải giữa mép màn hình và `work` không. Thanh do bản Pilune cũ bỏ lại thì đóng luôn.
 fn strip_in_use(monitor: RECT, work: RECT, below: bool, own: &[HWND]) -> bool {
     struct Search<'a> {
         monitor: RECT,
@@ -678,10 +632,8 @@ fn strip_in_use(monitor: RECT, work: RECT, below: bool, own: &[HWND]) -> bool {
         used: bool,
     }
     unsafe extern "system" fn inspect(h: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: lparam trỏ tới Search trên stack của strip_in_use().
         let s = unsafe { &mut *(lparam.0 as *mut Search<'_>) };
         let mut r = RECT::default();
-        // SAFETY: Chỉ đọc khung cửa sổ từ handle do EnumWindows cung cấp.
         if s.own.contains(&h) || unsafe { GetWindowRect(h, &mut r) }.is_err() {
             return BOOL(1);
         }
@@ -693,15 +645,12 @@ fn strip_in_use(monitor: RECT, work: RECT, below: bool, own: &[HWND]) -> bool {
         }
         let mut class = [0u16; 64];
         let (mut pid, mut cloaked) = (0u32, 0u32);
-        // SAFETY: Mọi bộ đệm nằm trên stack và đúng kích thước đã khai.
         let len = unsafe {
             GetWindowThreadProcessId(h, Some(&mut pid));
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
             GetClassNameW(h, &mut class) as usize
         };
-        // SAFETY: Tên lớp là chuỗi tĩnh kết thúc bằng NUL.
         if class[..len] == *unsafe { BAR_CLASS.as_wide() } {
-            // SAFETY: Chỉ gửi tin đóng, không chờ trả lời.
             let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         } else if taskbar(h) || visible(h) && cloaked == 0 && pid != std::process::id() {
             s.used = true;
@@ -710,12 +659,10 @@ fn strip_in_use(monitor: RECT, work: RECT, below: bool, own: &[HWND]) -> bool {
     }
     let work_top = if below { flip(work, monitor).top } else { work.top };
     let mut search = Search { monitor, work_top, below, own, used: false };
-    // SAFETY: search sống suốt lời gọi đồng bộ EnumWindows.
     let _ = unsafe { EnumWindows(Some(inspect), LPARAM((&raw mut search) as isize)) };
     search.used
 }
 
-/// Vùng làm việc cần đặt lại vì còn chừa chỗ cho thanh đã đi khỏi.
 fn leftovers(ms: &[MONITORINFO], bars: &[Bar]) -> Vec<RECT> {
     let own = own_hwnds(bars);
     ms.iter()
@@ -726,8 +673,6 @@ fn leftovers(ms: &[MONITORINFO], bars: &[Bar]) -> Vec<RECT> {
         .collect()
 }
 
-/// Bản trước tắt ngang có thể để lại chỗ trống ở mép trên. Dọn trước khi chép vùng làm việc, nếu không lần nào trả lại
-/// taskbar cũng trả luôn cả chỗ trống đó. Mép dưới thì taskbar của Windows đang ở đấy.
 fn monitors_without_old_strips() -> Result<Vec<MONITORINFO>, String> {
     let ms = monitors()?;
     let old: Vec<RECT> = ms
@@ -747,7 +692,6 @@ fn monitors_without_old_strips() -> Result<Vec<MONITORINFO>, String> {
 }
 
 fn set_work_area(mut area: RECT) -> Result<(), String> {
-    // SAFETY: area nằm trên stack và còn sống suốt lời gọi SPI_SETWORKAREA.
     unsafe {
         SystemParametersInfoW(
             SPI_SETWORKAREA,
@@ -769,8 +713,6 @@ fn detect_conflict(ms: &[MONITORINFO], bars: &[HWND], own: &[HWND]) -> Option<St
     }
     None
 }
-
-// ---- Khôi phục taskbar: giữ đúng thứ tự đã chứng minh ở Đợt 0 ----
 
 #[derive(Default)]
 struct Recovery {
@@ -808,7 +750,6 @@ fn restore_with_stats(path: &Path, report: bool) -> Result<(), String> {
         }
     };
     if stats.changed {
-        // SAFETY: Ứng dụng tự phát WM_SETTINGCHANGE với wParam=0, lParam=0 (không con trỏ qua lời gọi bất đồng bộ).
         let sent =
             unsafe { SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(0)) };
         if sent.is_err() {
@@ -841,7 +782,6 @@ fn restore_once(original: &TaskbarState, stats: &mut Recovery) -> Result<(), Str
     }
     for h in bars {
         if taskbar(h) && !visible(h) {
-            // SAFETY: Vừa xác nhận cửa sổ thuộc Explorer, chỉ hiện lại mà không cướp tiêu điểm.
             unsafe {
                 let _ = ShowWindow(h, SW_SHOWNA);
             }
@@ -875,14 +815,11 @@ fn restore_once(original: &TaskbarState, stats: &mut Recovery) -> Result<(), Str
     Ok(())
 }
 
-// ---- Hook theo dõi Explorer và AppBar giữ chỗ ở mép trên ----
-
 fn take_recheck(due: &Cell<Option<Instant>>, now: Instant) -> bool {
     due.get().is_some_and(|at| at <= now) && due.take().is_some()
 }
 
 unsafe extern "system" fn bar_wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // Dùng cờ thread-local thay vì PostThreadMessageW để không bị rớt tin và gộp nhiều cửa sổ cùng nhận TaskbarCreated.
     let created = CREATED_MSG.get();
     if created != 0 && msg == created {
         REBUILD_PENDING.set(true);
@@ -891,13 +828,11 @@ unsafe extern "system" fn bar_wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     } else if msg == WM_SETTINGCHANGE && w.0 == SPI_SETWORKAREA.0 as usize {
         POS_PENDING.set(true);
     }
-    // SAFETY: Chuyển tiếp nguyên tham số cho DefWindowProcW.
     unsafe { DefWindowProcW(h, msg, w, l) }
 }
 
 fn hide_verified(h: HWND) {
     if !visible(h) { return; }
-    // SAFETY: Bên gọi vừa xác minh chủ cửa sổ. Không kích hoạt cửa sổ kế tiếp khi ẩn.
     unsafe {
         let flags = SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
         if SetWindowPos(h, None, 0, 0, 0, 0, flags).is_err() {
@@ -923,7 +858,6 @@ unsafe extern "system" fn on_window_shown(
     _: u32,
     _: u32,
 ) {
-    // Ẩn ngay trong callback khiến Explorer vừa hiện xong lại phải xử lý tin ẩn.
     if object == 0 && child == 0 && taskbar(h) && visible(h) {
         TRAY_SHOWN.with_borrow_mut(|list| {
             if !list.contains(&h) { list.push(h); }
@@ -931,8 +865,6 @@ unsafe extern "system" fn on_window_shown(
     }
 }
 
-/// Mỗi màn hình ẩn ngay lần đầu. Chỉ khi cùng một thanh vừa bị ẩn lại hiện
-/// thì gộp các tin lặp, tối đa 32 ms tính từ lần ẩn trước. Không hẹn giờ khi rảnh.
 struct TrayHide {
     hwnd: HWND,
     next: Instant,
@@ -958,7 +890,6 @@ fn hide_shown(recent: &mut Vec<TrayHide>, shown: &[HWND], now: Instant, hide: im
 
 fn pump_messages() -> bool {
     let mut msg = MSG::default();
-    // SAFETY: Chỉ đọc và phát tin nhắn thuộc hàng đợi của luồng này.
     unsafe {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             if msg.message == WM_QUIT {
@@ -978,7 +909,6 @@ struct ExplorerHook {
 
 impl Drop for ExplorerHook {
     fn drop(&mut self) {
-        // SAFETY: Luồng đã đăng ký hook tự gỡ nó trước khi trả lại taskbar.
         unsafe {
             let _ = UnhookWinEvent(self.hook);
         }
@@ -993,7 +923,6 @@ fn watch_explorer() -> Result<ExplorerHook, String> {
 }
 
 fn install_hook(pid: u32) -> Result<ExplorerHook, String> {
-    // SAFETY: Callback tĩnh chạy trên luồng đăng ký, chỉ ẩn cửa sổ taskbar đã xác minh.
     let hook = unsafe {
         SetWinEventHook(
             EVENT_OBJECT_SHOW,
@@ -1009,7 +938,6 @@ fn install_hook(pid: u32) -> Result<ExplorerHook, String> {
         return Err(t!("SetWinEventHook thất bại", "SetWinEventHook failed").into());
     }
     let process = if pid != 0 {
-        // SAFETY: Chỉ xin quyền chờ tiến trình Explorer kết thúc; OwnedHandle tự đóng khi gỡ hook.
         let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
             .map_err(|e| format!("OpenProcess: {e}"))?;
         Some(OwnedHandle(raw))
@@ -1024,10 +952,8 @@ enum BarErr {
     Failed(String),
 }
 
-/// Danh sách màn hình và chiều cao thanh mới nhất, chờ luồng ẩn taskbar lấy dùng.
 type Pending = Arc<Mutex<Option<(Vec<Screen>, Vec<f32>)>>>;
 
-/// Một thanh giữ chỗ đăng ký với Explorer. Chỉ sống trong tiến trình phụ, xem [`Keeper`].
 struct Held {
     data: APPBARDATA,
     monitor: RECT,
@@ -1037,7 +963,6 @@ struct Held {
 impl Drop for Held {
     fn drop(&mut self) {
         shell(ABM_REMOVE, &mut self.data);
-        // SAFETY: Cửa sổ AppBar thuộc chính luồng này.
         unsafe {
             let _ = DestroyWindow(self.data.hWnd);
         }
@@ -1055,7 +980,6 @@ impl Held {
         Ok(bar)
     }
 
-    /// Đăng ký lại sau khi Explorer mở lại: gọi ABM_NEW trực tiếp, chỉ ABM_REMOVE khi bị từ chối vì đã đăng ký sẵn.
     fn register_again(&mut self) -> Result<(), BarErr> {
         if shell(ABM_NEW, &mut self.data) == 0 {
             self.data.rc = RECT::default();
@@ -1067,15 +991,12 @@ impl Held {
         Ok(())
     }
 
-    /// Đặt vào mép và chiều cao này. Đổi ngay tại chỗ chứ không bỏ rồi đăng ký lại, vì giữa hai việc đó Explorer trả
-    /// vùng làm việc về hết màn hình và mọi cửa sổ phóng to tràn xuống dưới thanh.
     fn place(&mut self, monitor: RECT, height: i32) -> Result<(), BarErr> {
         let left_edge = self.monitor != monitor || (self.height < 0) != (height < 0);
         (self.monitor, self.height) = (monitor, height);
         self.data.uEdge = if height < 0 { ABE_BOTTOM } else { ABE_TOP };
         let placed = self.ask_for(monitor, height);
         if left_edge && placed.is_err() {
-            // Mép mới chưa nhận thì Explorer vẫn giữ chỗ ở mép cũ, nơi không còn thanh nào.
             self.register_again()?;
         }
         placed
@@ -1093,7 +1014,6 @@ impl Held {
         }
         self.data.rc = d.rc;
         let r = d.rc;
-        // SAFETY: Cửa sổ thuộc luồng này và toạ độ do Shell xác nhận.
         unsafe {
             SetWindowPos(d.hWnd, None, r.left, r.top, r.right - r.left, height.abs(), SWP_NOACTIVATE | SWP_NOZORDER)
                 .map_err(|e| BarErr::Failed(format!("SetWindowPos: {e}")))
@@ -1101,9 +1021,7 @@ impl Held {
     }
 }
 
-/// Cửa sổ ẩn cấp cao nhất, thuộc luồng gọi, nên nhận được cả tin phát chung của Windows.
 fn hidden_window(r: RECT) -> Result<HWND, BarErr> {
-    // SAFETY: Lớp Pilune.Taskbar.Bar đã đăng ký trên luồng này.
     unsafe {
         let inst = GetModuleHandleW(None).map_err(|e| BarErr::Failed(e.to_string()))?;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
@@ -1112,10 +1030,8 @@ fn hidden_window(r: RECT) -> Result<HWND, BarErr> {
     }
 }
 
-/// Đối số để `pilune.exe` chạy làm tiến trình giữ chỗ.
 pub const KEEP_ARG: &str = "--hold-space";
 
-// Hai đầu ống dùng chung, để không bao giờ gửi một đằng hiểu một nẻo.
 const SET: &str = "set";
 const AGAIN: &str = "again";
 const CLEAR: &str = "clear";
@@ -1124,23 +1040,15 @@ fn clear_line(id: u32) -> String {
     format!("{CLEAR} {id}")
 }
 
-/// Tiến trình phụ giữ chỗ: mỗi dòng ở stdin là một việc, trả một dòng ở stdout. Đầu kia đóng ống thì bỏ hết chỗ và thoát.
-///
-/// - [`SET`] `<mã> <trái> <trên> <phải> <dưới> <cao>`: thanh này nằm ở đây, chưa có thì tạo.
-/// - [`AGAIN`] `<…>`: như [`SET`], nhưng đăng ký lại vì Explorer vừa mở lại.
-/// - [`CLEAR`] `<mã>`: bỏ thanh.
 pub fn keep_places() {
     screens::ensure_dpi_aware();
     if ensure_bar_class().is_err() {
         return;
     }
-    // SAFETY: Chỉ đọc mã của chính luồng này.
     let me = unsafe { GetCurrentThreadId() };
-    // Hàng đợi tin phải có trước khi luồng đọc gửi tin đánh thức.
     let _ = pump_messages();
     let (tx, rx) = mpsc::channel::<String>();
     let wake = move || {
-        // SAFETY: Chỉ gửi mã tin để đánh thức vòng lặp bên dưới. Luồng đó đã thoát thì Windows trả lỗi, không sao.
         let _ = unsafe { PostThreadMessageW(me, WM_APP, WPARAM(0), LPARAM(0)) };
     };
     let read = move || {
@@ -1158,7 +1066,6 @@ pub fn keep_places() {
     }
     let mut held: Vec<(u32, Held)> = vec![];
     loop {
-        // SAFETY: Không chờ handle nào, chỉ ngủ tới khi luồng này có tin.
         unsafe { MsgWaitForMultipleObjects(None, false, INFINITE, QS_ALLINPUT) };
         if !pump_messages() {
             return;
@@ -1214,18 +1121,12 @@ fn keep(line: &str, held: &mut Vec<(u32, Held)>) -> Result<HWND, BarErr> {
     }
 }
 
-/// Đầu dây bên Pilune của tiến trình giữ chỗ.
-///
-/// Đo trên Windows 11 26300: thanh do chính tiến trình đang ẩn taskbar đăng ký thì Explorer nhận lời ngay, nhưng gần một
-/// giây sau mới đổi vùng làm việc, có khi không bao giờ, có khi ghi đè lại số cũ. Tiến trình khác đăng ký thì lần nào cũng
-/// xong trong khoảng 10 ms và cửa sổ đang phóng to theo sau đúng một nhịp.
 #[derive(Default)]
 struct Keeper {
     child: Option<(Child, ChildStdin, mpsc::Receiver<String>)>,
     next_id: u32,
 }
 
-/// Explorer treo lâu hơn chừng này thì coi như tiến trình phụ hỏng, lần sau mở cái mới.
 const KEEP_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Keeper {
@@ -1255,7 +1156,6 @@ impl Keeper {
         let start = Instant::now();
         let mut reply = None;
         if writeln!(tell, "{line}").and_then(|()| tell.flush()).is_ok() {
-            // Explorer gửi tin cho cửa sổ của luồng này trong lúc làm, nên vừa chờ vừa phải nhận tin.
             while reply.is_none() && start.elapsed() < KEEP_TIMEOUT {
                 match hear.recv_timeout(Duration::from_millis(2)) {
                     Ok(r) => reply = Some(r),
@@ -1281,7 +1181,6 @@ impl Keeper {
 impl Drop for Keeper {
     fn drop(&mut self) {
         if let Some((mut child, tell, _)) = self.child.take() {
-            // Đóng ống là nó tự bỏ chỗ và thoát.
             drop(tell);
             let start = Instant::now();
             while matches!(child.try_wait(), Ok(None)) {
@@ -1297,7 +1196,6 @@ impl Drop for Keeper {
     }
 }
 
-/// Một dải chừa ở mép một màn hình, do tiến trình phụ giữ hộ.
 struct Bar {
     keeper: Rc<RefCell<Keeper>>,
     id: u32,
@@ -1324,13 +1222,11 @@ impl Bar {
         Ok(bar)
     }
 
-    /// Có thanh khác giữ thêm chỗ ở cùng mép.
     fn pushed(&self, work: RECT) -> bool {
         let want = strip(self.monitor, self.height);
         if self.height < 0 { work.bottom < want.top } else { work.top > want.bottom }
     }
 
-    /// Vùng làm việc này đã chừa đúng chỗ cho thanh.
     fn reserved(&self, work: RECT) -> bool {
         let want = strip(self.monitor, self.height);
         if self.height < 0 { work.bottom == want.top } else { work.top == want.bottom }
@@ -1366,7 +1262,6 @@ impl Bar {
 }
 
 fn ensure_bar_class() -> Result<(), String> {
-    // SAFETY: Đăng ký thông điệp TaskbarCreated và lớp cửa sổ AppBar dùng hàm xử lý tĩnh.
     unsafe {
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         if created == 0 {
@@ -1387,7 +1282,6 @@ fn ensure_bar_class() -> Result<(), String> {
     Ok(())
 }
 
-/// Mỗi màn hình với mỗi chiều cao trong `heights` là một dải cần chừa.
 fn targets_from_screens(screens: &[Screen], heights: &[f32]) -> Result<Vec<(RECT, i32)>, String> {
     let all: Vec<(RECT, f32)> = if screens.is_empty() {
         monitors()?.into_iter().map(|m| (m.rcMonitor, 1.0)).collect()
@@ -1404,7 +1298,6 @@ fn emit_busy(emit: &Emit, reported: &mut Option<String>, reason: String) {
     }
 }
 
-/// `height` là chiều cao của thanh không đặt được, âm khi nó ở mép dưới.
 fn reason_for_monitor(monitor: RECT, height: i32, own: &[HWND]) -> String {
     let below = height < 0;
     let tb = taskbars().unwrap_or_default();
@@ -1413,7 +1306,6 @@ fn reason_for_monitor(monitor: RECT, height: i32, own: &[HWND]) -> String {
         RECT { top: monitor.top + 48, bottom: monitor.bottom - 48, ..monitor },
         |m| m.rcWork,
     );
-    // Ở mép dưới thì thanh tự ẩn luôn là taskbar của Windows.
     let auto_hwnd = if below { None } else { foreign_autohide_top(monitor, &tb, own) };
     let app = find_occupying_app(monitor, work, below, auto_hwnd, own);
     busy_reason(app.as_deref())
@@ -1469,7 +1361,6 @@ fn reregister_missing_bars(
     all_ok
 }
 
-/// Đưa các thanh về đúng danh sách màn hình và chiều cao. Trả về lý do nếu còn màn nào chưa chừa được chỗ.
 fn apply_screen_update(
     keeper: &Rc<RefCell<Keeper>>,
     bars: &mut Vec<Bar>,
@@ -1479,7 +1370,6 @@ fn apply_screen_update(
     let targets = targets_from_screens(screens, heights).map_err(|_| None)?;
     let work = |rect: RECT| monitors().ok().and_then(|ms| ms.iter().find(|m| m.rcMonitor == rect).map(|m| m.rcWork));
     let mut spare = std::mem::take(bars);
-    // Thanh đúng mép thì giữ lại, thanh thừa trên cùng màn hình thì sang mép còn thiếu, còn nữa thì mới bỏ hay tạo.
     let mut take = |want: &dyn Fn(&Bar) -> bool| spare.iter().position(want).map(|i| spare.swap_remove(i));
     let mut pairs: Vec<((RECT, i32), Option<Bar>)> =
         targets.iter().map(|&(r, h)| ((r, h), take(&|b| b.monitor == r && b.below() == (h < 0)))).collect();
@@ -1513,7 +1403,6 @@ fn apply_screen_update(
     result
 }
 
-/// Màn hình và chiều cao đang cần chừa, cùng số lần còn được thử khi Explorer chưa nhận.
 struct Wanted {
     screens: Vec<Screen>,
     heights: Vec<f32>,
@@ -1530,7 +1419,6 @@ fn retry_warning(tries: u8, result: Result<(), Option<String>>) -> Option<String
 impl Wanted {
     fn apply(&mut self, keeper: &Rc<RefCell<Keeper>>, bars: &mut Vec<Bar>, emit: &Emit, busy_reported: &mut Option<String>) {
         let result = apply_screen_update(keeper, bars, &self.screens, &self.heights);
-        // Explorer có thể nhận lời rồi vẫn chưa đổi vùng làm việc, nên xem lại vùng đó chứ không chỉ tin kết quả trả về.
         let settled = result.is_ok() && monitors().is_ok_and(|ms| bars_all_reserved(bars, &ms));
         if settled {
             self.tries = 0;
@@ -1538,17 +1426,14 @@ impl Wanted {
             return;
         }
         self.tries = self.tries.saturating_sub(1);
-        // Chỉ báo có app khác chiếm chỗ khi đã thử đủ, để không báo nhầm lúc Explorer đang bận.
         if let Some(reason) = retry_warning(self.tries, result) {
             emit_busy(emit, busy_reported, reason);
         }
     }
 }
 
-/// Explorer áp dụng từng mép một và có thể trễ, nên chỗ thừa phải còn đó một lúc mới dọn.
 const LEFTOVER_WAIT: Duration = Duration::from_millis(1_500);
 
-/// Chỗ trống do thanh đã đi khỏi để lại, và số lần đã dọn từ lần đổi chỗ gần nhất.
 #[derive(Default)]
 struct Leftover {
     since: Option<Instant>,
@@ -1556,7 +1441,6 @@ struct Leftover {
 }
 
 impl Leftover {
-    /// Tới lúc dọn chưa. Dọn vài lần không được thì thôi, để không giằng co với app khác.
     fn clean_now(&mut self, found: bool, now: Instant) -> bool {
         if !found || self.cleaned >= 3 {
             self.since = None;
@@ -1584,7 +1468,6 @@ fn open_guard_handles() -> Result<Option<(OwnedHandle, OwnedHandle)>, String> {
     if pid == 0 {
         return Ok(None);
     }
-    // SAFETY: Mở handle chờ tiến trình cha và sự kiện dừng toàn phiên do guard tạo.
     unsafe {
         let parent = OwnedHandle(
             OpenProcess(PROCESS_SYNCHRONIZE, false, pid)
@@ -1644,7 +1527,6 @@ fn run_hidden_thread(
         }
     };
 
-    // Nếu còn file trạng thái từ lần sập trước thì khôi phục xong rồi mới ghi trạng thái mới.
     if path.try_exists().unwrap_or(false)
         && let Err(e) = restore_with_stats(&path, false)
     {
@@ -1670,7 +1552,6 @@ fn run_hidden_thread(
         let _ = ready_tx.send(Err(t!("Không tìm thấy taskbar của Windows", "Windows taskbar not found").into()));
         return;
     }
-    // Ở mép dưới thì taskbar của Windows đang chiếm chỗ, nên chỉ biết có thanh khác hay không sau khi đã ẩn nó.
     if heights.iter().any(|h| *h > 0.0)
         && let Some(reason) = detect_conflict(&ms, &tb, &[])
     {
@@ -1697,11 +1578,9 @@ fn run_hidden_thread(
         return;
     }
 
-    // Thứ tự chống nháy lúc mở: gắn hook -> ẩn taskbar trước -> bật tự ẩn -> ẩn và bơm tin -> đăng ký AppBar từng màn.
     let keeper = Rc::new(RefCell::new(Keeper::default()));
     let setup = (|| -> Result<(ExplorerHook, Vec<Bar>, HWND), String> {
         ensure_bar_class()?;
-        // Nghe Explorer mở lại và vùng làm việc bị đổi.
         let ear = hidden_window(RECT::default()).map_err(|_| t!("Không tạo được cửa sổ nghe Explorer", "Cannot create Explorer listener").to_string())?;
         let hook = watch_explorer()?;
         hide_all_taskbars();
@@ -1773,12 +1652,10 @@ fn run_hidden_thread(
 
         let retrying = wanted.as_ref().is_some_and(|w| w.tries > 0);
         let mut limit = if retrying { RETRY_MS } else { INFINITE };
-        // Lúc đăng ký AppBar cũng bơm tin, có thể đã nhận lần hiện cuối trước khi vào vòng chờ.
         if TRAY_SHOWN.with_borrow(|list| !list.is_empty()) { limit = 0; }
         for at in [RECHECK.get(), hide_at].into_iter().flatten() {
             limit = limit.min(at.saturating_duration_since(Instant::now()).as_millis().max(1) as u32);
         }
-        // SAFETY: Mọi handle trong wait_handles đều đang mở và sống suốt lời gọi chờ.
         let wait =
             unsafe { MsgWaitForMultipleObjects(Some(&wait_handles), false, limit, QS_ALLINPUT) };
         if wait == WAIT_FAILED {
@@ -1804,7 +1681,6 @@ fn run_hidden_thread(
                 }
             }
             Wake::ExplorerExit => {
-                // Explorer vừa tắt: tạm nghe mọi PID để ẩn taskbar mới ngay trước khi TaskbarCreated tới.
                 if let Ok(global_hook) = install_hook(0) {
                     hook = global_hook;
                 }
@@ -1826,11 +1702,9 @@ fn run_hidden_thread(
             hide_all_taskbars();
         } else if !shown.is_empty() || hide_at.is_some() {
             hide_at = hide_shown(&mut recent, &shown, Instant::now(), |h| {
-                // HWND có thể đã đóng và được tái sử dụng trong lúc chờ.
                 if taskbar(h) { hide_verified(h); }
             });
         }
-        // Nếu đủ các taskbar của Explorer mới đã xuất hiện và bị ẩn, thử giữ chỗ sớm trước TaskbarCreated.
         if !shown.is_empty()
             && awaiting_explorer
             && !early_attempted
@@ -1880,14 +1754,11 @@ fn run_hidden_thread(
             early_attempted = true;
         }
 
-        // Xét cả khi hàng đợi luôn có tin. Dùng lại đường kiểm vùng làm việc của SPI_SETWORKAREA.
         if RECHECK.with(|due| take_recheck(due, Instant::now())) {
             hide_all_taskbars();
             POS_PENDING.set(true);
         }
 
-        // Đang đổi chỗ dở: Explorer áp dụng từng mép một, mép sau có thể trễ hơn nửa giây. Kết luận lúc này thì tưởng nhầm
-        // phần chưa đổi là của app khác, nên để nhịp thử lại lo, xong xuôi mới xem.
         let moving = wanted.as_ref().is_some_and(|w| w.tries > 0);
         if !moving
             && hide_at.is_none()
@@ -1903,7 +1774,6 @@ fn run_hidden_thread(
                     continue;
                 };
                 let below = bar.height < 0;
-                // Ở mép dưới thì thanh tự ẩn luôn là taskbar của Windows.
                 let auto_hwnd = if below { None } else { foreign_autohide_top(m.rcMonitor, &cur_tb, &own) };
                 if auto_hwnd.is_some() || bar.pushed(m.rcWork) {
                     any_conflict = true;
@@ -1936,11 +1806,9 @@ fn run_hidden_thread(
         }
     };
 
-    // Luôn gỡ hook và AppBar trước khi khôi phục taskbar.
     drop(hook);
     drop(bars);
     drop(keeper);
-    // SAFETY: Cửa sổ nghe thuộc chính luồng này.
     unsafe {
         let _ = DestroyWindow(ear);
     }
@@ -1952,7 +1820,6 @@ fn run_hidden_thread(
         }
         ExitMode::ParentExited => {
             let orphan = guard_handles.as_ref().is_some_and(|(_, gstop)| {
-                // SAFETY: Handle sự kiện dừng còn hiệu lực cho tới cuối hàm này.
                 unsafe { WaitForSingleObject(gstop.raw(), 0) == WAIT_TIMEOUT }
             });
             if orphan {
@@ -1962,8 +1829,6 @@ fn run_hidden_thread(
             std::process::exit(0);
         }
         ExitMode::GlobalStopped => {
-            // Give the main UI loop a moment to run `Shell::drop` / `Files::drop` cleanly
-            // instead of skipping destructors immediately via `process::exit`.
             emit(Event::Quit);
             thread::sleep(Duration::from_millis(600));
             drop(worker_guard);
@@ -1972,9 +1837,6 @@ fn run_hidden_thread(
     }
 }
 
-// ---- Giao diện công khai ----
-
-/// Giữ taskbar đang ẩn và vùng giữ chỗ trên các màn hình; `Drop` sẽ trả lại taskbar.
 pub struct Hidden {
     stop: SyncEvent,
     update_event: SyncEvent,
@@ -1983,9 +1845,7 @@ pub struct Hidden {
 }
 
 impl Hidden {
-    /// `heights` là chiều cao các dải giữ chỗ trên mỗi màn hình, mỗi mép nhiều nhất một dải. Số âm là giữ ở mép dưới.
     pub fn start(screens: &[Screen], heights: &[f32], emit: Emit) -> Result<Self, String> {
-        // Lúc vừa đăng nhập, Explorer có taskbar rồi nhưng có thể chưa nhận thanh giữ chỗ.
         for _ in 0..10 {
             match Self::try_start(screens, heights, emit.clone()) {
                 Err(_) if explorer_is_new() => thread::sleep(Duration::from_millis(500)),
@@ -2057,7 +1917,6 @@ impl Drop for Hidden {
     }
 }
 
-/// Lúc đăng nhập Pilune có thể lên trước Explorer. Chờ tới khi có desktop và taskbar, quá hạn thì cứ chạy tiếp.
 fn wait_explorer(ready: impl Fn() -> bool, limit: Duration) -> bool {
     let end = Instant::now() + limit;
     while !ready() {
@@ -2070,15 +1929,12 @@ fn wait_explorer(ready: impl Fn() -> bool, limit: Duration) -> bool {
 }
 
 fn explorer_ready() -> bool {
-    // SAFETY: Không có tham số, chỉ đọc cửa sổ desktop của phiên này.
     !unsafe { GetShellWindow() }.is_invalid() && taskbars().is_ok_and(|bars| primary(&bars))
 }
 
-/// Explorer vừa mở chưa đầy một phút, có thể chưa kịp nhận thanh.
 fn explorer_is_new() -> bool {
     let Some(pid) = taskbars().ok().and_then(|bars| primary_explorer_pid(&bars)) else { return false };
     let mut t = [FILETIME::default(); 4];
-    // SAFETY: Chỉ xin quyền đọc, bốn mốc giờ nằm trên stack và handle tự đóng.
     let (now, read) = unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
         let process = OwnedHandle(process);
@@ -2093,20 +1949,17 @@ fn explorer_is_new() -> bool {
 fn guard_inner(bar_args: &[&str]) -> Result<u8, String> {
     screens::ensure_dpi_aware();
     let Some(_session_lock) = acquire_mutex(LOCK_NAME, 0)? else {
-        // Đã có bản canh chừng khác đang chạy thì thoát êm.
         return Ok(0);
     };
     wait_explorer(explorer_ready, Duration::from_secs(30));
     if crate::update::install_waiting() {
         return Ok(0);
     }
-    // Chờ tiến trình con mồ côi (nếu có) hoàn tất trả taskbar trước khi kiểm tra trạng thái.
     let _ = acquire_mutex(WORKER_NAME, 3000)?;
 
     let path = state_path()?;
     restore_with_stats(&path, false)?;
 
-    // SAFETY: Tạo sự kiện dừng thủ công dùng chung trong phiên và bảo đảm trạng thái ban đầu chưa bật.
     let stop = OwnedHandle(unsafe {
         let h = CreateEventW(None, true, false, STOP_NAME)
             .map_err(|e| format!("CreateEventW(stop): {e}"))?;
@@ -2126,7 +1979,6 @@ fn guard_inner(bar_args: &[&str]) -> Result<u8, String> {
             .map_err(|e| format!("spawn: {e}"))?;
         let child_handle = HANDLE(child.as_raw_handle());
 
-        // SAFETY: child giữ handle còn sống suốt các lần chờ; stop sống đến hết hàm này.
         let (wait, stopped) = unsafe {
             let w = WaitForMultipleObjects(&[child_handle, stop.raw()], false, INFINITE);
             if w != WAIT_OBJECT_0 {
@@ -2164,7 +2016,6 @@ fn guard_inner(bar_args: &[&str]) -> Result<u8, String> {
     }
 }
 
-/// Mở chính exe hiện tại với `bar_args`, trông chừng và luôn trả taskbar khi tiến trình con kết thúc.
 pub fn guard(bar_args: &[&str]) -> ExitCode {
     match guard_inner(bar_args) {
         Ok(code) => ExitCode::from(code),
@@ -2177,7 +2028,6 @@ pub fn guard(bar_args: &[&str]) -> ExitCode {
 
 fn restore_inner() -> Result<(), String> {
     screens::ensure_dpi_aware();
-    // SAFETY: Nếu đang có phiên canh chừng chạy, báo hiệu dừng trước khi chờ khoá.
     unsafe {
         if let Ok(stop) = OpenEventW(EVENT_MODIFY_STATE, false, STOP_NAME) {
             let _guard = OwnedHandle(stop);
@@ -2194,7 +2044,6 @@ fn restore_inner() -> Result<(), String> {
     restore_with_stats(&state_path()?, true)
 }
 
-/// Luôn trả lại taskbar, trạng thái tự ẩn và vùng làm việc từ file đã lưu.
 pub fn restore() -> ExitCode {
     match restore_inner() {
         Ok(()) => ExitCode::SUCCESS,
@@ -2209,7 +2058,6 @@ pub fn restore() -> ExitCode {
 mod tests {
     use super::*;
 
-    /// Bỏ thanh mà tiến trình giữ chỗ không hiểu thì phần màn hình đó trống mãi.
     #[test]
     fn dropping_a_bar_sends_a_command_the_keeper_understands() {
         let keep_line = |line: &str| keep(line, &mut vec![]).is_ok();
@@ -2228,7 +2076,6 @@ mod tests {
     #[test]
     fn first_show_is_hidden_immediately_per_monitor_and_only_repeats_wait() {
         use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
-        // SAFETY: Không chuyển desktop nhập liệu. Chỉ tạo, ẩn và hiện lại hai cửa sổ của bài thử.
         unsafe {
             let desk = CreateDesktopW(w!("PiluneThuAnThanh"), None, None, Default::default(), 0x1ff, None).unwrap();
             SetThreadDesktop(desk).unwrap();
@@ -2400,7 +2247,6 @@ mod tests {
 
     #[test]
     fn wake_indices_track_guard_and_explorer_handles() {
-        // Không có guard: [local_stop=0, update=1, explorer?=2]
         assert_eq!(classify_wake(WAIT_OBJECT_0, false, false), Wake::LocalStop);
         assert_eq!(classify_wake(WAIT_EVENT(1), false, false), Wake::Update);
         assert_eq!(classify_wake(WAIT_EVENT(2), false, false), Wake::Messages);
@@ -2410,7 +2256,6 @@ mod tests {
         );
         assert_eq!(classify_wake(WAIT_EVENT(3), false, true), Wake::Messages);
 
-        // Có guard: [local_stop=0, update=1, parent=2, global_stop=3, explorer?=4]
         assert_eq!(classify_wake(WAIT_EVENT(2), true, true), Wake::ParentExit);
         assert_eq!(classify_wake(WAIT_EVENT(3), true, true), Wake::GlobalStop);
         assert_eq!(classify_wake(WAIT_EVENT(4), true, true), Wake::ExplorerExit);
@@ -2498,7 +2343,6 @@ mod tests {
         assert!(l.since.is_none(), "hết lượt thì không hẹn giờ nữa");
     }
 
-    /// Màn hình phụ còn chừa vài điểm ảnh mà không có thanh nào ở đó.
     #[test]
     #[ignore = "đổi vùng làm việc thật của màn hình phụ"]
     fn stuck_space_is_given_back_on_a_real_screen() {
@@ -2515,7 +2359,6 @@ mod tests {
         assert_eq!(work().rcWork, screen);
     }
 
-    /// Mép mới bị chiếm thì mép cũ vẫn phải được trả.
     #[test]
     #[ignore = "đổi vùng làm việc thật của màn hình phụ"]
     fn a_bar_that_cannot_move_still_frees_its_old_edge() {
@@ -2543,7 +2386,6 @@ mod tests {
         assert_eq!((top, work().rcWork), (screen.top, screen));
     }
 
-    /// Chừa một dải vài điểm ảnh ở màn hình phụ rồi đổi cỡ và đổi mép tại chỗ. Cửa sổ phóng to bên đó nhích theo.
     #[test]
     #[ignore = "đổi vùng làm việc thật của màn hình phụ"]
     fn a_bar_changes_height_and_edge_in_place() {

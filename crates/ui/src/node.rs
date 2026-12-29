@@ -1,55 +1,36 @@
-//! Cây mô tả giao diện. Dữ liệu thuần, không gọi Windows. Mọi số đo là pixel ở tỉ lệ 100%.
-//!
-//! Hai lần dựng liên tiếp được so với nhau. Nút có [`Node::key`] nằm trên một lớp hình riêng: đổi chỗ hay đổi cỡ
-//! thì lớp đó trượt tới bằng lò xo, đổi nội dung thì chỉ lớp đó được vẽ lại. Nút không có khoá vẽ chung vào lớp
-//! của nút cha gần nhất có khoá.
-
-// So hai hàm bị coi là khác nhau thì chỉ thừa một lần dựng lại vùng bấm, không sai hình.
 #![allow(unpredictable_function_pointer_comparisons)]
 
 use pilune_core::color::{Color, MUTED, WHITE};
 use pilune_core::data::{Pic, WindowId};
 use pilune_core::msg::{Nav, Sorted, TrayNav};
 
-/// Tên icon, trùng tên class trong `docs/mockup/assets/icons.css`:
-/// `f-…` là icon đặc một màu và `m-…` là logo một màu, tô theo [`Node::color`]. `k-…` là icon màu, `i-…` là logo.
-/// Icon của app khác không nằm ở đây: luôn lấy từ chính app rồi hiện bằng [`Kind::Pic`], không vẽ lại.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Icon(pub &'static str);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Len {
-    /// Vừa nội dung.
     #[default]
     Fit,
     Px(f32),
-    /// Chia phần còn trống theo tỉ lệ.
     Fill(f32),
 }
 
-/// Chỗ đứng của con: theo chiều chính khi dùng cho `justify`, theo chiều kia khi dùng cho `align`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
     #[default]
     Start,
     Center,
     End,
-    /// Chỉ cho `justify`: đẩy con đầu và con cuối ra hai mép.
     Between,
-    /// Chỉ cho `align`: giãn hết chiều kia.
     Stretch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fill {
     Color(Color),
-    /// Chuyển màu từ trên xuống. Mốc tính bằng pixel từ mép trên, nên khung cao lên thì màu không bị kéo giãn.
     Down(Vec<(f32, Color)>),
-    /// Chuyển màu từ trên xuống, mốc là tỉ lệ chiều cao từ 0 tới 1.
     Fade(Vec<(f32, Color)>),
-    /// Ảnh phủ kín, giữ tỉ lệ. Thừa hai bên thì cắt đều, thừa chiều cao thì cắt phía dưới.
     Pic(Pic),
-    /// Nền kính mờ phía sau khung (`HostBackdropBrush` + Gaussian Blur), phủ lớp màu bán trong suốt bên trên.
     Glass(Box<Fill>),
 }
 
@@ -64,33 +45,20 @@ pub enum Gesture {
     Leave,
 }
 
-/// Lớp đổi chỗ, đổi cỡ hay đổi nội dung thì chuyển động thế nào. Lò xo lấy ở mục 4.5 của bản thiết kế.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Motion {
-    /// Đổi chỗ bằng lò xo Trượt. Đổi nội dung thì thay ngay tại chỗ.
     #[default]
     Slide,
-    /// Nền chọn: mép đi trước dùng lò xo Trượt, mép đi sau dùng lò xo Đuổi, nên nền giãn rồi co. Màu đổi dần.
     Stretch,
-    /// Chữ số: đổi nội dung thì số cũ trượt lên, số mới trượt vào.
     Roll,
-    /// Vòng và thanh số liệu: giá trị đổi bằng lò xo Đuổi.
     Value,
-    /// Trang con: trang mới (khoá mới) vào từ bên phải. Trang đang xem đổi nội dung thì đứng yên.
     PageForward,
-    /// Trang con: trang mới vào từ bên trái.
     PageBack,
-    /// Đổi ngay, không chuyển động. Dùng cho thanh đang kéo và sóng nhạc.
     Jump,
-    /// Dòng lời, độ trễ trượt tính bằng mili giây.
     Lyric(u16),
-    /// Thanh tiến độ chạy tuyến tính đến cuối, còn bao nhiêu mili giây (0 khi dừng).
     Progress(u32),
-    /// Bìa tĩnh trôi theo nhạc. Giữ nguyên khung khi dừng hoặc video đang phủ lên.
     Cover { playing: bool },
-    /// Lớp cuối của nền chung đứng yên phía dưới nội dung lật trang.
     PageBackdrop,
-    /// Chấm nhạc dạo sáng dần sau khoảng chờ, đơn vị mili giây.
     Interlude { delay: u32, duration: u32 },
 }
 
@@ -99,10 +67,8 @@ pub struct Key(pub u64);
 
 impl Key {
     pub fn of(name: &str) -> Self {
-        // FNV-1a, để khoá không đổi giữa các lần dựng.
         Self(name.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)))
     }
-    /// Nút mang khoá này chỉ hiện khi Windows không cho ảnh của cửa sổ đó. Đặt nó ngay dưới [`Kind::Window`].
     pub fn no_shot(window: WindowId) -> Self {
         Self::at("no-shot", window)
     }
@@ -125,11 +91,8 @@ pub struct TextStyle {
     pub font: Font,
     pub size: f32,
     pub weight: u32,
-    /// Giãn chữ, pixel.
     pub spacing: f32,
-    /// Chiều cao dòng, nhân với cỡ chữ. Mockup dùng 1,25.
     pub line: f32,
-    /// Số dòng tối đa. Dài hơn thì cắt bằng dấu ba chấm.
     pub lines: u32,
 }
 
@@ -146,24 +109,16 @@ impl TextStyle {
     }
 }
 
-/// Hình vẽ tay, toạ độ tính trong khung của nút. `Accent` không có ở đây: người gọi truyền màu thật.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     Terminal(std::sync::Arc<crate::grid::Row>),
-    /// Vòng số liệu: tâm giữa nút, bắt đầu từ đỉnh, theo chiều kim đồng hồ. `value` từ 0 tới 1.
     Ring { radius: f32, width: f32, value: f32, color: Color, track: Color },
-    /// Thanh số liệu nằm ngang phủ kín nút, hai đầu tròn.
     Bar { value: f32, color: Color, track: Color },
-    /// Đường biểu đồ. Giá trị từ 0 tới 1, từ trái sang phải. `area` là màu tô phía dưới.
     Line { points: Vec<f32>, width: f32, color: Color, area: Option<Color> },
-    /// Viền chạy quanh nút, vẽ `value` phần chu vi, bắt đầu từ giữa cạnh trên. Hai đầu tròn như pill, trừ khi nút có
-    /// [`Node::radius`].
     Edge { width: f32, value: f32, color: Color },
-    /// Viền khúc xạ specular kiểu kính lỏng (sáng mép trên-trái, ánh sắc lạnh/ấm nhẹ).
     GlassRim { width: f32, intensity: f32, accent: Color },
 }
 
-// Nội dung văn bản và ô nhập có thể là mã ghép đôi hoặc mật khẩu.
 impl<A> std::fmt::Debug for Live<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Live").field("turn", &self.turn).finish_non_exhaustive()
@@ -185,44 +140,32 @@ impl<A> std::fmt::Debug for Kind<A> {
 pub enum Kind<A> {
     Row(Vec<Node<A>>),
     Col(Vec<Node<A>>),
-    /// Các con chồng lên nhau, con sau nằm trên.
     Stack(Vec<Node<A>>),
     Text(String, TextStyle),
     Icon(Icon, f32),
     Pic(Pic),
     Shape(Shape),
-    /// Ô gõ một dòng. `make` tạo hành động khi nhấn Enter.
-    /// `secret` là ô khoá bí mật: chữ hiện thành dấu chấm.
     Input { hint: String, style: TextStyle, make: fn(String) -> A, live: Option<Live<A>>, secret: bool },
-    /// Ảnh trực tiếp của một cửa sổ, phủ kín nút và cắt phần thừa. Windows vẽ ảnh đè lên mọi thứ trong cùng cửa sổ,
-    /// nên không đặt gì lên trên nút này. Độ mờ lấy theo [`Node::opacity`], góc bo theo [`Node::radius`].
     Window(WindowId),
-    /// Mặt vẽ `CompositionSurfaceBrush` từ ngoài (ví dụ bìa album động), hỗ trợ bo góc, làm mờ GPU và mờ dần.
     Surface(crate::surface::Surface),
     Space,
 }
 
-/// Ô gõ báo từng thay đổi, và nhận nội dung từ bên ngoài.
 #[derive(Clone, PartialEq)]
 pub struct Live<A> {
-    /// Nội dung bên ngoài đang biết. Ô chỉ lấy nó khi `turn` đổi, còn lại chữ trong ô là do người dùng gõ: tay gõ nhanh hơn
-    /// vòng cập nhật nên hai bên lệch nhau là chuyện thường.
     pub value: String,
     pub turn: u32,
     pub typed: fn(String) -> A,
-    /// Mũi tên lên xuống, Enter. Mũi tên trái phải chỉ gửi khi ô trống. Trả `None` thì ô tự xử lý như thường.
     pub nav: fn(Nav) -> Option<A>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wheel<A> {
-    /// Kéo dọc theo từng dòng, nhường con lăn cho thao tác lật trang.
     Pan(fn(i32) -> A),
     Plain(fn(i32) -> A),
     Named(String, fn(String, i32) -> A),
 }
 
-/// Đồng hồ và mốc ký tự của lớp chữ. Thay đổi chúng không làm bẩn mặt vẽ.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sweep {
     pub position: u64,
@@ -231,7 +174,6 @@ pub struct Sweep {
 }
 
 impl Sweep {
-    /// Từng chữ trên hàng của nó, để nảy và sáng riêng. Mốc cuối câu không có chữ nên không sinh đoạn.
     pub(crate) fn words(&self, s: &str, style: TextStyle, width: f32) -> Vec<SweepWord> {
         let Ok(layout) = crate::text::shape(s, style, width + 0.02) else { return Vec::new() };
         let height = style.line * style.size;
@@ -240,7 +182,6 @@ impl Sweep {
             (x, ((y / height).round() as u32).min(layout.lines.saturating_sub(1)))
         };
         let count = s.chars().count();
-        // Câu quá nhiều mốc thì gộp, để số lớp không theo dữ liệu từ mạng.
         let step = self.marks.len().div_ceil(MAX_WORDS).max(1);
         let marks: Vec<_> = self.marks.iter().copied().step_by(step)
             .chain(self.marks.last().copied().filter(|_| step > 1)).collect();
@@ -251,11 +192,9 @@ impl Sweep {
             }
             let (x, row) = place(at);
             let next = marks.get(i + 1);
-            // Có nguồn chỉ ghi mốc bắt đầu từ cuối.
             let end = next.map_or(start + 400, |n| n.0).max(start + 1);
             let (to, last) = next.filter(|n| n.1 < count).map(|n| place(n.1))
                 .unwrap_or((width, layout.lines.saturating_sub(1)));
-            // Một từ dài hoặc nhóm mốc có thể phủ nhiều hàng. Chia cùng khoảng hát cho các hàng đó.
             let first = if i == 0 { 0 } else { row };
             let last = last.max(first);
             let pieces = u64::from(last - first) + u64::from(to > 0. || last == first);
@@ -274,7 +213,6 @@ impl Sweep {
         out
     }
 
-    /// Đổi vị trí ký tự sang toạ độ từng hàng bằng chính bố cục DirectWrite dùng để vẽ.
     pub(crate) fn rows(&self, s: &str, style: TextStyle, width: f32) -> Vec<SweepRow> {
         let Ok(layout) = crate::text::shape(s, style, width + 0.02) else { return Vec::new() };
         let height = style.line * style.size;
@@ -283,7 +221,6 @@ impl Sweep {
         }).collect();
         for &(ms, index) in &self.marks {
             let (x, y) = crate::text::caret_xy(s, style, width + 0.02, index);
-            // Đầu nét chữ có thể chênh vài pixel so với mép trên của hàng.
             let at = ((y / height).round() as usize).min(rows.len().saturating_sub(1));
             for (i, row) in rows.iter_mut().enumerate() {
                 let to = if at < i { 0. } else if at > i { width } else { x };
@@ -293,7 +230,6 @@ impl Sweep {
         for row in &mut rows {
             let i = row.points.partition_point(|&(t, _)| t <= self.position);
             if i == row.points.len() && i > 0 {
-                // Có nguồn chỉ ghi mốc bắt đầu từ cuối. Tới đó bật trọn từ, không đoán thời lượng.
                 row.x = width;
             } else if i != 0 {
                 let (t, x) = row.points[i-1];
@@ -331,94 +267,65 @@ pub struct Node<A> {
     pub h: Len,
     pub max_w: Option<f32>,
     pub max_h: Option<f32>,
-    /// Trái, trên, phải, dưới.
     pub pad: [f32; 4],
     pub gap: f32,
     pub justify: Align,
     pub align: Align,
     pub fill: Option<Fill>,
-    /// Nền khi rê chuột, phủ lên `fill`.
     pub hover: Option<Color>,
     pub hover_width: Option<f32>,
     pub radius: f32,
-    /// Màu chữ và màu icon một màu. Con không đặt thì lấy của cha.
     pub color: Option<Color>,
     pub opacity: f32,
     pub key: Option<Key>,
     pub motion: Motion,
-    /// Cuộn dọc khi nội dung cao hơn khung. Nút phải có `key` để nhớ vị trí cuộn.
     pub scroll: bool,
-    /// Chỉ cho nút `scroll`: cuộn tới một con.
     pub reveal: Option<Reveal>,
-    /// Lún xuống còn tỉ lệ này khi nhấn.
     pub press: f32,
     pub on: Vec<(Gesture, A)>,
-    /// Lăn chuột, nhận số nấc.
     pub wheel: Option<Wheel<A>>,
     pub drag: Option<Drag<A>>,
-    /// Kéo nút đi chỗ khác, thả ở đâu thì nút có cùng nhóm nhận: xem [`Drop`].
     pub carry: Option<u64>,
     pub accept: Option<Drop<A>>,
-    /// Món trong một hàng kéo đổi chỗ được, xem [`Sort`].
     pub sort: Option<Sort<A>>,
-    /// Lớp phủ như menu: mọi thứ bên trong nhận chuột trước phần nằm dưới, dù phần đó sâu hơn trong cây.
     pub over: bool,
-    /// Kéo nút này ra ngoài để thả file vào ứng dụng khác (`DoDragDrop`, `CF_HDROP`).
     pub drag_file: Option<String>,
-    /// Phóng to cả lớp của nút này, như icon trên Dock. Cần có khoá.
     pub zoom: Option<Zoom>,
     pub sweep: Option<Box<Sweep>>,
-    /// Đặt ở nút gốc của khung: báo chỗ của chuột theo chiều ngang mỗi khi nó đi trên một nút bấm trong khung,
-    /// và báo `None` một lần khi nó rời đi.
     pub follow: Option<Follow<A>>,
-    /// Đặt ở nút gốc của khung không có ô gõ: nhận phím mũi tên, Enter, `Shift+F10` hoặc phím Menu.
     pub on_nav: Option<fn(TrayNav) -> Option<A>>,
-    /// Đặt ở nút gốc của khung không có ô gõ: nhận phím điều hướng mở rộng (như Dấu cách, Ctrl+P, Del trong xem trước).
     pub on_keys: Option<fn(Nav) -> Option<A>>,
-    /// Tên đọc cho công cụ hỗ trợ. Rê chuột 0,4 giây thì hiện tên này khi `tip` bật.
     pub label: Option<String>,
     pub tip: bool,
-    /// Chú giải tức thời chỉ nhận đúng vùng vẽ, dùng cho ô dữ liệu nhỏ sát nhau.
     pub instant_tip: bool,
 }
 
-/// Cách hích một lớp, xem `Win::kick`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kick {
-    /// Phồng nhẹ rồi về cỡ cũ, như icon vừa đón cửa sổ thu về.
     Swell,
-    /// Nhảy khỏi mép màn hình một nhịp, như icon của app đang mở. `down` khi thanh ở trên.
     Hop { down: bool },
 }
 
-/// Hành động ứng với chỗ của chuột, xem [`Node::follow`].
 pub type Follow<A> = fn(Option<f32>) -> A;
 
-/// Lớp phóng to `by` lần quanh điểm giữa hàng `y` của nút, chỗ của nó trong bố cục không đổi. Có giá trị này thì lớp
-/// được vẽ sẵn ở cỡ lớn, nên đổi `by` không phải vẽ lại và phóng to vẫn nét.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zoom {
     pub by: f32,
     pub y: f32,
 }
 
-/// Cuộn tới con có khoá `key` mỗi khi `turn` đổi. `turn` đứng yên thì người dùng cuộn đi đâu cũng được.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reveal {
     pub follow_end: bool,
     pub key: Key,
     pub turn: u32,
-    /// Đưa con lên sát mép trên. Không thì chỉ cuộn vừa đủ để thấy trọn con đó, đang thấy trọn thì đứng yên.
     pub top: bool,
 }
 
-/// Kéo ngang trong nút, hoặc bấm vào một chỗ trong nút.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drag<A> {
-    /// Nhận `slot` và vị trí từ 0 tới 1.
     pub make: fn(u64, f32) -> A,
     pub slot: u64,
-    /// Khoảng cách từ mỗi đầu nút tới vị trí 0 và 1, bằng bán kính núm kéo.
     pub inset: f32,
     pub vertical: bool,
 }
@@ -428,35 +335,24 @@ impl<A> Drag<A> {
         if self.vertical { self.at(y, h) } else { self.at(x, w) }
     }
 
-    /// Hành động khi chuột ở `x`, tính từ mép trái của nút rộng `w`.
     pub fn at(&self, x: f32, w: f32) -> A {
         (self.make)(self.slot, ((x - self.inset) / (w - 2.0 * self.inset).max(1.0)).clamp(0.0, 1.0))
     }
 }
 
-/// Nút nhận thứ đang được kéo. `make` nhận giá trị `carry` của nút bị kéo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drop<A> {
     pub make: fn(u64, u64) -> A,
-    /// Tham số thứ hai của `make`, để biết thả vào đâu.
     pub slot: u64,
 }
 
-/// Món trong một hàng ngang mà người dùng kéo để đổi chỗ. Trong lúc kéo, `make` được báo mỗi khi món tới gần một món khác,
-/// nên bên ngoài xếp lại hàng ngay và các món kia dạt ra. Nút gốc của khung thì cả khung đi theo chuột, nút khác thì là
-/// bóng của nó.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sort<A> {
     pub id: u64,
-    /// Món đang kéo chỉ nhường chỗ với các món cùng nhóm (nhóm cụm và nhóm app tách riêng).
     pub group: u64,
-    /// `None` là món đứng yên, chỉ làm mốc cho món khác.
     pub make: Option<fn(u64, Sorted) -> A>,
-    /// Kéo lên phần giữa của món khác thì báo [`Sorted::Over`] thay vì đổi chỗ ngay.
     pub nest: bool,
-    /// Khoảng cách rời khỏi hàng để báo [`Sorted::Away`]; `0` dùng mặc định.
     pub away: f32,
-    /// Chỉ kéo đi được, không làm mốc cho món khác (như mục trong kho kéo vào pill).
     pub source: bool,
 }
 
@@ -512,7 +408,6 @@ impl<A> Node<A> {
         self.h = v;
         self
     }
-    /// Chiếm hết phần còn trống theo chiều ngang.
     pub fn grow(self) -> Self {
         self.w(Len::Fill(1.0))
     }
@@ -524,7 +419,6 @@ impl<A> Node<A> {
         self.max_h = Some(v);
         self
     }
-    /// Trái, trên, phải, dưới.
     pub fn pad(mut self, l: f32, t: f32, r: f32, b: f32) -> Self {
         self.pad = [l, t, r, b];
         self
@@ -541,7 +435,6 @@ impl<A> Node<A> {
         self.align = v;
         self
     }
-    /// Con nằm giữa cả hai chiều.
     pub fn center(self) -> Self {
         self.justify(Align::Center).align(Align::Center)
     }
@@ -577,7 +470,6 @@ impl<A> Node<A> {
         self.scroll = true;
         self
     }
-    /// Nút bấm: nhận cú bấm trái, có tên, lún nhẹ khi nhấn.
     pub fn button(mut self, label: impl Into<String>, a: A) -> Self {
         self.label = Some(label.into());
         self.press = 0.96;
@@ -654,7 +546,6 @@ impl<A> Node<A> {
         self.accept = Some(Drop { make, slot });
         self
     }
-    /// Kéo nút này ra ngoài cửa sổ để thả file vào ứng dụng khác (`DoDragDrop`, `CF_HDROP`).
     pub fn drag_file(mut self, path: impl Into<String>) -> Self {
         self.drag_file = Some(path.into());
         if self.carry.is_none() {
@@ -688,7 +579,6 @@ impl<A> Node<A> {
         self
     }
 
-    /// Nhân mọi số đo pixel của cả cây với `k` để thu nhỏ hoặc phóng đều.
     pub fn shrink(self, k: f32) -> Self {
         let Self {
             kind,
@@ -788,7 +678,6 @@ impl<A> Node<A> {
         }
     }
 
-    /// Bỏ hết cử chỉ, kéo, thả, cuộn, khoá, nhãn và nền rê chuột của cả cây; biến ô gõ thành chữ gợi ý mờ.
     pub fn inert(self) -> Self {
         let Self {
             kind,
@@ -930,7 +819,6 @@ pub fn stack<A>(c: impl Into<Vec<Node<A>>>) -> Node<A> {
 pub fn text<A>(s: impl Into<String>, size: f32, weight: u32) -> Node<A> {
     Node::new(Kind::Text(s.into(), TextStyle::new(size, weight)))
 }
-/// `size` là cạnh của ô chứa icon.
 pub fn icon<A>(name: &'static str, size: f32) -> Node<A> {
     Node::new(Kind::Icon(Icon(name), size)).size(size, size)
 }
@@ -947,7 +835,6 @@ pub fn space<A>() -> Node<A> {
     Node::new(Kind::Space).grow()
 }
 
-/// Màu mặc định của chữ khi không nút nào đặt màu.
 pub const INK: Color = WHITE;
 
 #[cfg(test)]

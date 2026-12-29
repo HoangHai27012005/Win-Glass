@@ -1,8 +1,3 @@
-//! Bộ vẽ nhỏ của Pilune. Chỉ có những gì mockup cần.
-//!
-//! Màn hình được tả bằng cây [`node::Node`]. Tầng dưới tính bố cục, vẽ từng lớp một lần bằng Direct2D,
-//! rồi giao chuyển động cho Windows.UI.Composition.
-
 pub mod hit;
 pub mod icons;
 pub mod layer;

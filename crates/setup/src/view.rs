@@ -1,5 +1,3 @@
-//! Giao diện cửa sổ cài đặt Win Glass, dựng bằng cây [`Node`]. Màu lấy từ logo kính lỏng xanh đại dương.
-
 use pilune_core::{t, tf};
 use std::sync::Arc;
 
@@ -11,7 +9,6 @@ use pilune_ui::node::{
 };
 use pilune_ui::{Frame, RectF, Shadow};
 
-/// Cỡ cửa sổ cài đặt (chưa nhân tỉ lệ hiển thị).
 pub const SIZE: (f32, f32) = (440.0, 500.0);
 
 const PAD: f32 = 30.0;
@@ -35,9 +32,7 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     Ready,
-    /// Đang làm chặng thứ mấy, xem [`steps`].
     Installing(usize),
-    /// Kèm lời nhắc nếu có việc phụ chưa xong.
     Done(Option<String>),
     Error(String),
 }
@@ -45,14 +40,12 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Model {
     pub phase: Phase,
-    /// Bản đang có trên máy. Rỗng là có Pilune nhưng không rõ bản nào.
     pub old: Option<String>,
     pub autostart: bool,
     pub install_dir: String,
     pub version: String,
 }
 
-/// Các chặng, theo thứ tự của `install::Step`.
 fn steps(updating: bool) -> [&'static str; 4] {
     [
         if updating { t!("Dừng bản đang chạy", "Closing the running version") } else { t!("Chuẩn bị", "Getting ready") },
@@ -64,7 +57,6 @@ fn steps(updating: bool) -> [&'static str; 4] {
 
 type N = Node<Action>;
 
-/// Vẽ logo Win Glass khớp với `docs/mockup/assets/win-glass.svg` thành ảnh BGRA nhân sẵn alpha 144×144 px.
 pub fn logo() -> Pic {
     const N_PX: u32 = 144;
     const SUB: u32 = 4;
@@ -126,13 +118,11 @@ pub fn logo() -> Pic {
                     if gd < 1.0 {
                         c = blend(c, glow_c, (1.0 - gd).powi(2) * 0.48);
                     }
-                    // Diagonal specular glass sheen on upper half.
                     let sheen_y = 132.0 - fx * 0.16;
                     if fy < sheen_y {
                         let st = (1.0 - fy / sheen_y).clamp(0.0, 1.0);
                         c = blend(c, [255.0, 255.0, 255.0], st * 0.22);
                     }
-                    // Crisp bright outer rim.
                     if !inside_rrect(fx, fy, 5.0, 5.0, 246.0, 246.0, 54.0) {
                         let rim_a = (0.48 - t * 0.20).clamp(0.22, 0.50);
                         c = blend(c, [224.0, 242.0, 254.0], rim_a);
@@ -196,7 +186,6 @@ fn tile(kids: impl IntoIterator<Item = N>) -> N {
     col(kids.into_iter().collect::<Vec<_>>()).pad(16.0, 8.0, 16.0, 8.0).w(Len::Px(W)).bg(TILE).radius(16.0)
 }
 
-/// Một dòng có icon, tên và lời giải thích.
 fn fact(name: &'static str, title: &str, sub: &str, right: Option<N>) -> N {
     let words = col([text(title, 14.0, 600), text(sub, 13.0, 500).color(SOFT)]).gap(1.0).grow();
     let mut kids = vec![icon(name, 20.0).color(MOON), words];
@@ -204,7 +193,6 @@ fn fact(name: &'static str, title: &str, sub: &str, right: Option<N>) -> N {
     row(kids).gap(14.0).align(Align::Center).h(Len::Px(56.0))
 }
 
-/// Báo xong hoặc báo lỗi, phần giải thích được xuống dòng.
 fn message(name: &'static str, tint: Color, title: &str, body: &str) -> N {
     tile([row([
         icon(name, 22.0).color(tint),
@@ -239,7 +227,6 @@ fn primary(label: &str, action: Option<Action>) -> N {
     }
 }
 
-/// Cây giao diện đầy đủ của cửa sổ bộ cài.
 pub fn view(model: &Model, logo: &Pic) -> N {
     let updating = model.old.is_some();
     let close: N = if matches!(model.phase, Phase::Installing(_)) {
@@ -317,7 +304,6 @@ pub fn view(model: &Model, logo: &Pic) -> N {
     col([top_bar, content]).size(SIZE.0, SIZE.1).fill(Fill::Down(vec![(0.0, TOP_BG), (SIZE.1, BOT_BG)]))
 }
 
-/// Khung duy nhất cho cửa sổ `Win::window`.
 #[allow(dead_code)]
 pub fn frame(model: &Model, logo: &Pic) -> Frame<Action> {
     let mut content = view(model, logo);

@@ -1,8 +1,3 @@
-//! Logic thuần của Pilune. Không gọi Windows, nên kiểm thử được ở mọi nơi.
-//!
-//! Luồng dữ liệu: nguồn gửi [`msg::Event`], người dùng tạo [`msg::Action`], [`app::App::on`] đổi trạng thái
-//! rồi trả về các [`msg::Effect`] để `platform` thực hiện. Giao diện chỉ đọc [`app::App`].
-
 pub mod agents;
 pub mod artwork;
 pub mod ask;

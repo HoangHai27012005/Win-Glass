@@ -1,5 +1,3 @@
-//! Trạng thái của Pilune và cách nó đổi. Không gọi Windows, không đọc đồng hồ: mọi mốc thời gian được truyền vào.
-
 use std::collections::{HashMap, VecDeque};
 
 use crate::artwork::{self, ArtworkState};
@@ -19,16 +17,12 @@ pub use crate::pill::CalendarPill;
 use crate::start::Start;
 use crate::switch::Switch;
 
-/// Số lần đọc giữ lại cho biểu đồ 60 giây.
 pub const HISTORY: usize = 30;
 
 const HOVER_OPEN_MS: Ms = 250;
 const PEEK_OPEN_MS: Ms = 800;
-/// Đợi cửa sổ ngừng di chuyển qua mép, tránh trượt ra vào giữa lúc kéo.
 const BAR_SETTLE_MS: Ms = 160;
-/// Rời thanh tự ẩn chừng này thì nó trượt đi.
 const BAR_HIDE_MS: Ms = 700;
-/// Vừa đổi cài đặt của thanh thì cho thấy chừng này.
 const BAR_LOOK_MS: Ms = 2_500;
 
 fn copy_failed<T>(label: impl FnOnce(&'static str, &'static str) -> T) -> T {
@@ -36,7 +30,6 @@ fn copy_failed<T>(label: impl FnOnce(&'static str, &'static str) -> T) -> T {
 }
 
 const HOVER_CLOSE_MS: Ms = 500;
-/// Kéo thanh tua thì chờ tay dừng chừng này rồi mới báo app nhạc, để nhạc không giật theo từng điểm ảnh.
 const SEEK_DELAY_MS: Ms = 150;
 const SEEK_HOLD_MS: Ms = 300;
 const IDLE_QUOTA_MS: Ms = 30 * 60 * 1000;
@@ -49,50 +42,31 @@ const TIMER_OVERDUE_DROP_SECS: Unix = 60;
 const AGENT_RECENT_SECS: Unix = 30 * 60;
 const AGENT_MAX: usize = 5;
 
-/// Nội dung pill đang hiện. Số ưu tiên theo mục 4.2 của bản thiết kế.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
-    /// 1. Mã đăng nhập. `app` là app gửi mã.
     Code { app: String, code: String, ends: Ms },
-    /// 2. Hết giờ hẹn.
     TimeUp(TimerKind),
-    /// 3. Agent chờ duyệt.
     AgentWaiting(Agent),
-    /// 4. Agent xong hoặc lỗi.
     AgentDone(Agent),
-    /// 5. Tin nhắn, thông báo khác.
     Notice(Notice),
-    /// 5. PR của người dùng vừa lỗi CI.
     Ci(Pull),
-    /// 5. Server đang theo dõi vừa ngừng trả lời.
     Site(Site),
-    /// Phản hồi ngắn 1,3 giây, đè lên mọi thứ khác.
     Volume(Volume),
     Said(String),
-    /// 6. Hẹn giờ hoặc phiên tập trung đang chạy.
     Timer(Timer),
-    /// 6. Sự kiện lịch sắp bắt đầu trong vòng 30 phút (đứng trước nhạc).
     Calendar(CalendarPill),
     Renewal(u32, i32),
-    /// 7. Nhạc đang phát.
     Media(Media),
-    /// 8. Thứ, ngày.
     Date,
-    /// 5. Tai nghe hoặc loa Bluetooth vừa kết nối (5 giây).
     Headset(Headset),
-    /// 5. File vừa tải xong. Bấm để mở thư mục và chọn sẵn file.
     DownloadDone(DownloadDone),
-    /// 5. Đã chép ảnh chụp màn hình. Bấm để mở lại phần vẽ từ bản lịch sử.
     Converted(String),
     SnapCopied(String),
-    /// Đang tải file từ trình duyệt. Đứng sau tin quan trọng hơn, trước nhạc trong 5 giây đầu rồi nhường nhạc.
     Download(Vec<ActiveDownload>),
-    /// Đang kéo file từ Explorer tới pill.
     DropFile,
 }
 
 impl Pill {
-    /// Tin tức thời (1–5): rê chuột giữ tin đứng yên thay vì mở bảng.
     pub fn is_news(&self) -> bool {
         matches!(
             self,
@@ -111,7 +85,6 @@ impl Pill {
         )
     }
 
-    /// Đổi khi pill hiện một thứ khác. Câu hát, giây đang chạy và phần trăm tải là cùng một thứ.
     fn topic(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
@@ -126,16 +99,13 @@ impl Pill {
     }
 }
 
-/// Nơi đang mở, và mở kiểu gì.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
     pub monitor: MonitorId,
     pub place: Place,
-    /// Mở bằng cách bấm nên không tự đóng khi rời chuột.
     pub held: bool,
 }
 
-/// Trạng thái chạm mép để trượt thanh ra khi có app toàn màn hình (`[bar] toan_man_hinh = "cham_mep"`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EdgePeek {
     pub shown: bool,
@@ -147,7 +117,6 @@ impl EdgePeek {
     pub const SHOW_MS: Ms = 300;
     pub const HIDE_MS: Ms = 500;
 
-    /// Cập nhật theo vị trí con trỏ tại thời điểm `now`. Trả `true` nếu trạng thái `shown` đổi.
     pub fn step(&mut self, now: Ms, at_edge: bool, in_bar: bool) -> bool {
         let was = self.shown;
         if !self.shown {
@@ -186,25 +155,20 @@ pub enum CleanState {
     #[default]
     Idle,
     Running,
-    /// Vừa xong, nút hiện "Đã dọn xong".
     JustDone,
 }
 
-/// Icon app đang được kéo đổi chỗ trên thanh.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppSorting {
     pub id: String,
     pub monitor: MonitorId,
     pub away: bool,
-    /// Đang giữ chuột ở giữa mục này, chờ đủ 400 ms để bật vòng sáng gộp nhóm.
     pub pending_merge: Option<(String, Ms)>,
-    /// Đã giữ đủ 400 ms trên mục này: vẽ vòng sáng, thả tay sẽ gộp thành nhóm.
     pub merge_target: Option<String>,
     before: Vec<String>,
     before_visible: Vec<String>,
 }
 
-/// App đang được kéo trong hàng của một nhóm (đổi chỗ hoặc kéo ra khỏi hàng để bỏ khỏi nhóm).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupSorting {
     pub group: usize,
@@ -214,7 +178,6 @@ pub struct GroupSorting {
     before: Vec<String>,
 }
 
-/// Một ô trên hàng ứng dụng của thanh: app lẻ hoặc nhóm app.
 #[derive(Clone, Debug)]
 pub enum BarItem<'a> {
     App(&'a AppEntry),
@@ -267,7 +230,6 @@ pub struct App {
     pub terminal_alert: Option<u64>,
     pub now: Ms,
     pub clock: Clock,
-    /// `now` lúc nhận `clock`, để tính ra giây hiện tại.
     pub clock_at: Ms,
     pub config: Config,
     pub saved: Saved,
@@ -276,39 +238,27 @@ pub struct App {
     pub monitors: Vec<MonitorInfo>,
     pub monitor_keys: Vec<String>,
     pub themes: Vec<Theme>,
-    /// Chủ đề riêng đọc từ `%APPDATA%\Pilune\themes.toml`.
     pub custom_themes: Vec<crate::look::CustomTheme>,
-    /// Nút Hoàn tác chủ đề hiện trong 10 giây sau khi đổi chủ đề.
     pub theme_undo: Option<crate::settings::ThemeUndo>,
     pub fullscreen: Vec<bool>,
     pub reduced_motion: bool,
-    /// Đang bật chế độ tiết kiệm pin của Windows.
     pub power_saver: bool,
-    /// Thứ đang ngăn Windows hiện kính mờ.
     pub glass_block: Option<crate::data::GlassBlock>,
     pub away: bool,
-    /// Không đụng tới chuột và bàn phím quá 2 phút.
     pub idle: bool,
-    /// Có thời gian dùng app chưa ghi ra file, xem `App::code_save`.
     pub(crate) unsaved: bool,
     pub autostart: bool,
     pub update: crate::update::Update,
-    /// Taskbar của Windows đang hiện. `app` đặt, vì chỉ nơi ẩn taskbar mới biết.
     pub taskbar_shown: bool,
-    /// Tên hiển thị của tài khoản Windows, để chào. Rỗng là không biết. `app` đặt một lần lúc khởi động.
     pub name: String,
-    /// Thư mục người dùng (`%USERPROFILE%`), để rút gọn thành `~` trong trang Tiến trình.
     pub home_dir: String,
 
     pub pill: Pill,
-    /// Còn agent chờ duyệt: chấm cam ở góc pill.
     pub waiting: bool,
     pub open: Option<Open>,
-    /// Lần chuyển trang gần nhất là quay lại (về bảng chính, hoặc về ô bên trái), nên trang mới vào từ bên trái.
     pub back: bool,
 
     pub dock: Option<Dock>,
-    /// App đã ghim đứng trước theo thứ tự trong cấu hình, rồi tới app đang mở.
     pub apps: Vec<AppEntry>,
     pub net: Net,
     pub volume: Volume,
@@ -317,17 +267,13 @@ pub struct App {
     pub keyboard: Option<String>,
     pub tray_pinned: Vec<TrayIcon>,
     pub tray_hidden: Vec<TrayIcon>,
-    /// Ô đang chọn bằng bàn phím (`Win+B`) trong bảng biểu tượng khay.
     pub tray_picked: Option<usize>,
-    /// Icon khay đang nằm dưới chuột, để thẻ khay ghi thông tin của nó.
     pub tray_over: Option<TrayId>,
-    /// Biểu tượng khay đang chờ bấm lần hai trong 3 giây để tắt hẳn.
     pub tray_kill_confirm: Option<TrayId>,
     media_apps: Vec<(String, bool)>,
     pub media: Option<Media>,
     pub contexts: Contexts,
     pub trees: Trees,
-    /// Đã lọc và xếp theo mục 4.3. `None` là không có nguồn.
     pub agents: Option<Vec<Agent>>,
     pub quotas: Vec<Quota>,
     pub notices: Vec<Notice>,
@@ -345,71 +291,42 @@ pub struct App {
     pub chat: crate::ask::Chat,
     pub start: Start,
     pub home: crate::home::HomeState,
-    /// Đang giữ Alt để chọn cửa sổ.
     pub switch: Option<Switch>,
     pub control: Control,
     pub coding: Coding,
     pub sweep: crate::sweep::State,
     pub sort: crate::sort::State,
     pub widgets: Widgets,
-    /// File đang nằm trên Kệ file.
     pub shelf: Vec<ShelfItem>,
-    /// Đang kéo file từ bên ngoài qua pill.
     pub shelf_drag: bool,
-    /// File đang mở menu chuột phải trên trang Kệ file.
     pub shelf_menu: Option<String>,
-    /// Các file đang được trình duyệt tải về.
     pub downloads: Vec<ActiveDownload>,
-    /// 20 ảnh chụp màn hình gần nhất (chỉ đọc từ ổ đĩa khi mở thẻ Ảnh chụp).
     pub image: Option<Box<crate::snap::Source>>,
     pub undo_shot: Option<Box<(String,String)>>,
     pub snap_history: Vec<crate::snap::HistoryItem>,
-    /// Việc vừa thêm trong lần mở bảng này, để danh sách cuộn tới nó.
     pub new_todo: Option<u32>,
     pub layout: crate::layout::State,
-    /// Lời bài hát đang đệm trong RAM.
     pub lyrics: LyricsState,
-    /// Trạng thái bìa album động đang đệm trong RAM.
     pub artwork: ArtworkState,
-    /// Cửa sổ Cài đặt đang mở.
     pub settings: Option<Settings>,
-    /// Cửa sổ Trình quản lý tác vụ đang mở.
     pub taskmgr: Option<crate::taskmgr::TaskMgrState>,
-    /// Cụm trên thanh đang được kéo đi.
     pub sorting: Option<crate::settings::Sorting>,
-    /// Icon app đang được kéo đổi chỗ trên thanh.
     pub app_sorting: Option<AppSorting>,
-    /// App đang được kéo trong hàng của một nhóm.
     pub group_sorting: Option<GroupSorting>,
-    /// App đang hiện hình xem trước cửa sổ ngay dưới hàng của nhóm đang bung.
     pub group_preview: Option<String>,
-    /// Đang đổi tên nhóm trong menu chuột phải: `(chỉ mục, tên đang gõ, lượt)`.
     pub group_rename: Option<(usize, String, u32)>,
-    /// Trang mở thẳng bằng phím tắt (`Win+V`, `Win+N`): Esc đóng luôn thay vì về bảng chính, và bấm vào mục kho tạm thì dán.
     pub direct: Option<Page>,
-    /// Trang pill được giữ trong phiên.
     pub pill_page: usize,
-    /// Ô của bảng chính đang được kéo đổi chỗ.
     pub tile_sorting: Option<crate::tiles::TileSorting>,
-    /// Chuột đang ở trên thanh tua, nên hiện núm kéo.
     pub seek_near: bool,
-    /// Pill nằm riêng ở mép kia đang thu vào mép, chỉ còn một vạch nhỏ.
     pub tucked: bool,
-    /// Màn hình mà thanh tự ẩn đang hiện, xem [`App::sync_bar`].
     pub bar_up: Option<MonitorId>,
-    /// Icon riêng đã nạp theo mã app.
     pub custom_icons: HashMap<String, Pic>,
-    /// Các cửa sổ đang treo của app mở menu chuột phải.
     pub menu_hung: Vec<WindowId>,
-    /// App đang mở menu không được phép buộc tắt (như `explorer.exe` hoặc nằm trong thư mục Windows).
     pub menu_no_kill: bool,
-    /// App vừa bấm "Buộc tắt" lần đầu, đang chờ bấm lần nữa trong 3 giây.
     pub app_kill_confirm: Option<String>,
-    /// Vừa có lệnh mở cửa sổ Cài đặt: đưa nó lên trước dù nó đang nằm dưới app khác. `app` xoá khi đã làm.
     pub settings_up: bool,
-    /// Đã bật nhận phím trong app quản trị nhưng không mở được trợ thủ.
     pub admin_keys_failed: bool,
-    /// Vừa có lệnh mở cửa sổ Trình quản lý tác vụ: đưa lên trước.
     pub taskmgr_up: bool,
     pub(crate) state: State,
 }
@@ -438,18 +355,13 @@ pub(crate) struct State {
     pill_hovered: Option<MonitorId>,
     hover_open: Option<(MonitorId, Ms)>,
     hover_close: Option<Ms>,
-    /// Đang kéo thanh tua: lúc này thì gửi chỗ mới cho app nhạc.
     seek_send: Option<Ms>,
-    /// Trước lúc này thì số của app nhạc có thể còn là chỗ cũ.
     seek_hold: Ms,
-    /// Lúc pill thu vào mép, và thứ nó hiện lần cuối, xem [`App::sync_tuck`].
     tuck_at: Option<Ms>,
-    /// Chuột đang ở thanh hoặc mép của nó. Pill có số riêng là `pill_hovered`.
     bar_near: Option<MonitorId>,
     hidden_once: Option<MonitorId>,
     charge_id: u64,
     lowest_battery: u8,
-    /// Lúc thanh tự ẩn hiện ra, và lúc nó trượt đi.
     bar_windows: Vec<(MonitorId, bool, Rect)>,
     bar_pending: Vec<(MonitorId, bool, Rect)>,
     bar_settle: Option<Ms>,
@@ -464,7 +376,6 @@ pub(crate) struct State {
     raw_apps: Vec<AppEntry>,
     known_apps: HashMap<String, (String, Option<Pic>)>,
     app_cycle: Option<AppCycle>,
-    /// Cửa sổ vừa được bấm đưa lên trước (`true`) hay thu nhỏ, và lúc bấm.
     toggled: Option<(WindowId, bool, Ms)>,
     pub(crate) dock: dock::Timers,
     raw_tray: Vec<TrayIcon>,
@@ -637,12 +548,10 @@ impl App {
         app
     }
 
-    /// Giây Unix hiện tại, suy từ lần báo giờ gần nhất.
     pub fn unix(&self) -> Unix {
         self.clock.unix + (self.now.saturating_sub(self.clock_at) / 1000) as Unix
     }
 
-    /// Cửa vào duy nhất để đổi trạng thái. `now` là `GetTickCount64`.
     pub fn on(&mut self, now: Ms, msg: Msg) -> Vec<Effect> {
         self.now = now.max(self.now);
         let now = self.now;
@@ -652,7 +561,6 @@ impl App {
         crate::widget::machine::count(self, now);
 
         if matches!(msg, Msg::Event(Event::Wake)) {
-            // Mốc hẹn trước đã về, platform không còn giữ bộ hẹn cũ.
             self.state.last_wake = None;
         }
 
@@ -674,7 +582,6 @@ impl App {
                 self.advance_timers(now, &mut fx);
             }
             Msg::Event(Event::Away(false)) => {
-                // Xử lý mọi mốc quá hạn lúc còn vắng mặt trước, tránh hỏi hạn mức hay kêu chuông bù.
                 self.advance_timers(now, &mut fx);
                 self.away = false;
                 self.focus_front(&mut fx);
@@ -725,7 +632,6 @@ impl App {
                 self.advance_timers(now, &mut fx);
             }
             Msg::Event(Event::Media(media)) => {
-                // Hủy lệnh tua của bài cũ trước khi xét hạn gửi.
                 self.on_media(now, media);
                 self.advance_timers(now, &mut fx);
             }
@@ -763,7 +669,6 @@ impl App {
         matches!(self.saved.timer, Some(Timer { kind: TimerKind::Focus, .. }))
     }
 
-    /// Chủ đề và chất liệu nền đã ghép sẵn cho mọi màn hình.
     pub fn look(&self) -> crate::look::Look {
         use crate::look::Material;
         let mut look = crate::look::Look::resolve(&self.config, &self.custom_themes);
@@ -780,7 +685,6 @@ impl App {
         }
     }
 
-    /// Chất liệu nền đã chọn (file cấu hình cũ `kinh = true` đọc thành `KinhMo`).
     pub fn material(&self) -> crate::look::Material {
         let g = &self.config.appearance;
         if g.material == crate::look::Material::Wallpaper && g.glass {
@@ -790,7 +694,6 @@ impl App {
         }
     }
 
-    /// Đang bật kính mờ và môi trường Windows hỗ trợ.
     pub fn glass(&self) -> bool {
         matches!(self.material(), crate::look::Material::FrostedGlass | crate::look::Material::LiquidGlass)
             && self.glass_block.is_none()
@@ -800,7 +703,6 @@ impl App {
         self.fullscreen.iter().any(|&f| f)
     }
 
-    /// Mọi màn hình đều có app toàn màn hình, tức là không còn chỗ nào thấy pill.
     fn pill_hidden(&self) -> bool {
         !self.fullscreen.is_empty() && self.fullscreen.iter().all(|&f| f)
     }
@@ -809,7 +711,6 @@ impl App {
         matches!(self.open, Some(Open { place: Place::Panel(_), .. }))
     }
 
-    /// Gộp lượt đang tải từ trình duyệt (Việc 5) và tiện ích Tải xuống để dùng chung một pill.
     fn all_active_downloads(&self) -> Vec<ActiveDownload> {
         let mut out = self.downloads.clone();
         out.extend(self.widgets.downloads.active_for_pill());
@@ -856,7 +757,6 @@ impl App {
         }
     }
 
-    /// Thanh tự ẩn hiện ra khi chuột chạm mép hoặc khi có thứ đang mở từ nó, rời đi một lúc thì trượt khỏi màn hình.
     fn sync_bar(&mut self, now: Ms) {
         if self.state.bar_settle.is_some_and(|at| now >= at) {
             self.state.bar_windows = std::mem::take(&mut self.state.bar_pending);
@@ -891,9 +791,7 @@ impl App {
         }
     }
 
-    /// Thanh đang trượt khỏi màn hình này.
     pub fn bar_tucked(&self, mon: MonitorId) -> bool {
-        // Trên app toàn màn hình thì chế độ chạm mép đã lo việc ẩn hiện.
         let covered = self.fullscreen.get(mon).copied().unwrap_or(false);
         use crate::config::AutoHide;
         if self.bar_up == Some(mon) || covered { return false; }
@@ -913,13 +811,11 @@ impl App {
         }
     }
 
-    /// Pill đang thu lại còn một vạch trên màn hình này. Nằm giữa thanh thì thanh hiện là nó hiện theo.
     pub fn pill_tucked(&self, mon: MonitorId) -> bool {
         (self.state.hidden_once == Some(mon) && !self.config.pill_apart() && self.bar_tucked(mon))
             || (self.tucked && (self.config.pill_apart() || self.bar_tucked(mon)))
     }
 
-    /// Pill tự ẩn thì hiện khi có thứ mới, khi đang được dùng, rồi tự thu vào mép cho khỏi che app.
     fn sync_tuck(&mut self, now: Ms) {
         let pill = &self.config.pill;
         if !self.config.pill_hides() {
@@ -938,13 +834,11 @@ impl App {
                 })
             )
             || (pill.stay_for_music && self.media.as_ref().is_some_and(|m| m.playing));
-        // Đổi dáng cũng hiện ra, để người dùng thấy dáng vừa chọn.
         let topic = Some((self.pill.topic(), self.waiting, pill.shape));
         let fresh = std::mem::replace(&mut self.state.topic, topic) != topic;
         if used {
             (self.tucked, self.state.tuck_at) = (false, None);
         } else if fresh || (!self.tucked && self.state.tuck_at.is_none()) {
-            // Nằm giữa thanh mà vừa được dùng xong thì đi cùng lúc với thanh.
             let wait = if fresh || self.config.pill_apart() { wait } else { BAR_HIDE_MS };
             (self.tucked, self.state.tuck_at) = (false, Some(now.saturating_add(wait)));
         } else if self.state.tuck_at.is_some_and(|at| now >= at) {
@@ -952,7 +846,6 @@ impl App {
         }
     }
 
-    /// Câu lời đang hát ở thời điểm hiện tại. `None` khi tắt lời, không có lời, trước câu đầu hoặc đoạn không lời.
     pub fn current_lyric(&self) -> Option<&str> {
         if !self.config.music.lyrics {
             return None;
@@ -963,7 +856,6 @@ impl App {
         self.lyrics.get(&key)?.as_ref()?.line_at(pos)
     }
 
-    /// Bài đang phát có lời, kể cả lúc đang dạo nhạc. Video thì không tính.
     fn song_has_lyrics(&self) -> bool {
         self.config.music.lyrics
             && self.media.as_ref().filter(|m| !m.video).and_then(lyrics::track_key)
@@ -971,7 +863,6 @@ impl App {
                 .is_some_and(|l| !l.lines.is_empty())
     }
 
-    /// Câu quyết định bề rộng pill lúc đang có lời, xem [`LyricsState::typical_long_line`]. Đoạn dạo dài thì `None`.
     pub fn lyric_for_width(&self) -> Option<&str> {
         let m = self.media.as_ref().filter(|_| self.config.music.lyrics)?;
         if self.lyrics.get(&lyrics::track_key(m)?)?.as_ref()?.rests_at(lyrics::media_position(m, self.now)) {
@@ -980,7 +871,6 @@ impl App {
         self.lyrics.typical_long_line(m)
     }
 
-    /// Có được phép hiện bìa album động hay không (cấu hình, pin, giảm chuyển động, toàn màn hình).
     pub fn animated_art_allowed(&self) -> bool {
         self.config.music.motion_cover
             && !self.away
@@ -989,7 +879,6 @@ impl App {
             && !self.any_fullscreen()
     }
 
-    /// Đường dẫn file `.mp4` bìa động của bài hiện tại nếu đã sẵn sàng và được phép hiện.
     pub fn current_artwork(&self) -> Option<&str> {
         if !self.animated_art_allowed() {
             return None;
@@ -999,7 +888,6 @@ impl App {
         self.artwork.path_of(&key)
     }
 
-    /// Ưu tiên ảnh cục bộ nếu đủ nét. Bìa Apple chỉ dùng khi tính năng được bật.
     pub fn current_cover(&self) -> Option<&Pic> {
         let media = self.media.as_ref()?;
         let local = media.cover.as_ref();
@@ -1013,7 +901,6 @@ impl App {
         local
     }
 
-    /// Bìa nét nhất đang có, để phủ cả bảng.
     pub fn current_backdrop(&self) -> Option<&Pic> {
         let small = self.current_cover();
         let big = self.media.as_ref().and_then(|m| m.backdrop.as_ref());
@@ -1034,7 +921,6 @@ impl App {
         }
     }
 
-    /// Trang lời mở từ câu đang hát hoặc nút lời, không phải một trang người dùng gắn vào pill.
     pub fn lyrics_from_media(&self) -> bool {
         matches!(self.open, Some(Open { place: Place::Panel(Page::Lyrics), .. }))
     }
@@ -1055,7 +941,6 @@ impl App {
         !self.fullscreen.get(mon).copied().unwrap_or(false) && !self.pill_tucked(mon) && self.has_bar(mon)
     }
 
-    /// Tách hai nơi hiện lời vì bảng có thể mở trên một màn hình, pill vẫn ở màn hình kia.
     fn lyric_views(&self) -> (bool, bool) {
         if !self.config.music.lyrics || self.away || self.pill_hidden() {
             return (false, false);
@@ -1078,7 +963,6 @@ impl App {
         if !self.lyrics_open() || !self.config.music.lyrics || self.lyrics.resume.is_some_and(|t| self.now >= t) {
             self.lyrics.follow();
         }
-        // Nạp trước cả khi bảng chính đang che pill. Chỉ hẹn câu kế cho nơi thực sự hiện lời.
         if self.config.music.lyrics && !self.away && !self.pill_hidden()
             && let Some(m) = self.media.as_ref().filter(|m| m.playing)
             && (if self.config.pill.pages.iter().any(|p| p.id == "lyrics") {
@@ -1129,7 +1013,6 @@ impl App {
         let Some(Some(lyr)) = self.lyrics.get(&key) else { return };
         match action {
             Scroll(step) => {
-                // Bắt đầu từ câu đang sáng trên trang, kể cả lúc trượt sớm trước mốc hát.
                 let lead = if m.playing && !self.reduced_motion && self.config.bar.slide != 0 { lyrics::LEAD } else { 0 };
                 let pos = lyrics::media_position(m, self.now).saturating_add(lead);
                 let active = lyr.lines.partition_point(|l| l.at <= pos).saturating_sub(1);
@@ -1170,7 +1053,6 @@ impl App {
             self.state.icon_deadline = None;
             self.tint();
         }
-        // 1. Hẹn giờ hết hạn trước để nếu TimeUp vừa hiện thì không bị hover mở bảng đè lên.
         if let Some(s) = &self.focus
             && let Some(t) = &self.saved.timer
         {
@@ -1200,10 +1082,8 @@ impl App {
             }
         }
 
-        // 2. Cập nhật hàng đợi pill và đồng bộ self.pill trước khi kiểm tra hover hoặc xử lý thao tác.
         self.sync_pill(now);
 
-        // 3. Mở / đóng bảng khi rê chuột.
         if let Some((mon, at)) = self.state.hover_open
             && now >= at
         {
@@ -1263,7 +1143,6 @@ impl App {
             self.theme_undo = None;
         }
 
-        // 4. Trạng thái "Đã dọn xong" sau 1,8 giây, xác nhận buộc tắt sau 3 giây, và hỏi cửa sổ treo mỗi giây.
         if let Some(until) = self.state.clean_done_until
             && now >= until
         {
@@ -1298,7 +1177,6 @@ impl App {
             }
         }
 
-        // 5. Hạn mức AI: luôn dọn mốc resets_at đã qua; chỉ hỏi khi không vắng mặt và không toàn màn hình.
         let now_unix = self.unix();
         let mut reset_passed = false;
         self.state.armed_resets.retain(|&(_, r)| {
@@ -1318,7 +1196,6 @@ impl App {
         }
     }
 
-    /// Pill giả lập trong cửa sổ Cài đặt → Pill ("Sắp xếp ô") đang hiển thị trực tiếp.
     pub(crate) fn pill_preview_open(&self) -> bool {
         !self.away
             && self.settings.as_ref().is_some_and(|s| {
@@ -1358,8 +1235,6 @@ impl App {
         self.wake_deadlines(now).into_iter().flatten().min()
     }
 
-    /// Hạn đổi lời và hạn sớm nhất của mọi việc khác. Giao diện có thể
-    /// cập nhật riêng pill khi chỉ hạn đầu tới, kể cả lúc nhận mẫu máy.
     pub fn wake_deadlines(&self, now: Ms) -> [Option<Ms>; 2] {
         let mut earliest: Option<Ms> = self.state.icon_deadline;
         let mut consider = |t: Ms| {
@@ -1471,7 +1346,6 @@ impl App {
         }
 
         if !self.away {
-            // Vòng đếm ngược quanh mã đăng nhập, và giờ của bài đang phát trong bảng: mỗi giây một lần.
             if let Pill::Code { ends, .. } = &self.pill
                 && let Some(left) = ends.checked_sub(now + 1)
             {
@@ -1605,7 +1479,6 @@ impl App {
             return;
         }
         self.state.pill.push(now, News::TimeUp(timer.kind), false);
-        // Lúc xem phim hay khoá máy thì không thấy pill, nên tiếng chuông càng cần.
         fx.push(Effect::Chime);
     }
 
@@ -1613,11 +1486,9 @@ impl App {
         let motion_changed = cfg.appearance.motion != self.config.appearance.motion
             || cfg.appearance.motion_speed != self.config.appearance.motion_speed;
         if cfg.bar != self.config.bar || cfg.pill.shape != self.config.pill.shape {
-            // Thanh đang ẩn mà đổi cài đặt của nó thì hiện ra cho thấy.
             self.bar_up = Some(self.settings.as_ref().map_or(0, |s| s.monitor));
             self.state.bar_hide = Some(now.saturating_add(BAR_LOOK_MS));
         }
-        // Không để lần thả hoặc huỷ kéo ghi đè danh sách trang vừa nạp từ đĩa.
         if self.tile_sorting.take().is_some() {
             self.keep_panel(false);
         }
@@ -1631,7 +1502,6 @@ impl App {
             self.trigger_motion_preview(now);
         }
         crate::widget::mail::filter_report(self);
-        // Nguồn nào đổi cấu hình thì được tạo lại và chưa biết đang mở gì, nên nói lại từ đầu.
         self.coding.private.look = Look::default();
         if self.config.pill.open_by == OpenBy::Click {
             self.state.hover_open = None;
@@ -1646,12 +1516,10 @@ impl App {
         self.tint();
     }
 
-    /// Bảng màu gốc rút từ hình nền của màn hình (chưa đè chủ đề).
     pub fn raw_theme(&self, mon: MonitorId) -> Option<&Theme> {
         self.state.raw_themes.get(mon).or_else(|| self.themes.get(mon))
     }
 
-    /// Màu của từng màn hình: lấy từ hình nền rồi đè chủ đề và chất liệu nền đang chọn.
     pub(crate) fn tint(&mut self) {
         if self.state.raw_themes.is_empty() && !self.themes.is_empty() {
             self.state.raw_themes = self.themes.clone();
@@ -1689,9 +1557,7 @@ impl App {
     fn on_monitors(&mut self, list: Vec<MonitorInfo>, fx: &mut Vec<Effect>) {
         let count = list.len();
         if count != self.monitors.len() {
-            // The shell already remapped surviving devices to their new indices.
             self.control.rate_checks.retain(|r| r.monitor < count);
-            // Đang kéo file trên màn hình vừa rút thì không còn tin nào báo là đã thả.
             self.shelf_drag = false;
         }
         self.monitors = list;
@@ -1722,7 +1588,6 @@ impl App {
         }
     }
 
-    // Khi thanh biến mất, Windows không còn báo chuột rời pill.
     fn clear_hidden_hover(&mut self, hidden: impl Fn(MonitorId) -> bool) {
         if self.state.pill_hovered.is_some_and(&hidden) {
             self.state.pill_hovered = None;
@@ -1939,7 +1804,6 @@ impl App {
             Event::Sort(b) => self.sort_event(now, b, fx),
             Event::Widget(data) => self.widget_event(now, data, fx),
             Event::Plugins(list) => {
-                // Khi nạp lại plugin ngoài, không chuyển bản nháp bí mật sang ô công khai hoặc máy chủ khác.
                 if let Some(s) = &mut self.settings
                     && let Some(id) = s.plugin
                     && let Some(old) = self.widgets.plugins.iter().find(|p| p.id == id && !p.bundled)
@@ -2010,7 +1874,6 @@ impl App {
                 self.state.pill.show_said(now, copy_failed(crate::lang::label).into(), FEEDBACK_MS);
             }
             Event::ConfigError(msg) => {
-                // Phần sau dấu hai chấm là lời của bộ đọc TOML, bằng tiếng Anh. Pill chỉ cần chỗ sai.
                 let at = msg.split(':').next().unwrap_or_default();
                 self.state.pill.show_said(now, crate::tf!("File cấu hình sai, {at}", "Invalid config, {at}"), ERROR_MS);
             }
@@ -2301,7 +2164,6 @@ impl App {
         }
     }
 
-    /// Đang kéo thanh tua, chưa gửi chỗ mới cho app nhạc.
     pub fn seeking(&self) -> bool {
         self.state.seek_send.is_some()
     }
@@ -2337,14 +2199,12 @@ impl App {
         } else if (self.seeking() || now < self.state.seek_hold)
             && let (Some(new), Some(old)) = (&mut media, &self.media)
         {
-            // App nhạc còn báo chỗ cũ, lấy theo thì thanh nhảy lùi rồi mới nhảy tới.
             let ran = if old.playing { now.saturating_sub(old.at) } else { 0 };
             (new.position, new.at) = (old.position.saturating_add(ran).min(old.length), now);
         }
         self.media = media;
     }
 
-    /// Giữ bảng mở trong lúc kéo một ô. Thôi giữ khi chuột đã ở ngoài thì bảng đóng như khi rời pill.
     pub(crate) fn keep_panel(&mut self, keep: bool) {
         let away = self.state.pill_hovered.is_none()
             && matches!(self.open, Some(Open { place: Place::Panel(_), held: false, .. }));
@@ -2375,9 +2235,7 @@ impl App {
                     self.state.pill.pause_active(now);
                     return;
                 }
-                // Đang giữ mở thẻ, menu hay bảng thì lướt qua pill không được đóng mất nó.
                 if self.config.pill.open_by == OpenBy::Hover && !self.open.as_ref().is_some_and(|o| o.held) {
-                    // Chạm mép để gọi pill ra thì chỉ hiện pill, ở lại lâu hơn mới bung bảng.
                     let wait = if self.pill_tucked(mon) { PEEK_OPEN_MS } else { HOVER_OPEN_MS };
                     self.state.hover_open = Some((mon, now.saturating_add(wait)));
                 }
@@ -2388,7 +2246,6 @@ impl App {
                 }
                 self.state.hover_open = None;
                 if self.reply_id().is_none() { self.state.pill.resume_active(now); }
-                // Kéo một ô ra ngoài để bỏ thì bảng vẫn phải mở tới lúc thả tay.
                 if self.tile_sorting.is_none()
                     && matches!(self.open, Some(Open { monitor: m, place: Place::Panel(_), held: false }) if m == mon)
                 {
@@ -2445,7 +2302,6 @@ impl App {
                     if copy_failed(|vi, en| s == vi || s == en || s == crate::lang::label(vi, en)))
                     && self.state.pill.code().is_some();
                 if !self.panel_open() && (self.pill.is_news() || retry) && self.pill_visible_on(mon) {
-                    // Mã còn trên pill tới khi chép xong, để bấm lại được nếu app khác đang giữ clipboard.
                     if let Some(code) = self.state.pill.code() {
                         fx.push(Effect::CopyText(code.into()));
                     } else if let Some(news) = self.state.pill.take_active() {
@@ -2502,11 +2358,9 @@ impl App {
                     return;
                 }
                 if !self.panel_open() {
-                    // Không có lời để xem thì luôn về trang đầu, không ở lại trang mở lần trước.
                     self.select_page(0);
                 }
                 match &mut self.open {
-                    // Bấm trong bảng đang mở chỉ giữ bảng lại, không đóng.
                     Some(open) if matches!(open.place, Place::Panel(_)) && open.monitor == mon => open.held = true,
                     _ => self.set_open(Some(Open { monitor: mon, place: Place::Panel(Page::Home), held: true }), fx),
                 }
@@ -2602,7 +2456,6 @@ impl App {
                     }
                     _ => {
                         let place = Place::Card(Card::Windows(entry.id));
-                        // Đang xem trước thì bấm là giữ lại.
                         let next = Open { monitor: mon, place, held: true };
                         self.set_open(if self.open.as_ref() == Some(&next) { None } else { Some(next) }, fx);
                     }
@@ -2838,7 +2691,6 @@ impl App {
                     Hot::Notices => Place::Panel(Page::Notices),
                     _ => Place::Menu(Menu::Windows),
                 };
-                // Bấm lần nữa thì đóng, dù chuột đã sang màn hình khác.
                 let shown = self.open.as_ref().is_some_and(|o| o.place == place && o.held);
                 self.state.hover_close = None;
                 let page = match &place {
@@ -2854,7 +2706,6 @@ impl App {
                         let id = a.id.clone();
                         self.on_action(now, mon, Action::AppNew(id), fx);
                     }
-                    // Nhóm không có một app để mở thêm: bung hàng của nhóm như `Win+số`.
                     Some(BarItem::Group { .. }) => self.on_action(now, mon, Action::Hot(Hot::Number(n)), fx),
                     None => {}
                 }
@@ -3019,7 +2870,6 @@ impl App {
                     m.position = m.length * Ms::from(to.min(1_000)) / 1_000;
                     m.at = now;
                     self.state.seek_send = Some(now.saturating_add(SEEK_DELAY_MS));
-                    // Kéo lố ra ngoài bảng thì bảng vẫn mở chừng nào còn đang kéo.
                     if let Some(at) = &mut self.state.hover_close {
                         *at = now.saturating_add(HOVER_CLOSE_MS);
                     }
@@ -3310,7 +3160,7 @@ impl App {
                 }
                 fx.push(Effect::SetAutostart(on));
             }
-            Action::Term(_) => {}, // Trao cho cửa sổ terminal trong shell.
+            Action::Term(_) => {},
             Action::Quit => {
                 self.code_save(fx);
                 fx.push(Effect::Quit);
@@ -3329,7 +3179,6 @@ impl App {
         fx.push(Effect::Save(Box::new(self.saved.clone())));
     }
 
-    /// Khoá máy thì thôi đọc số chi tiết của thẻ đang mở, mở máy lại thì đọc tiếp.
     fn watch_detail(&self, fx: &mut Vec<Effect>) {
         match machine_tab(&self.open) {
             Some(Tab::Procs) => fx.push(Effect::Procs(crate::procs::Ask::Watch(!self.away))),
@@ -3466,7 +3315,6 @@ impl App {
     }
 
     fn request_quota(&mut self, now: Ms, why: Why, fx: &mut Vec<Effect>) {
-        // Người dùng tự mở thẻ thì vẫn hỏi, dù màn hình kia đang có phim toàn màn hình.
         if self.away || (self.any_fullscreen() && why != Why::CardOpened) {
             return;
         }
@@ -3477,8 +3325,6 @@ impl App {
         }
     }
 
-    /// Đang ở trước thì thu nhỏ, không thì đưa lên trước. Bấm lại quá nhanh thì đảo lệnh vừa gửi, vì danh sách
-    /// cửa sổ lúc đó còn là của trước cú bấm.
     fn toggle_window(&mut self, w: &AppWindow, fx: &mut Vec<Effect>) {
         const SETTLE_MS: Ms = 1_000;
         let front = match self.state.toggled {
@@ -3490,7 +3336,6 @@ impl App {
     }
 
     fn on_apps(&mut self, list: Vec<AppEntry>, fx: &mut Vec<Effect>) {
-        // App đã đóng chỉ còn cần tên và ảnh ở hàng ghim, nhóm hoặc Cài đặt.
         let c = &self.config.apps;
         self.state.known_apps.retain(|id, _| {
             c.pinned.as_ref().is_some_and(|pins| pins.contains(id))
@@ -3513,7 +3358,6 @@ impl App {
         }
 
         let close_windows = match &self.open {
-            // Id rỗng là danh sách app không đủ chỗ trên thanh.
             Some(Open { place: Place::Card(Card::Windows(id)), held, .. }) if !id.is_empty() => {
                 !self.apps.iter().any(|a| a.id == *id && a.windows.len() > usize::from(*held))
             }
@@ -3543,12 +3387,10 @@ impl App {
         self.switch_sync();
     }
 
-    /// App này đang bị ẩn khỏi thanh.
     pub fn is_app_hidden(&self, id: &str) -> bool {
         self.config.apps.hidden.iter().any(|x| x == id)
     }
 
-    /// Các ô trên thanh sau khi lọc theo màn hình.
     pub fn slots_on(&self, monitor: MonitorId) -> Vec<BarItem<'_>> {
         let mut items = self.bar_slots();
         if self.config.bar.apps_per_screen {
@@ -3601,7 +3443,6 @@ impl App {
         }
     }
 
-    /// Tách ô theo cửa sổ sau khi đã sắp xếp và giữ nguyên các nhóm do người dùng tạo.
     pub fn bar_slots(&self) -> Vec<BarItem<'_>> {
         let items = self.bar_items();
         if !self.config.dock.split_windows { return items; }
@@ -3617,13 +3458,11 @@ impl App {
         slots
     }
 
-    /// Các app hiện trên thanh (đã lọc app ẩn), chưa gộp nhóm.
     #[cfg(test)]
     fn bar_apps(&self) -> Vec<&AppEntry> {
         self.apps.iter().filter(|a| !self.is_app_hidden(&a.id)).collect()
     }
 
-    /// Các ô trên thanh (app lẻ và nhóm, đã lọc app ẩn), theo đúng thứ tự hiển thị và `Win+1..9`.
     pub fn bar_items(&self) -> Vec<BarItem<'_>> {
         let mut claimed = std::collections::HashSet::new();
         for g in &self.config.apps.groups {
@@ -3678,7 +3517,6 @@ impl App {
         out
     }
 
-    /// Các app hiện được của nhóm `index` (đã lọc app ẩn và app gỡ cài đặt).
     pub fn group_apps(&self, index: usize) -> Vec<&AppEntry> {
         let Some(g) = self.config.apps.groups.get(index) else {
             return Vec::new();
@@ -3690,12 +3528,10 @@ impl App {
             .collect()
     }
 
-    /// Chỉ mục nhóm chứa `app_id`, nếu có.
     pub fn group_of(&self, app_id: &str) -> Option<usize> {
         self.config.apps.groups.iter().position(|g| g.apps.iter().any(|x| x == app_id))
     }
 
-    /// App còn tồn tại trên máy: đang mở, chưa nhận danh sách cài đặt, hoặc nằm trong `Event::Installed`.
     pub fn is_app_present(&self, id: &str) -> bool {
         self.state.raw_apps.iter().any(|a| a.id == id && !a.windows.is_empty())
             || self.start.apps.is_empty()
@@ -3846,7 +3682,6 @@ impl App {
                 }
             }
         } else {
-            // Còn một app (hoặc rỗng) thì nhóm tự tan.
             let mut replacement = self.config.apps.groups.remove(idx).apps;
             replacement.push(app_id.to_string());
             if let Some(pos) = order.iter().position(|x| x == &gkey) {
@@ -3963,7 +3798,6 @@ impl App {
         }
     }
 
-    /// Tên để hiện cho một mã app (dùng ở trang Cài đặt kể cả khi app đang đóng).
     pub fn app_display_name(&self, id: &str) -> String {
         if let Some(a) = self.apps.iter().find(|a| a.id == id) {
             return a.name.clone();
@@ -3977,7 +3811,6 @@ impl App {
         fallback_app_name(id)
     }
 
-    /// Icon hiện có của một mã app, ưu tiên icon riêng.
     pub fn app_icon(&self, id: &str) -> Option<&Pic> {
         self.custom_icons
             .get(id)
@@ -4199,7 +4032,6 @@ impl App {
     fn update_tray(&mut self, list: Vec<TrayIcon>) {
         let old = std::mem::replace(&mut self.state.raw_tray, list);
         let current = &self.state.raw_tray;
-        // Only membership, keys and order affect placement. Config edits rebuild separately.
         if old.is_empty() || old.len() != current.len()
             || old.iter().zip(current).any(|(a, b)| a.id != b.id || a.key != b.key)
         {
@@ -4231,7 +4063,6 @@ impl App {
             }
         }
 
-        // Bộ gõ đang dùng luôn nằm trên thanh, trừ khi người dùng đã tự kéo nó vào phần ẩn.
         for icon in &self.state.raw_tray {
             if icon.is_vietnamese_ime() && !order.contains(&icon.key) && !used_ids.contains(&icon.id) {
                 used_ids.push(icon.id);
@@ -4430,7 +4261,6 @@ impl App {
         self.waiting = raw.iter().any(|a| is_waiting(a.state));
 
         if self.state.seen_agents {
-            // Gỡ tin chờ duyệt của những agent không còn chờ.
             for (old_id, &old_state) in &self.state.prev_agents {
                 if is_waiting(old_state) {
                     let still_waiting = raw.iter().any(|a| a.id == *old_id && is_waiting(a.state));
@@ -4670,7 +4500,6 @@ fn app_menu_id(open: &Option<Open>) -> Option<&str> {
     }
 }
 
-/// Kiểm tra sơ bộ các mã app chắc chắn thuộc Windows hoặc Explorer để ẩn ngay nút Buộc tắt.
 pub fn is_protected_app_id(id: &str) -> bool {
     let lower = id.trim().to_ascii_lowercase().replace('/', "\\");
     let leaf = lower.rsplit('\\').next().unwrap_or(&lower);
@@ -4690,7 +4519,6 @@ fn front_key(apps: &[AppEntry]) -> Option<(&str, WindowId, &str)> {
     front(apps).map(|(a, w)| (a.id.as_str(), w.id, w.title.as_str()))
 }
 
-/// Thứ tự trái sang phải của trang con, để biết trang mới vào từ bên nào.
 fn page_rank(open: &Option<Open>) -> u8 {
     match open {
         Some(Open { place: Place::Panel(page), .. }) => u8::from(*page != Page::Home),
@@ -5058,8 +4886,6 @@ mod tests {
         fx.iter().filter_map(|e| match e { Effect::Wake(w) => Some(*w), _ => None }).collect()
     }
 
-    // ---- Rê chuột ----
-
     #[test]
     fn hidden_pill_releases_paused_news_and_cancels_hover() {
         for unplug in [false, true] {
@@ -5092,7 +4918,6 @@ mod tests {
         assert_eq!(wakes(&fx), vec![Some(250)]);
         assert_eq!(app.open, None);
 
-        // Wake đến sớm vài ms chưa được mở, phải hẹn lại 250.
         let fx = app.on(246, Msg::Event(Event::Wake));
         assert_eq!(app.open, None);
         assert_eq!(wakes(&fx), vec![Some(250)]);
@@ -5100,7 +4925,6 @@ mod tests {
         app.on(250, Msg::Event(Event::Wake));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false }));
 
-        // Rời chuột ở 100 thì không mở.
         let mut app2 = mk_app();
         app2.on(0, Msg::Do(0, Action::PillEnter));
         app2.on(100, Msg::Do(0, Action::PillLeave));
@@ -5118,12 +4942,10 @@ mod tests {
         let fx = app.on(300, Msg::Do(0, Action::PillLeave));
         assert_eq!(wakes(&fx), vec![Some(800)]);
 
-        // Rê vào lại trước 800 thì giữ mở.
         app.on(600, Msg::Do(0, Action::PillEnter));
         app.on(800, Msg::Event(Event::Wake));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: false }));
 
-        // Rời hẳn rồi chờ đủ 500 thì đóng.
         let fx = app.on(900, Msg::Do(0, Action::PillLeave));
         assert_eq!(wakes(&fx), vec![Some(1400)]);
         app.on(1395, Msg::Event(Event::Wake));
@@ -5134,7 +4956,6 @@ mod tests {
 
     #[test]
     fn hover_click_holds_and_handles_rapid_enter_leave_and_mid_wait_click() {
-        // Đang mở kiểu rê -> bấm giữ lại, rời chuột không đóng.
         let mut app = mk_app();
         app.on(0, Msg::Do(0, Action::PillEnter));
         app.on(250, Msg::Event(Event::Wake));
@@ -5144,7 +4965,6 @@ mod tests {
         app.on(1000, Msg::Event(Event::Wake));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
 
-        // Bấm giữa lúc đang chờ mở 250 ms.
         let mut app2 = mk_app();
         app2.on(0, Msg::Do(0, Action::PillEnter));
         app2.on(100, Msg::Do(0, Action::PillClick));
@@ -5154,7 +4974,6 @@ mod tests {
         app2.on(900, Msg::Event(Event::Wake));
         assert_eq!(app2.open, Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true }));
 
-        // Bấm giữa lúc đang chờ đóng 500 ms.
         let mut app3 = mk_app();
         app3.on(0, Msg::Do(0, Action::PillEnter));
         app3.on(250, Msg::Event(Event::Wake));
@@ -5164,7 +4983,6 @@ mod tests {
         app3.on(900, Msg::Event(Event::Wake));
         assert!(app3.open.is_some());
 
-        // Ra vào liên tục: chỉ mở sau 250 ms tính từ lần vào cuối.
         let mut app4 = mk_app();
         app4.on(0, Msg::Do(0, Action::PillEnter));
         app4.on(60, Msg::Do(0, Action::PillLeave));
@@ -5183,10 +5001,8 @@ mod tests {
     #[test]
     fn click_opens_lyrics_only_for_songs_that_have_them() {
         let song = lyrics::parse_lrc("[00:20.00]Gió về");
-        // Tên trường hợp, có lời, là video, mở trang lời.
         for (name, found, video, wants) in [("có lời", true, false, true), ("không lời", false, false, false), ("video", true, true, false)] {
             let mut app = mk_app();
-            // Đang ở đoạn dạo, chưa tới câu đầu.
             let m = Media { position: 1_000, video, ..mk_media(true) };
             app.lyrics.insert(lyrics::track_key(&m).unwrap(), found.then(|| song.clone()));
             app.on(0, Msg::Event(Event::Media(Some(m))));
@@ -5231,7 +5047,6 @@ mod tests {
         app.on(1000, Msg::Event(Event::Wake));
         assert!(app.open.is_some());
 
-        // Bấm thêm trong bảng không đóng bảng. Đóng bằng Esc hoặc bấm ra ngoài.
         app.on(1100, Msg::Do(0, Action::PillClick));
         assert!(app.open.is_some());
         app.on(1200, Msg::Do(0, Action::Dismiss));
@@ -5246,7 +5061,6 @@ mod tests {
         app.on(100, Msg::Do(0, Action::PillEnter));
         app.on(400, Msg::Event(Event::Wake));
         assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&card));
-        // Bấm thì vẫn mở bảng chính.
         app.on(500, Msg::Do(0, Action::PillClick));
         assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Home)));
     }
@@ -5276,7 +5090,6 @@ mod tests {
         assert_eq!(seeks(&app.on(1_000, Msg::Do(0, Action::Seek(250)))), [0; 0]);
         assert_eq!(app.media.as_ref().unwrap().position, 30_000);
         assert_eq!(seeks(&app.on(1_100, Msg::Do(0, Action::Seek(500)))), [0; 0], "còn đang kéo thì chưa gửi");
-        // App nhạc báo số cũ giữa lúc kéo: thanh không nhảy lùi.
         app.on(1_150, Msg::Event(Event::Media(Some(Media { position: 1_150, at: 1_150, ..mk_media(true) }))));
         assert_eq!(app.media.as_ref().unwrap().position, 60_050);
         assert!(app.seeking());
@@ -5284,11 +5097,9 @@ mod tests {
         assert!(!app.seeking());
         app.on(1_300, Msg::Event(Event::Media(Some(Media { position: 1_300, at: 1_300, ..mk_media(true) }))));
         assert_eq!(app.media.as_ref().unwrap().position, 60_100);
-        // Hết lúc chờ thì tin app nhạc.
         app.on(3_000, Msg::Event(Event::Media(Some(Media { position: 58_000, at: 3_000, ..mk_media(true) }))));
         assert_eq!(app.media.as_ref().unwrap().position, 58_000);
 
-        // Đổi bài giữa lúc kéo thì thôi, app không cho tua thì không làm gì.
         app.on(4_000, Msg::Do(0, Action::Seek(900)));
         app.on(4_050, Msg::Event(Event::Media(Some(Media { title: "Bài khác".into(), ..mk_media(true) }))));
         assert_eq!(seeks(&app.on(4_500, Msg::Event(Event::Wake))), [0; 0]);
@@ -5311,7 +5122,6 @@ mod tests {
         app.on(5_000, wake.clone());
         assert!(app.tucked, "hết 5 giây thì thu vào mép");
 
-        // Đang phát nhạc thì ở lại tới khi nhạc dừng.
         app.on(5_100, Msg::Event(Event::Media(Some(mk_media(true)))));
         app.on(5_900, wake.clone());
         assert!(!app.tucked && app.state.tuck_at.is_none());
@@ -5320,7 +5130,6 @@ mod tests {
         app.on(10_950, wake.clone());
         assert!(app.tucked, "nhạc dừng thì thu vào như thường");
 
-        // Tắt trong Cài đặt: bài mới thì hiện ra, cùng bài mà app nhạc báo lại vị trí thì thôi.
         app.config.pill.stay_for_music = false;
         app.on(11_000, Msg::Event(Event::Media(Some(mk_media(true)))));
         assert!(!app.tucked);
@@ -5329,7 +5138,6 @@ mod tests {
         app.on(17_000, Msg::Event(Event::Media(Some(Media { position: 40_000, at: 17_000, ..mk_media(true) }))));
         assert!(app.tucked);
 
-        // Tin đang hiện thì ở lại, hết tin rồi mới đếm.
         app.on(20_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Chào bạn"))));
         assert!(!app.tucked);
         app.on(25_500, wake.clone());
@@ -5338,7 +5146,6 @@ mod tests {
         app.on(31_000, wake.clone());
         assert!(app.tucked);
 
-        // Chạm mép: hiện pill ngay, ở lại lâu hơn mới bung bảng, rời đi thì lại thu vào.
         app.on(40_000, Msg::Do(0, Action::PillEnter));
         assert!(!app.tucked);
         app.on(40_300, wake.clone());
@@ -5349,12 +5156,10 @@ mod tests {
         app.on(45_400, wake.clone());
         assert!(app.tucked);
 
-        // Đổi dáng thì hiện ra cho thấy.
         app.config.pill.shape = crate::config::Shape::Notch;
         app.on(46_000, wake.clone());
         assert!(!app.tucked);
 
-        // Có chỗ riêng, hoặc về nằm giữa thanh, thì luôn hiện.
         app.config.pill.reserve_space = true;
         app.on(50_000, wake.clone());
         app.on(70_000, wake.clone());
@@ -5459,7 +5264,6 @@ mod tests {
         app.on(5_000, wake.clone());
         assert!(app.pill_tucked(0));
 
-        // Lướt qua mép thì thanh không bật ra, dừng lại ở mép mới hiện, và chỉ trên màn hình đó.
         let fx = app.on(6_000, Msg::Do(0, Action::BarNear(true)));
         assert!(wakes(&fx).contains(&Some(6_200)));
         app.on(6_100, Msg::Do(0, Action::BarNear(false)));
@@ -5470,7 +5274,6 @@ mod tests {
         assert!(!app.bar_tucked(0) && app.bar_tucked(1));
         assert!(!app.pill_tucked(0) && app.pill_tucked(1), "pill nằm giữa thanh thì hiện cùng thanh");
 
-        // Sang pill: tin vào pill tới trước tin rời thanh, thanh vẫn ở lại.
         app.on(8_000, Msg::Do(0, Action::PillEnter));
         app.on(8_001, Msg::Do(0, Action::BarNear(false)));
         app.on(9_500, wake.clone());
@@ -5482,7 +5285,6 @@ mod tests {
         app.on(10_700, wake.clone());
         assert!(app.bar_tucked(0) && app.pill_tucked(0), "thanh và pill đi cùng lúc");
 
-        // Mở thẻ bằng phím: thanh hiện ngay và ở lại tới khi đóng.
         app.on(20_000, Msg::Do(1, Action::Open(Place::Card(Card::Quota))));
         assert!(!app.bar_tucked(1) && app.bar_tucked(0));
         app.on(29_000, wake.clone());
@@ -5491,12 +5293,10 @@ mod tests {
         app.on(30_700, wake.clone());
         assert!(app.bar_tucked(1));
 
-        // Đang phát nhạc thì pill ở lại dù thanh đã đi.
         app.on(40_000, Msg::Event(Event::Media(Some(mk_media(true)))));
         app.on(60_000, wake.clone());
         assert!(app.bar_tucked(0) && !app.pill_tucked(0));
 
-        // Bấm vào mép thì khỏi chờ. App toàn màn hình thì không còn nhớ chuột đang ở đó.
         app.on(61_000, Msg::Do(0, Action::BarShow));
         assert!(!app.bar_tucked(0));
         app.on(62_000, Msg::Event(Event::Fullscreen(0, true)));
@@ -5504,7 +5304,6 @@ mod tests {
         app.on(64_000, Msg::Event(Event::Fullscreen(0, false)));
         assert!(app.bar_tucked(0));
 
-        // Đổi cài đặt của thanh thì thanh hiện ra cho thấy. Tắt tự ẩn thì luôn hiện.
         let mut cfg = app.config.clone();
         cfg.bar.position = crate::config::Edge::Bottom;
         app.on(70_000, Msg::Event(Event::Config(Box::new(cfg.clone()))));
@@ -5523,7 +5322,6 @@ mod tests {
         app.on(0, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Chào bạn"))));
         assert!(matches!(app.pill, Pill::Notice(_)));
 
-        // Rê chuột khi còn 500 ms -> không mở bảng và dừng đếm.
         let fx = app.on(5_500, Msg::Do(0, Action::PillEnter));
         assert!(!wakes(&fx).contains(&Some(5_750)));
         app.on(5_750, Msg::Event(Event::Wake));
@@ -5533,7 +5331,6 @@ mod tests {
         app.on(10_000, Msg::Event(Event::Wake));
         assert!(matches!(app.pill, Pill::Notice(_)));
 
-        // Rời chuột ở 10_000 -> còn ít nhất 1 giây (tới 11_000).
         let fx = app.on(10_000, Msg::Do(0, Action::PillLeave));
         assert_eq!(wakes(&fx), vec![Some(11_000)]);
         app.on(10_999, Msg::Event(Event::Wake));
@@ -5541,7 +5338,6 @@ mod tests {
         app.on(11_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Date);
 
-        // Còn nhiều hơn 1 giây (4 giây) -> giữ đủ 4 giây sau khi rời.
         app.on(20_000, Msg::Event(Event::Notice(mk_notice(2, "Discord", "Minh", "Tin 2"))));
         app.on(22_000, Msg::Do(0, Action::PillEnter));
         app.on(25_000, Msg::Do(0, Action::PillLeave));
@@ -5550,8 +5346,6 @@ mod tests {
         app.on(29_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Date);
     }
-
-    // ---- Ưu tiên pill ----
 
     #[test]
     fn replacement_notice_cancels_stale_reply() {
@@ -5633,15 +5427,12 @@ mod tests {
         let mut app = mk_app();
         app.on(0, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Running, 10_000, false)]))));
 
-        // Notice (mục 5, 6 giây) ở 0.
         app.on(0, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Xin chào"))));
         assert!(matches!(app.pill, Pill::Notice(_)));
 
-        // Ở 2_000 (còn 4 giây), AgentDone (mục 4, 6 giây) đến -> thay ngay.
         app.on(2_000, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Done, 10_002, false)]))));
         assert!(matches!(app.pill, Pill::AgentDone(_)));
 
-        // Hết 6 giây ở 8_000 -> Notice quay lại với đúng 4 giây còn lại (tới 12_000).
         app.on(8_000, Msg::Event(Event::Wake));
         assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 1));
         app.on(11_999, Msg::Event(Event::Wake));
@@ -5649,7 +5440,6 @@ mod tests {
         app.on(12_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Date);
 
-        // Bằng ưu tiên -> xếp hàng.
         app.on(20_000, Msg::Event(Event::Notice(mk_notice(10, "Discord", "A", "Một"))));
         app.on(21_000, Msg::Event(Event::Notice(mk_notice(11, "Discord", "B", "Hai"))));
         assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 10));
@@ -5658,7 +5448,6 @@ mod tests {
         app.on(32_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Date);
 
-        // Thấp hơn và chờ quá 30 giây -> bị bỏ.
         app.on(40_000, Msg::Event(Event::Notice(mk_notice(20, "Google", "Mã", "Mã xác minh của bạn là 482913"))));
         assert!(matches!(app.pill, Pill::Code { .. }));
         app.on(41_000, Msg::Event(Event::Notice(mk_notice(21, "Discord", "C", "Chờ quá lâu"))));
@@ -5672,27 +5461,22 @@ mod tests {
         app.on(1_000, Msg::Event(Event::Notice(mk_notice(1, "Google", "Đăng nhập", "Mã xác minh của bạn là 482913"))));
         assert_eq!(app.pill, Pill::Code { app: "Google".into(), code: "482913".into(), ends: 61_000 });
 
-        // Mã thứ 2 đến ở 10_000 -> hết hạn tuyệt đối lúc 70_000.
         app.on(10_000, Msg::Event(Event::Notice(mk_notice(2, "GitHub", "Login", "OTP: 7391"))));
         assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "482913"));
 
-        // App khác đang giữ clipboard -> báo lỗi rồi hiện lại đúng mã đó.
         let fx = app.on(18_000, Msg::Do(0, Action::PillClick));
         assert!(fx.contains(&Effect::CopyText("482913".into())));
         assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "482913"));
         app.on(18_000, Msg::Event(Event::Copied("482913".into(), false)));
         assert_eq!(app.pill, Pill::Said("Chưa chép được, bấm lại".into()));
-        // Bấm lại ngay lúc đang báo lỗi cũng phải chép, không mở bảng.
         let fx = app.on(18_100, Msg::Do(0, Action::PillClick));
         assert!(fx.contains(&Effect::CopyText("482913".into())));
         assert_eq!(app.open, None);
         app.on(19_300, Msg::Event(Event::Wake));
         assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "482913"));
 
-        // Bấm chép mã đầu ở 20_000 -> CopyText + "Đã chép mã" 1,3 giây.
         let fx = app.on(20_000, Msg::Do(0, Action::PillClick));
         assert!(fx.contains(&Effect::CopyText("482913".into())));
-        // Kết quả của một mã khác không được làm mất mã đang hiện.
         app.on(20_000, Msg::Event(Event::Copied("000000".into(), true)));
         assert_eq!(app.state.pill.code(), Some("482913"));
         app.on(20_000, Msg::Event(Event::Copied("482913".into(), true)));
@@ -5701,7 +5485,6 @@ mod tests {
         app.on(21_299, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Said("Đã chép mã".into()));
 
-        // Hết 1,3 giây -> hiện mã thứ 2 với mốc tuyệt đối 70_000 (không phải 21_300 + 60_000).
         app.on(21_300, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Code { app: "GitHub".into(), code: "7391".into(), ends: 70_000 });
 
@@ -5744,7 +5527,6 @@ mod tests {
             at,
         };
 
-        // 1. Phone Link tới trước, app trên máy tới sau (khác khoảng trắng thừa): chỉ hiện 1 tin trên pill, danh sách giữ app trên máy.
         app.on(1_000, Msg::Event(Event::Notice(pl(1, "Minh  ", "Đi  ăn\nkhông?", 10_000))));
         assert!(matches!(&app.pill, Pill::Notice(n) if n.id == 1));
         app.on(8_000, Msg::Event(Event::Wake));
@@ -5756,7 +5538,6 @@ mod tests {
         assert_eq!(app.notices[0].id, 2, "danh sách phải giữ bản của app trên máy");
         assert_eq!(app.notices[0].app, "Zalo");
 
-        // 2. App trên máy tới trước, Phone Link tới sau (trong 10 phút): bỏ qua Phone Link, vẫn giữ app trên máy.
         app.on(20_000, Msg::Event(Event::Notice(desk(3, "Telegram", "Lan", "Gửi file nhé", 10_020))));
         assert!(matches!(&app.pill, Pill::Notice(n) if n.id == 3));
         app.on(27_000, Msg::Event(Event::Wake));
@@ -5765,16 +5546,13 @@ mod tests {
         assert_eq!(app.notices.iter().filter(|n| n.title.trim() == "Lan").count(), 1);
         assert!(app.notices.iter().any(|n| n.id == 3));
 
-        // 3. Phone Link gửi lại cùng tin sau hơn 10 phút (601 giây): được tính là tin mới.
         app.on(30_000, Msg::Event(Event::Notice(pl(5, "Lan", "Gửi file nhé", 10_621))));
         assert!(matches!(&app.pill, Pill::Notice(n) if n.id == 5));
         app.on(37_000, Msg::Event(Event::Wake));
 
-        // 4. Phone Link tự gửi lại chính nó trong 10 phút: chỉ hiện một.
         app.on(38_000, Msg::Event(Event::Notice(pl(6, "Lan", "Gửi  file\nnhé", 10_700))));
         assert_eq!(app.pill, Pill::Date);
 
-        // 5. App khác (không phải Phone Link) gửi 2 tin giống hệt nhau: vẫn hiện đủ cả 2.
         app.on(40_000, Msg::Event(Event::Notice(desk(7, "Discord", "Hùng", "OK", 10_710))));
         assert!(matches!(&app.pill, Pill::Notice(n) if n.id == 7));
         app.on(47_000, Msg::Event(Event::Wake));
@@ -5782,7 +5560,6 @@ mod tests {
         assert!(matches!(&app.pill, Pill::Notice(n) if n.id == 8));
         assert_eq!(app.notices.iter().filter(|n| n.app == "Discord" && n.body == "OK").count(), 2);
 
-        // 6. Event::Notices cũng khử trùng Phone Link và ưu tiên app trên máy.
         app.on(
             50_000,
             Msg::Event(Event::Notices(vec![
@@ -5818,19 +5595,16 @@ mod tests {
         let mut app = mk_app();
         let dl = |bytes, speed| ActiveDownload { name: "ubuntu.iso".into(), bytes, speed };
 
-        // 1. Không có nhạc: đang tải hiện trên pill lâu hơn 5 giây vẫn giữ.
         app.on(1_000, Msg::Event(Event::Downloads(vec![dl(10_000_000, 2_000_000)])));
         assert!(matches!(&app.pill, Pill::Download(list) if list.len() == 1));
         app.on(10_000, Msg::Event(Event::Wake));
         assert!(matches!(&app.pill, Pill::Download(_)));
 
-        // Tin quan trọng hơn (mã đăng nhập, thông báo) đứng trước đang tải.
         app.on(11_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "An", "Tin mới"))));
         assert!(matches!(&app.pill, Pill::Notice(_)));
         app.on(17_000, Msg::Event(Event::Wake));
         assert!(matches!(&app.pill, Pill::Download(_)), "hết thông báo thì quay về đang tải");
 
-        // Xong tải: dừng danh sách đang tải, báo tải xong, bấm vào thì mở thư mục chọn sẵn file.
         app.on(18_000, Msg::Event(Event::Downloads(vec![])));
         app.on(
             18_000,
@@ -5844,7 +5618,6 @@ mod tests {
         assert!(fx.contains(&Effect::RevealFile(r"C:\Users\u\Downloads\ubuntu.iso".into())));
         assert_eq!(app.pill, Pill::Date);
 
-        // 2. Đang phát nhạc: file mới tải đứng trước nhạc đúng 5 giây đầu rồi nhường nhạc.
         let media = mk_media(true);
         app.on(30_000, Msg::Event(Event::Media(Some(media.clone()))));
         assert_eq!(app.pill, Pill::Media(media.clone()));
@@ -5857,7 +5630,6 @@ mod tests {
         app.on(36_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Media(media));
 
-        // 3. Tắt `download_notices`: không hiện tải file hay tải xong.
         let mut cfg = app.config.clone();
         cfg.pill.download_notices = false;
         app.on(40_000, Msg::Event(Event::Config(Box::new(cfg))));
@@ -5876,7 +5648,6 @@ mod tests {
         let mut app = mk_app();
         app.on(0, Msg::Do(0, Action::Open(Place::Card(Card::Machine(Tab::Gpu)))));
         assert!(app.on(1_000, Msg::Event(Event::Away(true))).contains(&Effect::WatchDetail(None)));
-        // Đổi thẻ lúc đang khoá máy cũng không được đọc.
         let fx = app.on(1_500, Msg::Do(0, Action::Open(Place::Card(Card::Machine(Tab::Ram)))));
         assert!(fx.contains(&Effect::WatchDetail(None)));
         assert!(app.on(2_000, Msg::Event(Event::Away(false))).contains(&Effect::WatchDetail(Some(Tab::Ram))));
@@ -5895,7 +5666,6 @@ mod tests {
         app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 10)));
         assert!(matches!(app.pill, Pill::Timer(Timer { kind: TimerKind::Focus, .. })));
 
-        // Mục 5 (Notice) và mục 4 (AgentDone) bị bỏ ngay.
         app.on(1_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Ping"))));
         assert!(matches!(app.pill, Pill::Timer(_)));
         app.on(2_000, Msg::Event(Event::Agents(Some(vec![
@@ -5904,7 +5674,6 @@ mod tests {
         ]))));
         assert!(matches!(app.pill, Pill::Timer(_)));
 
-        // Mục 3 (AgentWaiting) vẫn hiện.
         app.on(3_000, Msg::Event(Event::Agents(Some(vec![
             mk_agent("a", AgentState::Done, 10_002, false),
             mk_agent("b", AgentState::WaitingCommand, 10_003, false),
@@ -5913,7 +5682,6 @@ mod tests {
         app.on(13_000, Msg::Event(Event::Wake));
         assert!(matches!(app.pill, Pill::Timer(_)));
 
-        // Mục 1 (Code) vẫn hiện.
         app.on(14_000, Msg::Event(Event::Notice(mk_notice(2, "Google", "", "OTP: 7391"))));
         assert!(matches!(app.pill, Pill::Code { .. }));
         app.on(15_000, Msg::Do(0, Action::PillClick));
@@ -5921,11 +5689,9 @@ mod tests {
         app.on(16_300, Msg::Event(Event::Wake));
         assert!(matches!(app.pill, Pill::Timer(_)));
 
-        // Dừng phiên tập trung -> không dồn mục 4, 5 đã bị bỏ.
         app.on(20_000, Msg::Do(0, Action::StopTimer));
         assert_eq!(app.pill, Pill::Date);
 
-        // Mục 2 (TimeUp) của phiên tập trung vẫn hiện.
         app.on(30_000, Msg::Do(0, Action::StartTimer(TimerKind::Focus, 1)));
         app.on(90_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::TimeUp(TimerKind::Focus));
@@ -5946,7 +5712,6 @@ mod tests {
         app.on(2_300, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Media(media.clone()));
 
-        // Bảng đang mở -> không hiện Pill::Volume.
         app.on(3_000, Msg::Do(0, Action::Open(Place::Panel(Page::Home))));
         let fx = app.on(3_100, Msg::Do(0, Action::Scroll(1)));
         assert!(fx.contains(&Effect::SetVolume(54)));
@@ -5968,8 +5733,6 @@ mod tests {
         app.on(300, Msg::Event(Event::Media(None)));
         assert_eq!(app.pill, Pill::Date);
     }
-
-    // ---- Agent ----
 
     #[test]
     fn agent_newly_waiting_shows_10s_and_keeps_waiting_dot() {
@@ -6019,7 +5782,6 @@ mod tests {
             ]))),
         );
 
-        // Thread con chờ duyệt -> báo trên pill.
         app.on(
             1_000,
             Msg::Event(Event::Agents(Some(vec![
@@ -6032,7 +5794,6 @@ mod tests {
         app.on(11_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::Date);
 
-        // Thread con xong -> không báo AgentDone, nhưng vẫn RefreshQuota(AgentFinished).
         let fx = app.on(
             12_000,
             Msg::Event(Event::Agents(Some(vec![
@@ -6044,7 +5805,6 @@ mod tests {
         assert_eq!(app.pill, Pill::Date);
         assert!(fx.contains(&Effect::RefreshQuota(Why::AgentFinished)));
 
-        // Thread chính lỗi -> báo AgentDone + RefreshQuota(AgentFinished).
         let fx = app.on(
             13_000,
             Msg::Event(Event::Agents(Some(vec![
@@ -6056,7 +5816,6 @@ mod tests {
         assert!(matches!(app.pill, Pill::AgentDone(ref a) if a.id == "main1"));
         assert!(fx.contains(&Effect::RefreshQuota(Why::AgentFinished)));
 
-        // Thread chính xong -> báo AgentDone + RefreshQuota(AgentFinished).
         app.on(19_000, Msg::Event(Event::Wake));
         let fx = app.on(
             20_000,
@@ -6072,7 +5831,7 @@ mod tests {
 
     #[test]
     fn agent_list_filters_30min_sorts_waiting_first_and_limits_to_5() {
-        let mut app = mk_app(); // unix = 10_000
+        let mut app = mk_app();
         app.on(
             0,
             Msg::Event(Event::Agents(Some(vec![
@@ -6090,8 +5849,6 @@ mod tests {
         assert_eq!(ids, vec!["wait2", "wait1", "run2", "run1", "fail_recent"]);
     }
 
-    // ---- Thông báo ----
-
     #[test]
     fn notice_filters_ignored_apps_t3code_and_promotes_otp_to_priority_1() {
         let mut cfg = Config::default();
@@ -6106,13 +5863,11 @@ mod tests {
         app.on(200, Msg::Event(Event::Notice(mk_notice(2, "T3 Code Nightly", "Agent", "Xong rồi"))));
         assert_eq!(app.pill, Pill::Date);
 
-        // Thông báo thường rồi tới thông báo có mã -> mã đè ngay (mục 1).
         app.on(300, Msg::Event(Event::Notice(mk_notice(3, "Discord", "Minh", "Hẹn 7 giờ"))));
         assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 3));
         app.on(400, Msg::Event(Event::Notice(mk_notice(4, "Google", "Xác minh", "OTP: 7391"))));
         assert!(matches!(app.pill, Pill::Code { ref code, .. } if code == "7391"));
 
-        // Tắt T3 Code thì thông báo "T3 Code" hiện bình thường.
         let mut cfg2 = Config::default();
         cfg2.t3code.enabled = false;
         let mut app2 = App::new(cfg2, Saved::default());
@@ -6121,11 +5876,9 @@ mod tests {
         assert!(matches!(app2.pill, Pill::Notice(ref n) if n.id == 5));
     }
 
-    // ---- Hẹn giờ ----
-
     #[test]
     fn timer_start_saves_wakes_per_second_only_when_visible_and_chimes_once() {
-        let mut app = mk_app(); // unix = 10_000 at now = 0
+        let mut app = mk_app();
         let fx = app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 10)));
         assert_eq!(
             app.saved.timer,
@@ -6133,33 +5886,27 @@ mod tests {
         );
         assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.timer == app.saved.timer)));
         assert!(matches!(app.pill, Pill::Timer(_)));
-        // Đang hiện trên pill -> hẹn mỗi giây (1_000).
         assert_eq!(wakes(&fx), vec![Some(1_000)]);
 
-        // Bị che bởi Notice (6 giây) và bảng đang đóng -> không hẹn mỗi giây, hẹn lúc hết Notice (7_000).
         let fx = app.on(1_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "A", "Che pill"))));
         assert_eq!(wakes(&fx), vec![Some(7_000)]);
 
-        // Nếu mở trang Hẹn giờ trong bảng dù pill bị che -> lại hẹn mỗi giây!
         let fx = app.on(2_000, Msg::Do(0, Action::Open(Place::Panel(Page::Timer))));
         assert_eq!(wakes(&fx), vec![Some(3_000)]);
         app.on(2_500, Msg::Do(0, Action::Dismiss));
 
-        // Tới giờ (600_000 ms) -> TimeUp + Chime đúng một lần.
         let fx = app.on(600_000, Msg::Event(Event::Wake));
         assert_eq!(app.pill, Pill::TimeUp(TimerKind::Timer));
         assert_eq!(app.saved.timer, None);
         assert_eq!(fx.iter().filter(|e| matches!(e, Effect::Chime)).count(), 1);
         assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.timer.is_none())));
 
-        // Wake thừa sau đó không kêu lần hai.
         let fx = app.on(601_000, Msg::Event(Event::Wake));
         assert!(!fx.contains(&Effect::Chime));
     }
 
     #[test]
     fn timer_overdue_over_60s_on_resume_drops_no_chime_and_clock_jump_3h_chimes_once() {
-        // Mở máy lại với timer đã quá giờ hơn 60 giây -> bỏ hẹn giờ, không kêu.
         let saved = Saved {
             timer: Some(Timer { kind: TimerKind::Timer, ends_at: 10_000, total: 600 }),
             ..Default::default()
@@ -6171,17 +5918,15 @@ mod tests {
         assert!(!fx.contains(&Effect::Chime));
         assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.timer.is_none())));
 
-        // Ngủ quên quá 60 giây lúc đang chạy -> bỏ hẹn giờ, không kêu.
         let mut app_sleep = mk_app();
-        app_sleep.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 10))); // ends_at = 10_600
+        app_sleep.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 10)));
         let fx = app_sleep.on(700_000, Msg::Event(Event::Clock(mk_clock(10_700))));
         assert_eq!(app_sleep.saved.timer, None);
         assert_eq!(app_sleep.pill, Pill::Date);
         assert!(!fx.contains(&Effect::Chime));
 
-        // Đồng hồ hệ thống nhảy tới 3 giờ -> kêu đúng một lần.
         let mut app_jump = mk_app();
-        app_jump.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 10))); // ends_at = 10_600
+        app_jump.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 10)));
         let fx = app_jump.on(5_000, Msg::Event(Event::Clock(mk_clock(10_000 + 3 * 3600))));
         assert_eq!(app_jump.pill, Pill::TimeUp(TimerKind::Timer));
         assert_eq!(app_jump.saved.timer, None);
@@ -6190,8 +5935,6 @@ mod tests {
         let fx2 = app_jump.on(6_000, Msg::Event(Event::Wake));
         assert!(!fx2.contains(&Effect::Chime));
     }
-
-    // ---- Ứng dụng ----
 
     #[test]
     fn bar_labels_split_windows_without_losing_a_pin() {
@@ -6242,7 +5985,6 @@ mod tests {
         assert_eq!(app.open, None);
     }
 
-    /// Bấm dồn dập: danh sách cửa sổ chưa kịp cập nhật thì mỗi cú bấm vẫn phải đảo chiều, không bị nuốt.
     #[test]
     fn quick_clicks_always_toggle() {
         let mut app = mk_app();
@@ -6251,12 +5993,9 @@ mod tests {
         let click = |app: &mut App, at, id: &str| app.on(at, Msg::Do(0, Action::AppClick(id.into())));
         assert_eq!(click(&mut app, 100, "a"), vec![Effect::Minimize(1)]);
         assert_eq!(click(&mut app, 180, "a"), vec![Effect::Activate(1)]);
-        // Tin cũ tới muộn, lúc cửa sổ còn đang thu nhỏ, không được làm sai cú bấm sau.
         app.on(200, list(false));
         assert_eq!(click(&mut app, 260, "a"), vec![Effect::Minimize(1)]);
-        // Sang app khác thì tính lại từ đầu.
         assert_eq!(click(&mut app, 320, "b"), vec![Effect::Activate(2)]);
-        // Đủ lâu thì tin theo danh sách thật.
         app.on(900, list(true));
         assert_eq!(click(&mut app, 2_000, "a"), vec![Effect::Minimize(1)]);
     }
@@ -6273,7 +6012,6 @@ mod tests {
         );
 
         assert_eq!(app.on(10, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(10)]);
-        // Giả lập Windows báo lại cửa sổ 10 vừa lên đầu.
         app.on(
             15,
             Msg::Event(Event::Apps(vec![mk_entry(
@@ -6292,7 +6030,6 @@ mod tests {
         assert_eq!(app.on(30, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(30)]);
         assert_eq!(app.on(40, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(10)]);
 
-        // Vượt danh sách -> không làm gì.
         assert!(app.on(50, Msg::Do(0, Action::Hot(Hot::Number(5)))).is_empty());
     }
 
@@ -6330,13 +6067,10 @@ mod tests {
                 mk_entry("new-app", vec![mk_win(4, false)]),
             ])),
         );
-        // `apps` giữ mọi app (kể cả app ẩn) để Alt+Tab vẫn thấy, bỏ app chưa ghim đang đóng.
         let all_ids: Vec<&str> = app.apps.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(all_ids, vec!["discord", "edge", "term", "code", "new-app"]);
-        // `bar_apps` lọc app ẩn và giữ đúng thứ tự trên thanh.
         let bar_ids: Vec<&str> = app.bar_apps().iter().map(|a| a.id.as_str()).collect();
         assert_eq!(bar_ids, vec!["discord", "term", "code", "new-app"]);
-        // Win+1 tới Win+4 theo đúng thứ tự đang thấy trên thanh (bỏ qua `edge` bị ẩn).
         assert_eq!(app.on(10, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(1)]);
         assert_eq!(app.on(20, Msg::Do(0, Action::Hot(Hot::Number(1)))), vec![Effect::Minimize(3)]);
         assert_eq!(app.on(30, Msg::Do(0, Action::Hot(Hot::Number(2)))), vec![Effect::Launch("code".into())]);
@@ -6362,7 +6096,6 @@ mod tests {
         }
         let step = |a: &mut App, id: &str, s| a.on(a.now + 10, Msg::Do(0, Action::AppSort(code(id), s)));
 
-        // Kéo app chưa ghim `discord` lên đầu hàng rồi thả: lưu `order`, không tự ghim.
         step(&mut app, "discord", Sorted::Start);
         let fx_move = step(&mut app, "discord", Sorted::Near(code("term"), false));
         assert!(fx_move.is_empty(), "chưa thả thì chưa ghi file");
@@ -6374,10 +6107,8 @@ mod tests {
             "code".into(),
         ]))));
         assert_eq!(app.config.apps.pinned, Some(vec!["term".into(), "code".into()]));
-        // Win+1 bây giờ mở `discord`.
         assert_eq!(app.on(100, Msg::Do(0, Action::Hot(Hot::Number(0)))), vec![Effect::Activate(3)]);
 
-        // Kéo ra khỏi hàng app rồi thả: về chỗ cũ, không bỏ ghim, không ghi file.
         step(&mut app, "term", Sorted::Start);
         step(&mut app, "term", Sorted::Near(code("code"), true));
         assert_eq!(ids(&app), ["discord", "code", "term"]);
@@ -6388,7 +6119,6 @@ mod tests {
         assert_eq!(ids(&app), ["discord", "term", "code"]);
         assert_eq!(app.config.apps.pinned, Some(vec!["term".into(), "code".into()]));
 
-        // Huỷ bằng Esc hoặc chuột phải: về chỗ cũ, không ghi file.
         step(&mut app, "code", Sorted::Start);
         step(&mut app, "code", Sorted::Near(code("discord"), false));
         assert_eq!(ids(&app), ["code", "discord", "term"]);
@@ -6407,7 +6137,6 @@ mod tests {
                 mk_entry(r"c:\windows\explorer.exe", vec![mk_win(20, false)]),
             ])),
         );
-        // Mở menu app -> hỏi ngay InspectAppMenu và hẹn sau 1 giây.
         let fx = app.on(1_000, Msg::Do(0, Action::Open(Place::Menu(Menu::App("vscode".into())))));
         assert!(fx.contains(&Effect::InspectAppMenu("vscode".into(), vec![10, 11])));
         assert_eq!(wakes(&fx), vec![Some(2_000)]);
@@ -6416,28 +6145,22 @@ mod tests {
         assert_eq!(app.menu_hung, vec![11]);
         assert!(!app.menu_no_kill);
 
-        // Sau 1 giây hỏi tiếp.
         let fx = app.on(2_000, Msg::Event(Event::Wake));
         assert!(fx.contains(&Effect::InspectAppMenu("vscode".into(), vec![10, 11])));
 
-        // Buộc tắt: bấm lần đầu đổi sang xác nhận trong 3 giây, chưa tắt.
         let fx = app.on(2_100, Msg::Do(0, Action::AppKill("vscode".into())));
         assert!(!fx.iter().any(|e| matches!(e, Effect::ForceKillApp(..))));
         assert_eq!(app.app_kill_confirm.as_deref(), Some("vscode"));
-        // Hết 3 giây -> huỷ xác nhận.
         app.on(5_100, Msg::Event(Event::Wake));
         assert_eq!(app.app_kill_confirm, None);
 
-        // Bấm 2 lần trong 3 giây -> gửi ForceKillApp và đóng menu.
         app.on(5_200, Msg::Do(0, Action::AppKill("vscode".into())));
         let fx = app.on(6_000, Msg::Do(0, Action::AppKill("vscode".into())));
         assert!(fx.contains(&Effect::ForceKillApp("vscode".into(), vec![10, 11])));
         assert_eq!(app.open, None);
-        // Đóng menu rồi thì không hỏi InspectAppMenu nữa.
         let fx = app.on(7_000, Msg::Event(Event::Wake));
         assert!(!fx.iter().any(|e| matches!(e, Effect::InspectAppMenu(..))));
 
-        // explorer.exe bị chặn buộc tắt.
         app.on(8_000, Msg::Do(0, Action::Open(Place::Menu(Menu::App(r"c:\windows\explorer.exe".into())))));
         assert!(app.menu_no_kill);
         let fx = app.on(8_100, Msg::Do(0, Action::AppKill(r"c:\windows\explorer.exe".into())));
@@ -6454,13 +6177,11 @@ mod tests {
         assert_eq!(app.apps[0].icon.as_ref(), Some(&pic));
         assert_eq!(app.config.apps.icons.get("vscode").map(String::as_str), Some("deadbeef.png"));
 
-        // Event::Icons từ Start cũng bị thay bằng icon riêng.
         let orig = Pic(std::sync::Arc::new(Bitmap { w: 2, h: 2, px: vec![1; 16] }));
         app.on(20, Msg::Do(0, Action::StartButton));
         app.on(25, Msg::Event(Event::Icons(vec![("vscode".into(), orig)])));
         assert_eq!(app.start.icons.get("vscode"), Some(&pic));
 
-        // Ẩn khỏi thanh: không còn trong bar_apps, nhưng Alt+Tab vẫn thấy.
         let fx = app.on(30, Msg::Do(0, Action::AppHide("vscode".into(), true)));
         assert!(fx.contains(&Effect::EditConfig(Edit::HiddenApps(vec!["vscode".into()]))));
         assert!(app.bar_apps().is_empty());
@@ -6468,7 +6189,6 @@ mod tests {
         app.on(40, Msg::Do(0, Action::Hot(Hot::Switch { back: false })));
         assert_eq!(app.switch.as_ref().map(|s| s.windows.clone()), Some(vec![10]));
 
-        // Về icon gốc -> xoá khỏi cấu hình và custom_icons.
         let fx = app.on(50, Msg::Do(0, Action::AppResetIcon("vscode".into())));
         assert!(fx.contains(&Effect::EditConfig(Edit::AppIcon("vscode".into(), None))));
         assert!(app.custom_icons.is_empty());
@@ -6495,7 +6215,6 @@ mod tests {
         );
         let keys = |a: &App| a.bar_items().into_iter().map(|i| i.slot_key()).collect::<Vec<_>>();
 
-        // Kéo `term` lên giữa `code`, giữ dưới 400 ms chưa bật vòng sáng; kéo qua mép thì đổi chỗ như việc 1.
         app.on(100, Msg::Do(0, Action::AppSort(code("term"), Sorted::Start)));
         app.on(110, Msg::Do(0, Action::AppSort(code("term"), Sorted::Over(code("code")))));
         app.on(509, Msg::Event(Event::Wake));
@@ -6503,14 +6222,12 @@ mod tests {
         app.on(510, Msg::Event(Event::Wake));
         assert_eq!(app.app_sorting.as_ref().and_then(|s| s.merge_target.as_deref()), Some("code"));
 
-        // Kéo qua mép phải trước khi thả: tắt vòng sáng và đổi chỗ thay vì gộp nhóm.
         app.on(520, Msg::Do(0, Action::AppSort(code("term"), Sorted::Near(code("code"), true))));
         assert_eq!(app.app_sorting.as_ref().and_then(|s| s.merge_target.as_deref()), None);
         assert_eq!(keys(&app), ["code", "term", "edge", "slack"]);
         app.on(530, Msg::Do(0, Action::AppSort(code("term"), Sorted::Cancel)));
         assert_eq!(keys(&app), ["term", "code", "edge", "slack"]);
 
-        // Giữ đủ 400 ms trên giữa `code` rồi thả -> tạo nhóm ["code", "term"] ở vị trí `code`.
         app.on(1_000, Msg::Do(0, Action::AppSort(code("term"), Sorted::Start)));
         app.on(1_010, Msg::Do(0, Action::AppSort(code("term"), Sorted::Over(code("code")))));
         app.on(1_410, Msg::Event(Event::Wake));
@@ -6519,7 +6236,6 @@ mod tests {
         assert_eq!(keys(&app), ["group:0", "edge", "slack"]);
         assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
 
-        // Kéo `slack` lên giữa nhóm `group:0`, giữ 400 ms rồi thả -> vào nhóm.
         app.on(2_000, Msg::Do(0, Action::AppSort(code("slack"), Sorted::Start)));
         app.on(2_010, Msg::Do(0, Action::AppSort(code("slack"), Sorted::Over(code(&group_key(0))))));
         app.on(2_410, Msg::Event(Event::Wake));
@@ -6529,7 +6245,6 @@ mod tests {
         assert_eq!(keys(&app), ["group:0", "edge"]);
         assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
 
-        // Kéo đổi chỗ chính nhóm `group:0` ra sau `edge`, rồi lưu và đọc lại file cấu hình.
         app.on(3_000, Msg::Do(0, Action::AppSort(code(&group_key(0)), Sorted::Start)));
         app.on(3_010, Msg::Do(0, Action::AppSort(code(&group_key(0)), Sorted::Near(code("edge"), true))));
         let fx = app.on(3_020, Msg::Do(0, Action::AppSort(code(&group_key(0)), Sorted::Drop)));
@@ -6547,7 +6262,6 @@ mod tests {
         app2.on(0, Msg::Event(Event::Apps(vec![mk_entry("term", vec![mk_win(1, false)]), mk_entry("code", vec![mk_win(2, false)])])));
         assert_eq!(keys(&app2), ["edge", "group:0"]);
 
-        // Mở hàng nhóm rồi kéo `slack` ra ngoài -> rời nhóm, nhóm còn 2 app.
         app.on(4_000, Msg::Do(0, Action::GroupClick(0)));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: true }));
         app.on(4_010, Msg::Do(0, Action::GroupAppSort(code("slack"), Sorted::Start)));
@@ -6557,7 +6271,6 @@ mod tests {
         assert_eq!(keys(&app), ["edge", "group:0", "slack"]);
         assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
 
-        // Bỏ tiếp `term` ra khỏi nhóm -> còn 1 app (`code`), nhóm tự tan!
         let fx = app.on(4_100, Msg::Do(0, Action::GroupRemoveApp(0, "term".into())));
         assert!(app.config.apps.groups.is_empty());
         assert_eq!(keys(&app), ["edge", "code", "term", "slack"]);
@@ -6583,19 +6296,16 @@ mod tests {
             ])),
         );
 
-        // Win+2 trỏ vào nhóm 0 -> mở hàng của nhóm; bấm lần nữa đóng.
         app.on(10, Msg::Do(0, Action::Hot(Hot::Number(1))));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: true }));
         app.on(20, Msg::Do(0, Action::Hot(Hot::Number(1))));
         assert_eq!(app.open, None);
-        // Win+Shift+số cũng đếm theo ô: ô 1 mở thêm cửa sổ của app lẻ, ô 2 là nhóm nên bung hàng.
         assert_eq!(app.on(22, Msg::Do(0, Action::Hot(Hot::NewWindow(0)))), vec![Effect::Launch("edge".into())]);
         app.on(24, Msg::Do(0, Action::Hot(Hot::NewWindow(1))));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Card(Card::Group(0)), held: true }));
         app.on(26, Msg::Do(0, Action::Hot(Hot::NewWindow(1))));
         assert_eq!(app.open, None);
 
-        // Đổi tên trong menu nhóm (Esc huỷ đổi tên trước khi đóng menu).
         app.on(30, Msg::Do(0, Action::Open(Place::Menu(Menu::Group(0)))));
         app.on(40, Msg::Do(0, Action::GroupRenameStart(0)));
         assert!(app.group_rename.is_some());
@@ -6611,12 +6321,10 @@ mod tests {
         assert_eq!(app.open, None);
         assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::AppGroups { .. }))));
 
-        // Mở tất cả: app đang mở được Activate, app đang đóng được Launch.
         let fx = app.on(100, Msg::Do(0, Action::GroupOpenAll(0)));
         assert!(fx.contains(&Effect::Activate(2)));
         assert!(fx.contains(&Effect::Launch("term".into())));
 
-        // Tách nhóm: giữ đúng vị trí của nhóm trong `order`.
         let fx = app.on(110, Msg::Do(0, Action::GroupUngroup(0)));
         assert!(app.config.apps.groups.is_empty());
         assert_eq!(app.config.apps.order, vec!["edge", "code", "term"]);
@@ -6638,7 +6346,6 @@ mod tests {
         let mut app = App::new(cfg, Saved::default());
         app.on(0, Msg::Event(Event::Installed(vec![installed("code"), installed("term"), installed("edge")])));
 
-        // Nhóm 0 còn 2 app đã cài -> vẫn là nhóm; nhóm 1 chỉ còn 1 app (`edge`) -> hiện thẳng như app lẻ.
         let items = app.bar_items();
         assert_eq!(items.len(), 2);
         match &items[0] {
@@ -6653,21 +6360,17 @@ mod tests {
             other => panic!("chỉ còn một app nên phải hiện như app lẻ: {other:?}"),
         }
 
-        // Mở tất cả trên nhóm 0 không được chạy `gone1`.
         let fx = app.on(10, Msg::Do(0, Action::GroupOpenAll(0)));
         assert!(fx.contains(&Effect::Launch("code".into())));
         assert!(fx.contains(&Effect::Launch("term".into())));
         assert!(!fx.contains(&Effect::Launch("gone1".into())));
 
-        // Thanh tự ẩn phải ở lại khi hàng của nhóm đang mở, kể cả khi chuột rời khỏi thanh quá thời gian ẩn.
         app.on(20, Msg::Do(0, Action::GroupClick(0)));
         assert_eq!(app.bar_up, Some(0));
         app.on(30, Msg::Do(0, Action::BarNear(false)));
         app.on(10_000, Msg::Event(Event::Wake));
         assert_eq!(app.bar_up, Some(0));
     }
-
-    // ---- Khay ----
 
     #[test]
     fn tray_updates_content_immediately_and_rebuilds_on_key_or_order_changes() {
@@ -6757,8 +6460,6 @@ mod tests {
         assert_eq!((ids(&app.tray_pinned), ids(&app.tray_hidden)), (vec![2, 3], vec![4, 1]));
     }
 
-    // ---- Nơi mở ----
-
     #[test]
     fn open_replaces_back_navigates_and_monitor_unplug_closes() {
         let mut app = mk_app();
@@ -6768,7 +6469,6 @@ mod tests {
         app.on(20, Msg::Do(0, Action::Back));
         assert_eq!(app.open, None);
 
-        // Mở nơi khác thay nơi cũ; Back từ Clean về Ram, Back từ Ram đóng.
         app.on(30, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
         app.on(40, Msg::Do(1, Action::Open(Place::Card(Card::Machine(Tab::Clean)))));
         assert_eq!(app.open, Some(Open { monitor: 1, place: Place::Card(Card::Machine(Tab::Clean)), held: true }));
@@ -6776,7 +6476,6 @@ mod tests {
         assert_eq!(app.open, Some(Open { monitor: 1, place: Place::Card(Card::Machine(Tab::Ram)), held: true }));
         assert!(fx.contains(&Effect::WatchDetail(Some(Tab::Ram))));
 
-        // Rút màn hình 1 khi đang mở trên màn hình 1 -> đóng và ngừng WatchDetail.
         let fx = app.on(
             60,
             Msg::Event(Event::Monitors(vec![MonitorInfo {
@@ -6804,7 +6503,7 @@ mod tests {
 
     #[test]
     fn quota_refreshes_on_card_opened_reset_passed_and_30min_idle() {
-        let mut app = mk_app(); // unix = 10_000 at now = 0
+        let mut app = mk_app();
 
         let fx = app.on(100, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
         assert!(fx.contains(&Effect::RefreshQuota(Why::CardOpened)));
@@ -6814,7 +6513,6 @@ mod tests {
         assert!(fx.contains(&Effect::RefreshQuota(Why::CardOpened)));
         app.on(400, Msg::Do(0, Action::Dismiss));
 
-        // resets_at vừa qua -> ResetPassed đúng một lần.
         let quota = Quota {
             tool: Tool::Claude,
             account: String::new(),
@@ -6832,12 +6530,9 @@ mod tests {
         let fx2 = app.on(61_000, Msg::Event(Event::Wake));
         assert!(!fx2.contains(&Effect::RefreshQuota(Why::ResetPassed)));
 
-        // 30 phút không có gì kể từ lần hỏi ở 60_000 -> Idle ở 1_860_000.
         let fx = app.on(60_000 + 30 * 60 * 1000, Msg::Event(Event::Wake));
         assert!(fx.contains(&Effect::RefreshQuota(Why::Idle)));
     }
-
-    // ---- Dọn RAM ----
 
     #[test]
     fn partial_clean_ends_running_without_just_done() {
@@ -6884,11 +6579,9 @@ mod tests {
         assert_eq!(app.cleaning, CleanState::Running);
         assert!(fx.contains(&Effect::Clean(expected_zones)));
 
-        // Đang chạy bấm nữa không gửi thêm.
         let fx = app.on(1_500, Msg::Do(0, Action::Clean));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Clean(_))));
 
-        // Xong -> JustDone 1,8 giây.
         let fx = app.on(5_000, Msg::Event(Event::Cleaned(Cleaned { at: 10_005, freed: 500, freed_after: None })));
         assert_eq!(app.cleaning, CleanState::JustDone);
         assert_eq!(wakes(&fx), vec![Some(6_800)]);
@@ -6907,11 +6600,9 @@ mod tests {
         let mut app = App::new(cfg, Saved::default());
         app.on(0, Msg::Event(Event::Clock(mk_clock(10_000))));
 
-        // 90% chưa dọn.
         let fx = app.on(1_000, Msg::Event(Event::Sample(mk_ram(90))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Clean(_))));
 
-        // 91% -> dọn, bỏ vùng 4 và 5.
         let fx = app.on(2_000, Msg::Event(Event::Sample(mk_ram(91))));
         let expected = vec![
             Zone::AppMemory,
@@ -6927,44 +6618,35 @@ mod tests {
         app.on(3_000, Msg::Event(Event::Cleaned(Cleaned { at: 10_003, freed: 100, freed_after: None })));
         app.on(5_000, Msg::Event(Event::Wake));
 
-        // Chưa đủ 10 phút -> không dọn.
         let fx = app.on(500_000, Msg::Event(Event::Sample(mk_ram(95))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Clean(_))));
 
-        // Đủ 10 phút kể từ 2_000 -> dọn lại.
         let fx = app.on(602_000, Msg::Event(Event::Sample(mk_ram(95))));
         assert!(fx.contains(&Effect::Clean(expected)));
     }
-
-    // ---- Vắng mặt ----
 
     #[test]
     fn away_and_fullscreen_suppress_quota_but_timer_still_chimes_once() {
         let mut app = mk_app();
         app.on(0, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Running, 10_000, false)]))));
-        app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 1))); // ends_at = 10_060
+        app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 1)));
         app.on(1_000, Msg::Event(Event::Away(true)));
 
-        // Không RefreshQuota khi Away.
         let fx = app.on(2_000, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(_))));
         let fx = app.on(3_000, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Done, 10_003, false)]))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(_))));
 
-        // Hẹn giờ vẫn chạy và vẫn kêu đúng lúc, vì người dùng đã đặt.
         let fx = app.on(60_000, Msg::Event(Event::Wake));
         assert_eq!(app.saved.timer, None);
         assert!(fx.contains(&Effect::Chime));
 
-        // 30 phút lúc Away -> không Idle RefreshQuota.
         let fx = app.on(1_900_000, Msg::Event(Event::Wake));
         assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(_))));
 
-        // Quay lại -> không Chime bù.
         let fx = app.on(1_901_000, Msg::Event(Event::Away(false)));
         assert!(!fx.contains(&Effect::Chime));
 
-        // Toàn màn hình: không tự hỏi hạn mức, hẹn giờ vẫn kêu một lần.
         let mut app2 = mk_app();
         app2.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 1)));
         app2.on(1_000, Msg::Event(Event::Fullscreen(0, true)));
@@ -6975,12 +6657,9 @@ mod tests {
         assert!(!fx.contains(&Effect::Chime));
         let fx = app2.on(1_900_000, Msg::Event(Event::Fullscreen(0, true)));
         assert!(!fx.iter().any(|e| matches!(e, Effect::RefreshQuota(_))));
-        // Tự mở thẻ thì vẫn hỏi.
         let fx = app2.on(1_900_100, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
         assert!(fx.contains(&Effect::RefreshQuota(Why::CardOpened)));
     }
-
-    // ---- Âm lượng ----
 
     #[test]
     fn bar_wheel_routes_and_respects_modifiers() {
@@ -7022,19 +6701,15 @@ mod tests {
         assert!(fx.contains(&Effect::SetVolume(100)));
     }
 
-    // ---- Mốc hẹn ----
-
     #[test]
     fn wake_emitted_only_when_earliest_changes_and_handles_extra_wake() {
         let mut app = mk_app();
         let fx = app.on(0, Msg::Do(0, Action::PillEnter));
         assert_eq!(wakes(&fx), vec![Some(250)]);
 
-        // Sự kiện khác không làm đổi mốc 250 -> không trả Wake.
         let fx = app.on(50, Msg::Event(Event::Sample(mk_ram(30))));
         assert!(wakes(&fx).is_empty());
 
-        // Wake thừa khi không có việc cần làm lúc Away -> không lỗi, không hẹn lại.
         let mut app2 = mk_app();
         app2.on(0, Msg::Event(Event::Away(true)));
         let fx = app2.on(100, Msg::Event(Event::Wake));
@@ -7045,7 +6720,6 @@ mod tests {
     fn todos_zones_app_pin_config_error_and_sample_app() {
         let mut app = mk_app();
 
-        // Việc cần làm.
         let fx = app.on(10, Msg::Do(0, Action::TodoAdd("  Viết test  ".into())));
         assert_eq!(app.saved.todos, vec![Todo { id: 1, text: "Viết test".into(), done: false }]);
         assert!(fx.iter().any(|e| matches!(e, Effect::Save(_))));
@@ -7054,7 +6728,6 @@ mod tests {
         app.on(30, Msg::Do(0, Action::TodoRemove(1)));
         assert!(app.saved.todos.is_empty());
 
-        // Đổi vùng dọn RAM và tự dọn.
         let fx = app.on(40, Msg::Do(0, Action::ZoneToggle(Zone::Modified)));
         assert!(app.config.ram.zones.contains(&4));
         assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::CleanZones(_)))));
@@ -7062,7 +6735,6 @@ mod tests {
         assert!(app.config.ram.auto);
         assert!(fx.contains(&Effect::EditConfig(Edit::AutoClean(true))));
 
-        // Ghim / bỏ ghim app.
         let fx = app.on(60, Msg::Do(0, Action::AppPin("code".into(), true)));
         assert!(fx.contains(&Effect::EditConfig(Edit::PinnedApps(vec!["code".into()]))));
         assert_eq!(app.apps.len(), 1);
@@ -7070,12 +6742,10 @@ mod tests {
         assert!(fx.contains(&Effect::EditConfig(Edit::PinnedApps(vec![]))));
         assert!(app.apps.is_empty());
 
-        // File cấu hình sai giữ cấu hình cũ và báo trên pill.
         app.on(80, Msg::Event(Event::ConfigError("dòng 12".into())));
         assert!(matches!(app.pill, Pill::Said(ref s) if s.contains("dòng 12")));
         assert!(app.config.ram.auto);
 
-        // Dữ liệu mẫu dựng được với cấu trúc App mới.
         let pic = |_name: &str| Pic(std::sync::Arc::new(Bitmap { w: 1, h: 1, px: vec![0, 0, 0, 255] }));
         let sample = crate::sample::app(&pic);
         assert_eq!(sample.clock.unix, crate::sample::NOW);
@@ -7085,20 +6755,17 @@ mod tests {
     #[test]
     fn hover_code_pause_news_during_hover_wait_and_news_clicks() {
         let mut app = mk_app();
-        // Rê chuột vào pill lúc đang chờ 250 ms mà có tin mới -> huỷ mở bảng.
         app.on(0, Msg::Do(0, Action::PillEnter));
         app.on(100, Msg::Event(Event::Notice(mk_notice(1, "Discord", "A", "Tin tới"))));
         app.on(250, Msg::Event(Event::Wake));
         assert_eq!(app.open, None);
         assert!(matches!(app.pill, Pill::Notice(ref n) if n.id == 1));
 
-        // Bấm vào Pill::Notice -> OpenNotice và xoá khỏi danh sách.
         let fx = app.on(300, Msg::Do(0, Action::PillClick));
         assert!(fx.contains(&Effect::OpenNotice(1)));
         assert!(app.notices.is_empty());
         assert_eq!(app.pill, Pill::Date);
 
-        // Rê chuột giữ Pill::Code không bị biến mất dưới con trỏ, rời ra còn ít nhất 1 giây.
         app.on(1_000, Msg::Event(Event::Notice(mk_notice(2, "Google", "", "OTP: 7391"))));
         app.on(60_500, Msg::Do(0, Action::PillEnter));
         app.on(62_000, Msg::Event(Event::Wake));
@@ -7113,15 +6780,12 @@ mod tests {
     #[test]
     fn timer_hidden_wakes_only_at_end_and_agent_waiting_not_dropped_by_30s() {
         let mut app = mk_app();
-        app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 1))); // kết thúc lúc 60_000
-        // Tin nhắn (6 giây) che mất pill và bảng đóng -> đồng hồ không hiện nên chỉ hẹn lúc tin hết, rồi lúc hết giờ.
+        app.on(0, Msg::Do(0, Action::StartTimer(TimerKind::Timer, 1)));
         let fx = app.on(1_000, Msg::Event(Event::Notice(mk_notice(1, "Discord", "Minh", "Chào bạn"))));
         assert_eq!(wakes(&fx), vec![Some(7_000)]);
-        // Mã OTP có vòng đếm ngược nên hẹn từng giây.
         let fx = app.on(1_500, Msg::Event(Event::Notice(mk_notice(3, "Google", "", "OTP: 7391"))));
         assert_eq!(wakes(&fx), vec![Some(2_500)]);
 
-        // Agent chờ duyệt xếp sau mã OTP (60 giây) không bị bỏ theo hạn 30 giây.
         let mut app2 = mk_app();
         app2.on(0, Msg::Event(Event::Agents(Some(vec![mk_agent("a", AgentState::Running, 10_000, false)]))));
         app2.on(0, Msg::Event(Event::Notice(mk_notice(2, "Google", "", "OTP: 7391"))));
@@ -7142,7 +6806,6 @@ mod tests {
         app.on(3_800, Msg::Event(Event::Wake));
         assert_eq!(app.cleaning, CleanState::Idle);
 
-        // Bản đo lại sau 60 giây chỉ cập nhật saved.cleaned, không bật lại JustDone.
         let fx = app.on(62_000, Msg::Event(Event::Cleaned(Cleaned { at: 10_002, freed: 500, freed_after: Some(300) })));
         assert_eq!(app.cleaning, CleanState::Idle);
         assert_eq!(app.saved.cleaned.and_then(|c| c.freed_after), Some(300));
@@ -7156,7 +6819,6 @@ mod tests {
         assert_eq!(app.open, Some(Open { monitor: 1, place: Place::Card(Card::Control(ControlPage::Main)), held: true }));
         assert!(fx.contains(&Effect::WatchControl(Some(ControlPage::Main))));
 
-        // Đang ở trang con, bấm Win+A vẫn đóng Control Center.
         app.on(20, Msg::Do(1, Action::Open(Place::Card(Card::Control(ControlPage::Power)))));
         let fx = app.on(30, Msg::Do(0, Action::Hot(Hot::Control)));
         assert_eq!(app.open, None);
@@ -7201,22 +6863,18 @@ mod tests {
         ] {
             app.on(10, Msg::Do(1, Action::Hot(key)));
             assert_eq!(app.open, Some(Open { monitor: 1, place, held: true }), "{key:?}");
-            // Bấm lần nữa thì đóng, dù chuột đã sang màn hình khác.
             app.on(20, Msg::Do(0, Action::Hot(key)));
             assert_eq!(app.open, None, "{key:?}");
         }
-        // Mở thẳng bằng phím thì Esc đóng luôn; đi từ bảng chính thì Esc về bảng chính.
         app.on(22, Msg::Do(0, Action::Hot(Hot::Notices)));
         app.on(24, Msg::Do(0, Action::Back));
         assert_eq!(app.open, None);
         app.on(26, Msg::Do(0, Action::Open(Place::Panel(Page::Notices))));
         app.on(28, Msg::Do(0, Action::Back));
         assert_eq!(app.open.as_ref().map(|o| &o.place), Some(&Place::Panel(Page::Home)));
-        // Đang mở chỗ khác thì chuyển sang, không phải đóng rồi mới mở.
         app.on(30, Msg::Do(0, Action::Hot(Hot::Notices)));
         app.on(40, Msg::Do(0, Action::Hot(Hot::Clips)));
         assert_eq!(app.open, Some(Open { monitor: 0, place: Place::Panel(Page::Clips), held: true }));
-        // Bảng mới hiện vì rê chuột thì phím giữ nó lại chứ không đóng.
         app.open.as_mut().unwrap().held = false;
         app.on(50, Msg::Do(0, Action::Hot(Hot::Clips)));
         assert!(app.open.as_ref().is_some_and(|o| o.held));
@@ -7231,7 +6889,6 @@ mod tests {
                 (1..=7).map(|i| mk_tray(i, &format!("app{i}"))).collect(),
             )),
         );
-        // 7 icon trong lưới 5 cột: hàng 0 là [0..=4], hàng 1 là [5, 6].
         app.on(10, Msg::Do(1, Action::Hot(Hot::Tray)));
         assert_eq!(app.open, Some(Open { monitor: 1, place: Place::Card(Card::Tray), held: true }));
         assert_eq!(app.tray_picked, Some(0));
@@ -7240,16 +6897,12 @@ mod tests {
         assert_eq!(app.tray_picked, Some(1));
         app.on(30, Msg::Do(1, Action::TrayNav(TrayNav::Down)));
         assert_eq!(app.tray_picked, Some(6));
-        // Sang phải từ ô cuối quay về đầu.
         app.on(40, Msg::Do(1, Action::TrayNav(TrayNav::Right)));
         assert_eq!(app.tray_picked, Some(0));
-        // Sang trái từ ô đầu quay về cuối.
         app.on(50, Msg::Do(1, Action::TrayNav(TrayNav::Left)));
         assert_eq!(app.tray_picked, Some(6));
-        // Lên từ (1, 1) về (0, 1).
         app.on(60, Msg::Do(1, Action::TrayNav(TrayNav::Up)));
         assert_eq!(app.tray_picked, Some(1));
-        // Xuống từ cột 3 hàng 0 (ô 3) kẹp vào ô cuối hàng 1 (ô 6).
         app.on(70, Msg::Do(1, Action::TrayNav(TrayNav::Right)));
         app.on(80, Msg::Do(1, Action::TrayNav(TrayNav::Right)));
         assert_eq!(app.tray_picked, Some(3));
@@ -7262,13 +6915,11 @@ mod tests {
         let fx = app.on(110, Msg::Do(1, Action::TrayNav(TrayNav::Menu)));
         assert!(fx.contains(&Effect::TrayClick(7, TrayClick::Right, zero)));
 
-        // Trỏ sang icon khác: tin vào icon mới có thể tới trước tin rời icon cũ.
         app.on(111, Msg::Do(1, Action::TrayClick(3, TrayClick::HoverIn, zero)));
         app.on(112, Msg::Do(1, Action::TrayClick(4, TrayClick::HoverIn, zero)));
         app.on(113, Msg::Do(1, Action::TrayClick(3, TrayClick::HoverOut, zero)));
         assert_eq!(app.tray_over, Some(4));
 
-        // Esc đóng bảng và bỏ chọn.
         app.on(120, Msg::Do(1, Action::Back));
         assert_eq!(app.open, None);
         assert_eq!((app.tray_picked, app.tray_over), (None, None));
@@ -7279,27 +6930,23 @@ mod tests {
         let mut app = mk_app();
         app.on(0, Msg::Event(Event::Volume(Volume { level: 50, muted: true })));
 
-        // Giảm khi đang tắt tiếng: giảm 2 nấc, vẫn tắt tiếng, hiện pill.
         let fx = app.on(10, Msg::Do(0, Action::Hot(Hot::VolumeDown)));
         assert_eq!(app.volume, Volume { level: 48, muted: true });
         assert!(fx.contains(&Effect::SetVolume(48)));
         assert!(!fx.contains(&Effect::Set(Set::Mute(false))));
         assert_eq!(app.pill, Pill::Volume(Volume { level: 48, muted: true }));
 
-        // Tăng khi đang tắt tiếng: tăng 2 nấc và bật tiếng lại.
         let fx = app.on(20, Msg::Do(0, Action::Hot(Hot::VolumeUp)));
         assert_eq!(app.volume, Volume { level: 50, muted: false });
         assert!(fx.contains(&Effect::SetVolume(50)));
         assert!(fx.contains(&Effect::Set(Set::Mute(false))));
         assert_eq!(app.pill, Pill::Volume(Volume { level: 50, muted: false }));
 
-        // Tắt tiếng đảo trạng thái.
         let fx = app.on(30, Msg::Do(0, Action::Hot(Hot::VolumeMute)));
         assert_eq!(app.volume, Volume { level: 50, muted: true });
         assert!(fx.contains(&Effect::Set(Set::Mute(true))));
         assert_eq!(app.pill, Pill::Volume(Volume { level: 50, muted: true }));
 
-        // Toàn màn hình ở mọi màn hình: vẫn đổi âm lượng nhưng không hiện pill.
         app.on(2_000, Msg::Event(Event::Wake));
         app.on(2_010, Msg::Event(Event::Fullscreen(0, true)));
         app.on(2_010, Msg::Event(Event::Fullscreen(1, true)));
@@ -7317,23 +6964,19 @@ mod tests {
         app.on(0, Msg::Event(Event::Tray(vec![mk_tray(1, "discord"), sys_tray])));
         app.on(10, Msg::Do(0, Action::Open(Place::Menu(Menu::Tray(1)))));
 
-        // Lần bấm 1: chỉ vào trạng thái chờ xác nhận 3 giây.
         let fx = app.on(100, Msg::Do(0, Action::TrayKill(1)));
         assert!(!fx.iter().any(|e| matches!(e, Effect::KillTray(_))));
         assert_eq!(app.tray_kill_confirm, Some(1));
 
-        // Quá 3 giây: hết hạn xác nhận.
         app.on(3_100, Msg::Event(Event::Wake));
         assert_eq!(app.tray_kill_confirm, None);
 
-        // Bấm 2 lần trong 3 giây: phát KillTray và đóng menu.
         app.on(4_000, Msg::Do(0, Action::TrayKill(1)));
         let fx = app.on(5_500, Msg::Do(0, Action::TrayKill(1)));
         assert!(fx.contains(&Effect::KillTray(1)));
         assert_eq!(app.tray_kill_confirm, None);
         assert_eq!(app.open, None);
 
-        // Tiến trình trong thư mục Windows (can_kill = false): bấm mấy lần cũng không tắt.
         app.on(6_000, Msg::Do(0, Action::TrayKill(2)));
         let fx = app.on(6_100, Msg::Do(0, Action::TrayKill(2)));
         assert!(!fx.iter().any(|e| matches!(e, Effect::KillTray(_))));
@@ -7349,7 +6992,6 @@ mod tests {
         let fx = app.on(1, Msg::Do(0, Action::NoticesRead));
         assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.notices_read == 300)));
         assert_eq!((app.unread(), app.notices.len()), (0, 3), "đã đọc thì vẫn còn trong danh sách");
-        // Tin mới tới sau đó là chưa đọc.
         app.on(2, Msg::Event(Event::Notices(vec![at(4, 400), at(3, 300), at(2, 200), at(1, 100)])));
         assert_eq!(app.unread(), 1);
         let fx = app.on(3, Msg::Do(0, Action::NoticeClose(2)));
@@ -7362,25 +7004,21 @@ mod tests {
     #[test]
     fn fullscreen_edge_peek_respects_300ms_show_and_500ms_hide() {
         let mut peek = EdgePeek::default();
-        // Chạm mép chưa đủ 300 ms rồi rời -> không hiện.
         assert!(!peek.step(100, true, false));
         assert!(!peek.step(350, true, false));
         assert!(!peek.step(360, false, false));
         assert!(!peek.shown);
 
-        // Chạm mép đủ 300 ms -> trượt ra.
         assert!(!peek.step(500, true, false));
         assert!(!peek.step(799, true, false));
         assert!(peek.step(800, true, false));
         assert!(peek.shown);
 
-        // Rời khỏi thanh nhưng quay lại trước 500 ms -> vẫn giữ.
         assert!(!peek.step(1_000, false, false));
         assert!(!peek.step(1_450, false, false));
         assert!(!peek.step(1_460, false, true));
         assert!(peek.shown);
 
-        // Rời khỏi thanh đủ 500 ms -> ẩn lại.
         assert!(!peek.step(2_000, false, false));
         assert!(!peek.step(2_499, false, false));
         assert!(peek.step(2_500, false, false));

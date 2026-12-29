@@ -1,5 +1,3 @@
-//! Tiện ích lấy dữ liệu từ mạng: thời tiết, không khí, mặt trời, tỷ giá, tin tức.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +18,6 @@ pub struct WeatherReport {
     pub lon: f64,
     pub utc_offset: i32,
     pub read_at: Unix,
-    /// Đang giữ bản cũ vì lần hỏi gần nhất không có mạng.
     pub stale: bool,
     pub forecast: Option<Forecast>,
     pub air: Option<AirQuality>,
@@ -41,9 +38,7 @@ pub struct Forecast {
     pub cloud_cover: u8,
     pub uv: f32,
     pub rain_prob: u8,
-    /// 24 giờ tới, bắt đầu từ giờ hiện tại.
     pub hourly: Vec<HourWeather>,
-    /// 7 ngày tới, bắt đầu từ hôm nay.
     pub daily: Vec<DayWeather>,
 }
 
@@ -77,7 +72,6 @@ pub struct AirQuality {
     pub no2: f32,
     pub so2: f32,
     pub co: f32,
-    /// 12 giờ tới: thời điểm Unix và US AQI.
     pub hourly: Vec<(Unix, u16)>,
 }
 
@@ -92,15 +86,11 @@ pub struct CityHit {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MoneyReport {
-    /// Đồng gốc đã tải (chữ hoa, ví dụ `"USD"`).
     pub base: String,
-    /// Ngày của bản tỷ giá (`"YYYY-MM-DD"`).
     pub date: String,
     pub read_at: Unix,
     pub stale: bool,
-    /// Tỷ giá 1 `base` sang từng đồng, khoá chữ hoa.
     pub rates: BTreeMap<String, f64>,
-    /// Tối đa 10 điểm trong 30 ngày, cũ nhất đứng trước.
     pub history: Vec<MoneyPoint>,
 }
 
@@ -114,7 +104,6 @@ pub struct MoneyPoint {
 pub struct NewsReport {
     pub read_at: Unix,
     pub stale: bool,
-    /// Tối đa 8 tin mới nhất đã gộp từ mọi nguồn.
     pub items: Vec<NewsItem>,
 }
 
@@ -123,7 +112,6 @@ pub struct NewsItem {
     pub title: String,
     pub url: String,
     pub source: String,
-    /// 0 nếu nguồn không ghi giờ đăng.
     pub published: Unix,
 }
 
@@ -147,7 +135,6 @@ pub struct State {
     pub news_err: Option<String>,
 }
 
-/// Số liệu từ `platform`.
 #[derive(Clone, Debug)]
 pub enum Data {
     Weather(Option<Box<WeatherReport>>, Option<String>),
@@ -156,7 +143,6 @@ pub enum Data {
     News(Option<NewsReport>, Option<String>),
 }
 
-/// Việc người dùng làm trong thẻ.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     CitySearch(String),
@@ -167,13 +153,11 @@ pub enum Do {
     MoneyPick(String),
 }
 
-/// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     SearchCity(String),
 }
 
-/// Tóm tắt thời tiết cho thẻ ở đầu bảng chính: hiện tại và tối đa bốn giờ tới.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HomeWeather {
     pub city: String,
@@ -183,7 +167,6 @@ pub struct HomeWeather {
     pub next_hours: Vec<(String, &'static str, String)>,
 }
 
-/// `None` khi chưa chọn nơi hoặc chưa có số liệu dự báo.
 pub fn home_weather(app: &App) -> Option<HomeWeather> {
     let city = app.config.weather.place.trim();
     if city.is_empty() {
@@ -219,7 +202,6 @@ pub fn home_weather(app: &App) -> Option<HomeWeather> {
     })
 }
 
-/// `None` là tiện ích này không thuộc file này.
 pub fn face(app: &App, id: &str) -> Option<Face> {
     match id {
         "weather" => Some(weather::weather_face(app)),
@@ -253,7 +235,6 @@ pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) 
             }
         }
         Data::Money(report, err) => {
-            // Đổi đồng gốc trong cấu hình thì trả cặp trong thẻ về theo cấu hình mới.
             let base_changed = match (&st.money, &report) {
                 (Some(old), Some(new)) => old.base != new.base,
                 _ => false,
@@ -304,7 +285,6 @@ pub(crate) fn act(app: &mut App, _now: Ms, what: Do, fx: &mut Vec<Effect>) {
                 st.weather = None;
                 st.weather_err = None;
             }
-            // Ghi toạ độ trước rồi mới ghi tên, để lần đọc cấu hình sau cùng đã có đủ cả ba giá trị.
             fx.push(Effect::EditConfig(Edit::Put("weather".into(), "latitude".into(), Value::Number(hit.lat))));
             fx.push(Effect::EditConfig(Edit::Put("weather".into(), "longitude".into(), Value::Number(hit.lon))));
             fx.push(Effect::EditConfig(Edit::Put("weather".into(), "place".into(), Value::Text(hit.name))));
@@ -359,7 +339,7 @@ mod tests {
         assert!(home_weather(&app).is_none());
 
         app.config.weather.place = "Hà Nội".into();
-        let base = 1_798_095_600; // 14:00
+        let base = 1_798_095_600;
         app.widgets.online.weather = Some(WeatherReport {
             lat: 21.02,
             lon: 105.84,

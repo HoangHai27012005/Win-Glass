@@ -501,7 +501,6 @@ pub(super) mod tests {
             System::{ProcessStatus::*, Threading::*},
         };
         fn usage() -> (usize, u64) {
-            // SAFETY: Đọc số liệu chính tiến trình thử, đủ kích thước vùng nhận.
             unsafe {
                 let mut m = PROCESS_MEMORY_COUNTERS::default();
                 let p = GetCurrentProcess();

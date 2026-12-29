@@ -58,7 +58,6 @@ fn main() {
             .enumerate()
             .filter(|(_, (k, _))| k.contains('{'))
         {
-            // include! keeps implicit format captures in the calling scope.
             let path = out.join(format!("format_{index}_{n}.rs"));
             let arms = formats.entry(key).or_default();
             fs::write(&path, format!("translated!({value:?})")).unwrap();

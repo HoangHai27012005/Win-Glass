@@ -1,5 +1,3 @@
-//! Đổi `HICON` / `HBITMAP` sang `Pic` (BGRA nhân sẵn alpha) và lấy icon thật của ứng dụng.
-
 use pilune_core::t;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
@@ -41,14 +39,12 @@ const MAX_ICON_SIDE: u32 = 4096;
 const CUSTOM_ICON_MAX_PX: u32 = 128;
 const MAX_CUSTOM_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
-/// Khởi tạo COM STA trong phạm vi gọi hiện tại và dọn sạch khi thoát nếu chính nó vừa khởi tạo.
 pub(crate) struct ComGuard {
     uninit: bool,
 }
 
 impl ComGuard {
     pub(crate) fn init() -> Self {
-        // SAFETY: Khởi tạo COM STA trên luồng hiện tại; nếu luồng đã ở chế độ MTA (RPC_E_CHANGED_MODE) thì bỏ qua CoUninitialize.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         Self { uninit: hr.is_ok() }
     }
@@ -57,7 +53,6 @@ impl ComGuard {
 impl Drop for ComGuard {
     fn drop(&mut self) {
         if self.uninit {
-            // SAFETY: Khớp 1-1 với lời gọi CoInitializeEx đã trả về S_OK hoặc S_FALSE trên cùng luồng.
             unsafe { CoUninitialize() };
         }
     }
@@ -67,7 +62,6 @@ thread_local! {
     static WORKER_COM: OnceCell<ComGuard> = const { OnceCell::new() };
 }
 
-/// Giữ COM ấm trong lúc luồng chạy và trả đúng một lần khi luồng thoát.
 pub(crate) fn ensure_worker_com() {
     WORKER_COM.with(|slot| { slot.get_or_init(ComGuard::init); });
 }
@@ -88,7 +82,6 @@ struct OwnedBitmap(HBITMAP);
 impl Drop for OwnedBitmap {
     fn drop(&mut self) {
         if !self.0.0.is_null() {
-            // SAFETY: HBITMAP thuộc sở hữu riêng của OwnedBitmap.
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(self.0.0));
             }
@@ -101,7 +94,6 @@ struct OwnedDc(HDC);
 impl Drop for OwnedDc {
     fn drop(&mut self) {
         if !self.0.0.is_null() {
-            // SAFETY: Memory DC tạo bởi CreateCompatibleDC, giải phóng bằng DeleteDC.
             unsafe {
                 let _ = DeleteDC(self.0);
             }
@@ -114,7 +106,6 @@ struct OwnedIcon(HICON);
 impl Drop for OwnedIcon {
     fn drop(&mut self) {
         if !self.0.0.is_null() {
-            // SAFETY: HICON do ExtractIconExW cấp phát riêng cho OwnedIcon.
             unsafe {
                 let _ = DestroyIcon(self.0);
             }
@@ -124,7 +115,6 @@ impl Drop for OwnedIcon {
 
 fn bitmap_dims(hbm: HBITMAP) -> Option<(u32, u32)> {
     let mut bm = BITMAP::default();
-    // SAFETY: Truyền đúng kích thước struct BITMAP để đọc thông tin chiều rộng/cao của HBITMAP hợp lệ.
     let got = unsafe {
         GetObjectW(
             HGDIOBJ(hbm.0),
@@ -145,7 +135,6 @@ fn bitmap_dims(hbm: HBITMAP) -> Option<(u32, u32)> {
 
 fn read_dib_top_down(hbm: HBITMAP, w: u32, h: u32) -> Option<Vec<u8>> {
     let byte_len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-    // SAFETY: Tạo memory DC tương thích với màn hình để gọi GetDIBits.
     let dc = OwnedDc(unsafe { CreateCompatibleDC(None) });
     if dc.0.0.is_null() {
         return None;
@@ -154,7 +143,6 @@ fn read_dib_top_down(hbm: HBITMAP, w: u32, h: u32) -> Option<Vec<u8>> {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: w as i32,
-            // Âm để nhận ảnh theo thứ tự từ trên xuống khớp Direct2D.
             biHeight: -(h as i32),
             biPlanes: 1,
             biBitCount: 32,
@@ -164,7 +152,6 @@ fn read_dib_top_down(hbm: HBITMAP, w: u32, h: u32) -> Option<Vec<u8>> {
         ..Default::default()
     };
     let mut px = vec![0u8; byte_len];
-    // SAFETY: Bộ đệm px có đúng w * h * 4 byte cho định dạng 32-bpp BGRA top-down.
     let lines = unsafe {
         GetDIBits(
             dc.0,
@@ -198,7 +185,6 @@ fn has_visible_pixel(px: &[u8]) -> bool {
     px.as_chunks::<4>().0.iter().any(|c| c[3] != 0)
 }
 
-/// Đổi `HBITMAP` sang `Pic` (BGRA nhân sẵn alpha, thứ tự từ trên xuống).
 pub(crate) fn from_hbitmap(hbm: HBITMAP) -> Option<Pic> {
     if hbm.0.is_null() {
         return None;
@@ -207,7 +193,6 @@ pub(crate) fn from_hbitmap(hbm: HBITMAP) -> Option<Pic> {
     let mut px = read_dib_top_down(hbm, w, h)?;
 
     if has_visible_pixel(&px) {
-        // IShellItemImageFactory thường trả về BGRA đã nhân sẵn alpha, nhưng vài nguồn cũ trả alpha thẳng.
         let needs_premul = px
             .as_chunks::<4>()
             .0
@@ -217,7 +202,6 @@ pub(crate) fn from_hbitmap(hbm: HBITMAP) -> Option<Pic> {
             premultiply_bgra(&mut px);
         }
     } else if px.iter().any(|&b| b != 0) {
-        // Ảnh 24-bpp hoặc DIB 32-bpp không mang kênh alpha: coi toàn bộ là đục.
         for c in px.as_chunks_mut::<4>().0 {
             c[3] = 255;
         }
@@ -228,14 +212,12 @@ pub(crate) fn from_hbitmap(hbm: HBITMAP) -> Option<Pic> {
     Some(Pic(Arc::new(Bitmap { w, h, px })))
 }
 
-/// Đổi `HICON` sang `Pic` (BGRA nhân sẵn alpha). Icon kiểu cũ không có kênh alpha thì dựng lại từ mặt nạ.
 pub fn from_hicon(h: isize) -> Option<Pic> {
     if h == 0 {
         return None;
     }
     let hicon = HICON(h as *mut c_void);
     let mut info = ICONINFO::default();
-    // SAFETY: GetIconInfo tạo bản sao hbmColor và hbmMask thuộc quyền sở hữu của người gọi.
     if unsafe { GetIconInfo(hicon, &mut info) }.is_err() {
         return None;
     }
@@ -247,7 +229,6 @@ pub fn from_hicon(h: isize) -> Option<Pic> {
         let mut px = read_dib_top_down(color.0, w, h)?;
 
         if has_visible_pixel(&px) {
-            // HICON 32-bpp tiêu chuẩn lưu kênh màu thẳng (chưa nhân alpha).
             premultiply_bgra(&mut px);
         } else if !mask.0.0.is_null() {
             let mask_px = read_dib_top_down(mask.0, w, h)?;
@@ -257,7 +238,6 @@ pub fn from_hicon(h: isize) -> Option<Pic> {
                 .iter_mut()
                 .zip(mask_px.as_chunks::<4>().0.iter())
             {
-                // Trong mặt nạ AND, bit 0 (đen) là điểm đục, bit 1 (trắng) là trong suốt.
                 if m[0] == 0 && m[1] == 0 && m[2] == 0 {
                     dst[3] = 255;
                 } else {
@@ -276,7 +256,6 @@ pub fn from_hicon(h: isize) -> Option<Pic> {
         return Some(Pic(Arc::new(Bitmap { w, h, px })));
     }
 
-    // Icon đơn sắc không có hbmColor: hbmMask cao gấp đôi, nửa trên là mặt nạ AND, nửa dưới là XOR.
     if mask.0.0.is_null() {
         return None;
     }
@@ -312,14 +291,12 @@ pub fn from_hicon(h: isize) -> Option<Pic> {
 
 fn shell_item_icon(parsing_name: &str, px: u32) -> Option<Pic> {
     let wide = encode_wide_nul(parsing_name);
-    // SAFETY: COM đã khởi tạo qua ComGuard; wide kết thúc bằng NUL.
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.ok()?;
     let size = SIZE {
         cx: px as i32,
         cy: px as i32,
     };
-    // SAFETY: factory là đối tượng COM hợp lệ trên luồng hiện tại; HBITMAP trả về thuộc quyền sở hữu của OwnedBitmap.
     let hbm = unsafe {
         factory
             .GetImage(size, SIIGBF_ICONONLY)
@@ -330,8 +307,6 @@ fn shell_item_icon(parsing_name: &str, px: u32) -> Option<Pic> {
     from_hbitmap(owned.0)
 }
 
-/// Hình tờ giấy trắng Windows đưa ra khi không biết icon, ví dụ với mã thông báo của Edge. So với icon của một file
-/// chắc chắn không có loại.
 fn is_blank_page(pic: &Pic, px: u32) -> bool {
     static BLANK: Mutex<Vec<(u32, Option<Pic>)>> = Mutex::new(Vec::new());
     let mut known = BLANK.lock().unwrap();
@@ -343,7 +318,6 @@ fn is_blank_page(pic: &Pic, px: u32) -> bool {
     known.iter().any(|(at, blank)| *at == px && blank.as_ref().is_some_and(|b| b.0.px == pic.0.px))
 }
 
-/// Icon Windows hiện cho file này, kể cả khi file không nhúng icon nào.
 pub(crate) fn plain_icon(path: &str, px: u32) -> Option<Pic> {
     let _com = ComGuard::init();
     shell_item_icon(path, px)
@@ -354,8 +328,6 @@ pub(crate) fn icon_from_exe(exe_path: &str, px: u32) -> Option<Pic> {
         return None;
     }
     let wide = encode_wide_nul(exe_path);
-    // Kiểm tra file có thật sự nhúng icon hay không để tránh Windows trả về icon mặc định chung.
-    // SAFETY: wide kết thúc bằng NUL; chỉ đếm số icon nhúng trong file.
     let embedded = unsafe { ExtractIconExW(PCWSTR(wide.as_ptr()), -1, None, None, 0) };
     if embedded == 0 {
         return None;
@@ -366,7 +338,6 @@ pub(crate) fn icon_from_exe(exe_path: &str, px: u32) -> Option<Pic> {
 
     let mut large = HICON::default();
     let mut small = HICON::default();
-    // SAFETY: wide kết thúc bằng NUL; large và small sẽ được giải phóng bởi OwnedIcon.
     let count = unsafe {
         ExtractIconExW(
             PCWSTR(wide.as_ptr()),
@@ -391,14 +362,12 @@ pub(crate) fn icon_from_exe(exe_path: &str, px: u32) -> Option<Pic> {
     from_hicon(picked.0 as isize)
 }
 
-/// Lấy icon thật từ chính cửa sổ (`WM_GETICON` có giới hạn thời gian rồi tới icon lớp cửa sổ).
 pub(crate) fn from_window(hwnd: HWND) -> Option<Pic> {
     if hwnd.0.is_null() {
         return None;
     }
     for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
         let mut raw = 0usize;
-        // SAFETY: SMTO_ABORTIFHUNG tránh treo nếu cửa sổ đích không phản hồi; icon trả về thuộc sở hữu của cửa sổ đích.
         let ok = unsafe {
             SendMessageTimeoutW(
                 hwnd,
@@ -418,7 +387,6 @@ pub(crate) fn from_window(hwnd: HWND) -> Option<Pic> {
         }
     }
     for idx in [GCLP_HICON, GCLP_HICONSM] {
-        // SAFETY: Chỉ đọc handle icon của lớp cửa sổ, không sở hữu hay huỷ handle.
         let raw = unsafe { GetClassLongPtrW(hwnd, idx) };
         if raw != 0
             && let Some(pic) = from_hicon(raw as isize)
@@ -429,8 +397,6 @@ pub(crate) fn from_window(hwnd: HWND) -> Option<Pic> {
     None
 }
 
-/// Lấy icon thật của app theo AppUserModelID qua `shell:AppsFolder`, hoặc từ file exe.
-/// Không lấy được thì trả về `None`, không thay bằng hình khác.
 pub fn icon_of(id: &str, px: u32) -> Option<Pic> {
     if id.is_empty() || px == 0 {
         return None;
@@ -443,7 +409,6 @@ pub fn icon_of(id: &str, px: u32) -> Option<Pic> {
     }
 }
 
-/// Thứ tự lấy icon thật cho app: AppUserModelID qua `shell:AppsFolder`, rồi icon exe, rồi icon cửa sổ.
 pub(crate) fn icon_for_app(id: &str, exe: Option<&str>, hwnd: Option<HWND>, px: u32) -> Option<Pic> {
     app_image(id, exe, hwnd, px).map(|pic| fit_app_icon(pic, px))
 }
@@ -479,7 +444,6 @@ fn decode_wic_bytes(bytes: &[u8], max_px: u32) -> Option<Pic> {
         return None;
     }
     let _com = ComGuard::init();
-    // SAFETY: COM STA đã khởi tạo; WIC giải mã khung ảnh phù hợp nhất trong bộ nhớ sang 32bppPBGRA.
     unsafe {
         let stream = SHCreateMemStream(Some(bytes))?;
         let factory: IWICImagingFactory =
@@ -500,7 +464,6 @@ fn decode_wic_bytes(bytes: &[u8], max_px: u32) -> Option<Pic> {
                     && h <= MAX_ICON_SIDE
                 {
                     let side = w.max(h);
-                    // Ưu tiên khung lớn nhất vẫn >= max_px (gần max_px nhất), không thì khung lớn nhất có sẵn.
                     let big_enough = side >= max_px;
                     let better = match best_score {
                         None => true,
@@ -592,7 +555,6 @@ pub(crate) fn encode_png_wic(bmp: &Bitmap) -> io::Result<Vec<u8>> {
         }
     }
     let _com = ComGuard::init();
-    // SAFETY: COM STA đã khởi tạo; ghi khung 32bppBGRA vào memory stream bằng WIC PNG encoder rồi đọc lại byte.
     unsafe {
         let stream = SHCreateMemStream(None)
             .ok_or_else(|| io::Error::other(t!("không tạo được luồng nhớ", "Could not create memory stream")))?;
@@ -663,11 +625,8 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Mở hộp thoại chọn file của Windows (`IFileOpenDialog`) cho `.png .ico .exe .lnk`.
-/// Phải gọi trên luồng nền có COM STA, không chặn luồng giao diện.
 pub fn pick_icon_file() -> Option<PathBuf> {
     let _com = ComGuard::init();
-    // SAFETY: COM STA đã khởi tạo; chuỗi bộ lọc sống suốt lời gọi SetFileTypes và Show; PWSTR được giải phóng bằng CoTaskMemFree.
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -691,7 +650,6 @@ pub fn pick_icon_file() -> Option<PathBuf> {
     }
 }
 
-/// Đọc icon từ `.png`, `.ico`, `.exe` hoặc `.lnk`, chép dạng PNG đặt tên theo mã băm vào `icon_dir`.
 pub fn import_custom_icon(src: &Path, icon_dir: &Path) -> io::Result<(String, Pic)> {
     if !src.is_file() {
         return Err(io::Error::new(io::ErrorKind::NotFound, t!("không thấy file icon", "Icon file missing")));
@@ -747,7 +705,6 @@ pub fn import_custom_icon(src: &Path, icon_dir: &Path) -> io::Result<(String, Pi
     Ok((filename, pic))
 }
 
-/// Nạp icon riêng từ thư mục `icon_dir` theo tên file đã lưu trong cấu hình. File mất hoặc hỏng trả về `None`.
 pub fn load_custom_icon(icon_dir: &Path, filename: &str, px: u32) -> Option<Pic> {
     if !is_safe_icon_filename(filename) || px == 0 {
         return None;
@@ -771,7 +728,6 @@ pub fn load_custom_icons(
 }
 
 fn fit_app_icon(pic: Pic, px: u32) -> Pic {
-    // Chừa gấp đôi cỡ yêu cầu cho màn DPI cao, không phóng ảnh nhỏ.
     let side = px.saturating_mul(2).max(1);
     if pic.0.w.max(pic.0.h) > side {
         pic.0.shrunk(side)
@@ -820,7 +776,6 @@ mod tests {
             ..Default::default()
         };
         let mut bits: *mut c_void = std::ptr::null_mut();
-        // SAFETY: Truyền header 32-bpp hợp lệ cho CreateDIBSection và chép đủ w*h điểm ảnh.
         unsafe {
             let hbm = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
                 .expect("CreateDIBSection thất bại");
@@ -834,7 +789,6 @@ mod tests {
     }
 
     fn make_mono_bitmap(w: u32, h: u32, rows_msb: &[u16]) -> HBITMAP {
-        // SAFETY: rows_msb chứa đúng h hàng 16-bit (stride chẵn 2 byte cho w <= 16).
         unsafe { CreateBitmap(w as i32, h as i32, 1, 1, Some(rows_msb.as_ptr().cast())) }
     }
 
@@ -846,7 +800,6 @@ mod tests {
             hbmMask: mask,
             hbmColor: color.unwrap_or_default(),
         };
-        // SAFETY: ICONINFO chứa HBITMAP hợp lệ, giải phóng ngay sau khi CreateIconIndirect sao chép.
         unsafe {
             let icon = CreateIconIndirect(&info).expect("CreateIconIndirect thất bại");
             if let Some(c) = color {
@@ -918,7 +871,6 @@ mod tests {
         assert_eq!(pic.0.px.len(), (pic.0.w * pic.0.h * 4) as usize);
         assert!(has_visible_pixel(&pic.0.px));
 
-        // File chạy của chính bài test không nhúng icon phải trả về None, không thay bằng hình mặc định.
         if let Ok(self_exe) = std::env::current_exe()
             && let Some(path) = self_exe.to_str()
         {
@@ -933,21 +885,20 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = dir.join("store");
 
-        // 1. Tạo file .ico 1x1 32-bpp hợp lệ (BMP DIB bên trong ICO).
         let mut ico = Vec::new();
-        ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]); // ICONDIR
-        let dib_size: u32 = 40 + 4 + 4; // BITMAPINFOHEADER + 1 px BGRA + 1 row AND mask (4B aligned)
-        ico.extend_from_slice(&[1, 1, 0, 0, 1, 0, 32, 0]); // w=1, h=1, colors=0, res=0, planes=1, bpp=32
+        ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+        let dib_size: u32 = 40 + 4 + 4;
+        ico.extend_from_slice(&[1, 1, 0, 0, 1, 0, 32, 0]);
         ico.extend_from_slice(&dib_size.to_le_bytes());
-        ico.extend_from_slice(&22u32.to_le_bytes()); // offset = 6 + 16
-        ico.extend_from_slice(&40u32.to_le_bytes()); // biSize
-        ico.extend_from_slice(&1i32.to_le_bytes()); // biWidth
-        ico.extend_from_slice(&2i32.to_le_bytes()); // biHeight (color + mask)
-        ico.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
-        ico.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
-        ico.extend_from_slice(&[0u8; 24]); // compression..important
-        ico.extend_from_slice(&[40, 160, 255, 255]); // 1 pixel BGRA đục
-        ico.extend_from_slice(&[0, 0, 0, 0]); // AND mask = 0 (đục)
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&40u32.to_le_bytes());
+        ico.extend_from_slice(&1i32.to_le_bytes());
+        ico.extend_from_slice(&2i32.to_le_bytes());
+        ico.extend_from_slice(&1u16.to_le_bytes());
+        ico.extend_from_slice(&32u16.to_le_bytes());
+        ico.extend_from_slice(&[0u8; 24]);
+        ico.extend_from_slice(&[40, 160, 255, 255]);
+        ico.extend_from_slice(&[0, 0, 0, 0]);
         let ico_path = dir.join("sample.ico");
         std::fs::write(&ico_path, &ico).unwrap();
 
@@ -957,27 +908,23 @@ mod tests {
         let loaded_ico = load_custom_icon(&store, &ico_name, 48).expect("đọc lại icon vừa nhập");
         assert!(has_visible_pixel(&loaded_ico.0.px));
 
-        // 2. Nhập chính file .png vừa sinh làm nguồn .png -> ra cùng mã băm nội dung.
         let png_src = store.join(&ico_name);
         let (png_name, png_pic) = import_custom_icon(&png_src, &store).expect("nhập .png phải đạt");
         assert!(png_name.ends_with(".png"));
         assert!(has_visible_pixel(&png_pic.0.px));
 
-        // 3. Nhập .exe (explorer.exe).
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
         let explorer = Path::new(&windir).join("explorer.exe");
         let (exe_name, exe_pic) = import_custom_icon(&explorer, &store).expect("nhập .exe phải đạt");
         assert!(exe_name.ends_with(".png") && has_visible_pixel(&exe_pic.0.px));
         assert!(load_custom_icon(&store, &exe_name, 48).is_some());
 
-        // 4. Tạo .lnk tạm trỏ tới explorer.exe bằng IShellLinkW rồi nhập.
         let lnk_path = dir.join("sample.lnk");
         {
             use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
             use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
             use windows::core::Interface;
             let _com = ComGuard::init();
-            // SAFETY: Tạo lối tắt tạm trong thư mục test rồi giải phóng COM theo ComGuard.
             unsafe {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
                 let target_w = encode_wide_nul(explorer.to_str().unwrap());
@@ -990,7 +937,6 @@ mod tests {
         let (lnk_name, lnk_pic) = import_custom_icon(&lnk_path, &store).expect("nhập .lnk phải đạt");
         assert!(lnk_name.ends_with(".png") && has_visible_pixel(&lnk_pic.0.px));
 
-        // 5. Từ chối đuôi lạ, file hỏng, file mất và tên file leo thư mục.
         let txt_path = dir.join("invalid.txt");
         std::fs::write(&txt_path, b"hello").unwrap();
         assert!(import_custom_icon(&txt_path, &store).is_err());

@@ -47,7 +47,6 @@ fn collect(dir: &Path, keys: &mut BTreeSet<String>) {
                 let rest = if let Some((_, rest)) = literal(args) {
                     rest.strip_prefix(',')
                 } else {
-                    // Some Vietnamese labels are shared constants.
                     args.split_once(',')
                         .filter(|(s, _)| {
                             s.trim().chars().all(|c| c.is_ascii_uppercase() || c == '_')

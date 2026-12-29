@@ -1,6 +1,3 @@
-//! Nguồn số liệu của các tiện ích. Chỉ nguồn có tiện ích đang nằm trên thanh hoặc đang mở thẻ mới chạy, còn lại
-//! không tốn RAM hay CPU.
-
 mod about;
 pub use about::windows_build;
 mod battery;
@@ -26,27 +23,20 @@ mod money;
 mod news;
 mod weather;
 
-/// Thứ mọi nguồn đều cần.
 pub struct Ctx {
     pub worker: Worker,
     pub emit: Emit,
-    /// `%LOCALAPPDATA%\Pilune`, để giữ dữ liệu tải về.
     pub local: PathBuf,
     pub config: Config,
 }
 
-/// Một nguồn đang chạy. Bỏ đi là nguồn dừng hẳn và trả hết bộ nhớ.
 pub trait Source {
-    /// Thẻ của một trong các tiện ích dùng nguồn này vừa mở hoặc đóng.
     fn open(&mut self, _on: bool) {}
-    /// Người dùng vừa đổi cấu hình.
     fn config(&mut self, _config: &Config) {}
-    /// Người dùng vừa cất một khoá bí mật của `_owner`.
     fn secret(&mut self, _owner: &str) {}
 }
 
 struct Kind {
-    /// Các tiện ích dùng chung nguồn này.
     ids: &'static [&'static str],
     start: fn(&Ctx) -> Box<dyn Source>,
 }
@@ -81,7 +71,6 @@ pub struct Widgets {
     mail: mail::Mail,
     dl: crate::dl::manager::Manager,
     ctx: Ctx,
-    /// Cùng thứ tự với [`KINDS`].
     running: Vec<Option<(Box<dyn Source>, bool)>>,
 }
 
@@ -91,7 +80,6 @@ impl Widgets {
         Self { mail: mail::Mail::new(&ctx), dl, ctx, running: KINDS.iter().map(|_| None).collect() }
     }
 
-    /// `on` là các tiện ích trên thanh, `open` là tiện ích đang mở thẻ.
     pub fn want(&mut self, on: &[WidgetId], open: Option<WidgetId>) {
         let opened = open == Some("mail");
         self.mail.want(&self.ctx, opened || on.contains(&"mail"), opened);
@@ -170,7 +158,6 @@ impl Widgets {
                 });
             }
             Ask::Time(pilune_core::widget::time::Ask::Zones) => calendar::read_zones(&self.ctx),
-            // Cần một lớp phủ của giao diện nên `app` tự làm.
             Ask::PickColor => {}
         }
     }

@@ -1,7 +1,3 @@
-//! Kiểm thử giao diện và dựng ảnh cho Việc 30: Bìa album động trong ô Nhạc và Cài đặt.
-//!
-//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì ảnh PNG được ghi vào đó để soi bằng mắt.
-
 use std::sync::Arc;
 
 use pilune::view::{self, Cx};
@@ -44,7 +40,6 @@ fn solid_pic(r: u8, g: u8, b: u8) -> Pic {
     Pic(Arc::new(Bitmap { w: 64, h: 64, px }))
 }
 
-/// Ảnh bìa mẫu kiểu Dawn FM (xanh lam neon pha tím sẫm có điểm sáng).
 fn neon_cover_pic() -> Pic {
     let mut px = vec![0u8; 64 * 64 * 4];
     for y in 0..64usize {
@@ -113,13 +108,11 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     let ink = Ink::new().unwrap();
     let neon = neon_cover_pic();
 
-    // 1. Bìa tĩnh (mặc định khi chưa có bìa động).
     let app_static = base_app(&ink, "Out of Time", "The Weeknd", neon.clone());
     let n_static = view::panel(&Cx::new(&app_static, 0, &ink), Page::Home);
     let (l_static, _) = draw("cover-still", &ink, &n_static, 438.0, 900.0);
     check_panel_invariants("cover-still", &n_static, &l_static);
 
-    // 2. Bìa động + có nền mờ ô Nhạc: chiều cao bảng phải khớp hệt bìa tĩnh (không nhảy cỡ).
     let surf_neon = Surface::cover(1, None).with_preview(Some(neon.clone()));
     let mut cx_anim = Cx::new(&app_static, 0, &ink);
     cx_anim.art = Some(&surf_neon);
@@ -133,7 +126,6 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
         l_anim_bg.rect.h
     );
 
-    // 3. Bìa động + tắt nền ô Nhạc (`nen_nhac = false`).
     let mut app_no_bg = base_app(&ink, "Out of Time", "The Weeknd", neon.clone());
     app_no_bg.config.music.album_background = pilune_core::config::AlbumBackground::Off;
     let mut cx_no_bg = Cx::new(&app_no_bg, 0, &ink);
@@ -143,7 +135,6 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     check_panel_invariants("motion-cover-no-background", &n_no_bg, &l_no_bg);
     assert!((l_static.rect.h - l_no_bg.rect.h).abs() < 0.01);
 
-    // 4. Bìa rất sáng (trắng tinh `#FFFFFF`) với nền mờ: chữ trắng và chữ xám vẫn đạt tương phản >= 4,5:1.
     let white_pic = solid_pic(255, 255, 255);
     let mut app_bright = base_app(&ink, "Starboy (Bright Cover)", "The Weeknd", white_pic.clone());
     app_bright.themes[0].top = Color::rgb(0x282c38);
@@ -155,7 +146,6 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     let (l_bright, _) = draw("cover-very-bright", &ink, &n_bright, 438.0, 900.0);
     check_panel_invariants("cover-very-bright", &n_bright, &l_bright);
 
-    // Kiểm tra tương phản vùng sau chữ trên nền bìa trắng tinh (tách lớp quầng toàn bảng 438×135 để đo màu nền thật).
     let bg_only = pilune_ui::node::stack([
         Node::<Action>::new(Kind::Space).size(438.0, 135.0).bg(Color::rgb(0x282c38)),
         pilune_ui::node::surface(
@@ -172,7 +162,6 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
         assert!(wcag_contrast(WHITE, rgb) >= 4.5);
         assert!(wcag_contrast(MUTED, rgb) >= 4.5);
     }
-    // Kiểm tra mép trên, mép dưới và mép phải của quầng tan hẳn về màu nền (không có vạch cắt).
     let base_px = [0x38u8, 0x2c, 0x28, 255];
     let w = bg_bmp.w as usize;
     let h = bg_bmp.h as usize;
@@ -198,7 +187,6 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
         }
     }
 
-    // 5. Bìa rất tối (`#050508`) với nền mờ.
     let dark_pic = solid_pic(5, 5, 8);
     let app_dark = base_app(&ink, "After Hours", "The Weeknd", dark_pic.clone());
     let surf_dark = Surface::cover(3, None).with_preview(Some(dark_pic));
@@ -208,7 +196,6 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     let (l_dark, _) = draw("cover-very-dark", &ink, &n_dark, 438.0, 900.0);
     check_panel_invariants("cover-very-dark", &n_dark, &l_dark);
 
-    // 6. Tên bài và tên ca sĩ rất dài (tiếng Việt có dấu): tự cắt bằng dấu ba chấm, không đè nút điều khiển.
     let app_long = base_app(
         &ink,
         "Đừng Làm Trái Tim Anh Đau (Bản Giao Hưởng Đêm Mưa Thành Phố Extended Remastered)",
@@ -221,7 +208,6 @@ fn media_tile_animated_cover_keeps_exact_size_contrast_and_renders_all_cases() {
     let (l_long, _) = draw("long-song-name", &ink, &n_long, 438.0, 900.0);
     check_panel_invariants("long-song-name", &n_long, &l_long);
 
-    // 7. Cài đặt -> Nhạc và lời và Riêng tư (có dòng Apple và nút xoá bộ nhớ đệm).
     let mut app_set = base_app(&ink, "Out of Time", "The Weeknd", neon);
     app_set.on(10, Msg::Do(0, Action::Settings(Do::Open(Tab::Music))));
     let n_set_pill = view::settings::settings(&Cx::new(&app_set, 0, &ink), app_set.settings.as_ref().unwrap());

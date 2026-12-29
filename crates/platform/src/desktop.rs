@@ -1,5 +1,3 @@
-//! Vài việc lẻ với desktop: chép mã vào clipboard, mở file, đọc tên hiển thị của tài khoản.
-
 use std::io;
 use std::path::Path;
 
@@ -17,17 +15,13 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-/// Chép mã đăng nhập. Báo Windows không lưu vào lịch sử clipboard và không đồng bộ sang máy khác.
-/// `owner` là cửa sổ của luồng đang gọi: không có chủ thì Windows có thể không nhận dữ liệu.
 pub fn copy_secret(owner: HWND, text: &str) -> io::Result<()> {
     copy_text(owner, text, true)
 }
 
 fn copy_text(owner: HWND, text: &str, private: bool) -> io::Result<()> {
     let wide: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
-    // SAFETY: Clipboard mở và đóng trên cùng luồng. Vùng nhớ đặt thành công thì thuộc về Windows.
     unsafe {
-        // App khác thường chỉ giữ clipboard vài mili giây.
         let mut tries = 0;
         while let Err(e) = OpenClipboard(Some(owner)) {
             tries += 1;
@@ -38,7 +32,6 @@ fn copy_text(owner: HWND, text: &str, private: bool) -> io::Result<()> {
         }
         let result = (|| {
             EmptyClipboard()?;
-            // Đặt cờ trước: cờ nào không đặt được thì mã cũng không được chép.
             if private {
                 for name in [
                     w!("ExcludeClipboardContentFromMonitorProcessing"),
@@ -55,13 +48,11 @@ fn copy_text(owner: HWND, text: &str, private: bool) -> io::Result<()> {
     }
 }
 
-/// Chép như bình thường.
 pub fn copy(owner: HWND, text: &str) -> io::Result<()> {
     copy_text(owner, text, false)
 }
 
 fn put(format: u32, bytes: &[u8]) -> io::Result<()> {
-    // SAFETY: Khối vừa cấp đủ `bytes.len()` byte. Chỉ giải phóng khi Windows không nhận.
     unsafe {
         let block: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let to = GlobalLock(block).cast::<u8>();
@@ -80,14 +71,12 @@ fn put(format: u32, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Mở file bằng app mặc định. Loại file chưa có app mặc định thì mở bằng Notepad.
 pub fn open_file(path: &Path) {
     if crate::apps::is_shortcut(path) {
         let _ = crate::apps::launch_shortcut(path);
         return;
     }
     let file = HSTRING::from(path);
-    // SAFETY: Các chuỗi sống hết lời gọi. Trả về trên 32 là đã mở.
     unsafe {
         let opened = ShellExecuteW(None, w!("open"), &file, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         if opened.0 as usize <= 32 {
@@ -97,13 +86,10 @@ pub fn open_file(path: &Path) {
     }
 }
 
-/// Tên hiển thị của tài khoản đang đăng nhập. Tài khoản không đặt tên, tài khoản miền
-/// hoặc của công ty thì dùng tên đăng nhập, không hỏi máy chủ miền vì có thể phải chờ lâu.
 pub fn display_name() -> String {
     let mut user = [0u16; 257];
     let mut len = user.len() as u32;
     let mut info: *mut u8 = std::ptr::null_mut();
-    // SAFETY: Bộ đệm đủ cho UNLEN + 1. Kết quả do Windows cấp được chép ra rồi trả lại.
     unsafe {
         if GetUserNameW(Some(PWSTR(user.as_mut_ptr())), &mut len).is_err() {
             return String::new();

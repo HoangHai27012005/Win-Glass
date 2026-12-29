@@ -1,7 +1,3 @@
-//! Dựng ảnh 9 tiện ích về máy bằng dữ liệu mẫu để soi bằng mắt và kiểm tra khung vẽ.
-//!
-//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì ảnh PNG được ghi vào đó.
-
 use pilune::view::{self, Cluster, Cx};
 use pilune_core::app::App;
 use pilune_core::data::DeviceKind;
@@ -21,7 +17,6 @@ const KB: u64 = 1 << 10;
 fn sample_app(ink: &Ink) -> App {
     let mut app = sample::app(&|name| sample_pic(ink, name));
 
-    // 1. Mạng: 30 mẫu 60 giây với đường sóng thực tế.
     for i in 0..30u64 {
         let wave = ((i as f64 * 0.45).sin() * 0.4 + 0.5).clamp(0.05, 1.0);
         let up_wave = ((i as f64 * 0.65 + 1.2).cos() * 0.35 + 0.45).clamp(0.05, 1.0);
@@ -40,7 +35,6 @@ fn sample_app(ink: &Ink) -> App {
         );
     }
 
-    // 2. Độ trễ: 10 lần gần nhất tới 1.1.1.1.
     for (i, ms) in [22, 26, 24, 31, 25, 40, 29, 23, 25, 24].into_iter().enumerate() {
         app.on(
             (i as u64 + 1) * 20_000,
@@ -48,7 +42,6 @@ fn sample_app(ink: &Ink) -> App {
         );
     }
 
-    // 3. Ổ đĩa + hoạt động khi thẻ mở.
     app.on(
         210_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::Drives(vec![
@@ -66,13 +59,11 @@ fn sample_app(ink: &Ink) -> App {
         }))))),
     );
 
-    // 4. Thùng rác.
     app.on(
         213_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::Bin(BinInfo { snapshot: Default::default(), items: 23, bytes: 418 * MB })))),
     );
 
-    // 5. Pin máy.
     app.on(
         214_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::Battery(BatteryDetail {
@@ -89,7 +80,6 @@ fn sample_app(ink: &Ink) -> App {
         })))),
     );
 
-    // 6. Pin thiết bị: Bluetooth và đầu thu USB.
     app.on(
         215_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::BtBatteries(vec![
@@ -104,7 +94,6 @@ fn sample_app(ink: &Ink) -> App {
         ])))),
     );
 
-    // 7. Máy chạy được.
     app.on(
         216_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::About(AboutInfo {
@@ -114,7 +103,6 @@ fn sample_app(ink: &Ink) -> App {
         })))),
     );
 
-    // 8. Thời gian dùng máy: 7 ngày + 5 app + 24 giờ.
     let today = day_number(app.clock.year, app.clock.month, app.clock.day);
     let mut hours = [0u32; 24];
     for (h, mins) in [(8, 22), (9, 54), (10, 48), (11, 35), (12, 10), (13, 45), (14, 39)] {
@@ -185,7 +173,6 @@ fn render_all_nine_machine_widgets_cleanly() {
         }
     }
 
-    // Biến thể: mạng đã bấm "Xem địa chỉ ngoài".
     app.on(
         220_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::PublicIp(Ok(PublicIp {
@@ -200,7 +187,6 @@ fn render_all_nine_machine_widgets_cleanly() {
         assert_eq!(laid.rect.w, 380.0);
     }
 
-    // Biến thể: thùng rác đang chờ xác nhận lần 2.
     app.on(221_000, Msg::Do(0, Action::Open(Place::Card(Card::Widget("recycle_bin")))));
     app.on(221_100, Msg::Do(0, Action::Widget(widget::Do::Machine(Do::EmptyBin))));
     {
@@ -209,7 +195,6 @@ fn render_all_nine_machine_widgets_cleanly() {
         assert_eq!(laid.rect.w, 380.0);
     }
 
-    // Biến thể: máy không có pin.
     app.on(
         222_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::Battery(BatteryDetail {

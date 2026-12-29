@@ -1,5 +1,3 @@
-//! Cửa sổ Cài đặt. Cột trái là các trang, bên phải là từng nhóm dòng. Mọi công tắc ghi thẳng vào file cấu hình.
-
 use pilune_core::tf;
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WARN, WHITE, mix_color};
 use pilune_core::config::{
@@ -20,7 +18,6 @@ use pilune_ui::node::{
 use super::cards::{blank, switch, title};
 use super::{Cluster, Cx, ellipsis, library, small_button, tool_badge, tool_logo};
 
-// Khi dựng chỉ mục, giữ cả tên còn lại mà không đổi ngôn ngữ của luồng khác.
 type Aliases = std::collections::HashMap<&'static str, &'static str>;
 thread_local! {
     static INDEX: std::cell::RefCell<Option<Aliases>> = const { std::cell::RefCell::new(None) };
@@ -41,21 +38,17 @@ macro_rules! t {
 mod mail;
 use pilune_core::settings::mail::Step as MailStep;
 
-/// Cỡ cửa sổ mặc định, chưa nhân tỉ lệ hiển thị.
 pub const SIZE: (f32, f32) = (900.0, 640.0);
 const SIDE_W: f32 = 216.0;
 const PAD: f32 = 26.0;
 const HEAD_H: f32 = 60.0;
-/// Bề rộng phần nội dung bên phải.
 const W: f32 = SIZE.0 - SIDE_W - PAD * 2.0;
 
-/// Cỡ cửa sổ Cài đặt vừa vặn màn hình hiện tại (khi DPI cao kèm cỡ Rất lớn thì hạ chiều cao để không tràn).
 pub fn window_size(cx: &Cx) -> (f32, f32) {
     let max_h = (cx.screen_h() - 56.0).max(400.0);
     (SIZE.0, SIZE.1.min(max_h))
 }
 
-/// Tỉ lệ riêng cho cửa sổ Cài đặt để toàn bộ khung (kể cả nút Đóng) nằm gọn trong vùng khả dụng.
 pub fn window_scale(room: Rect, base_scale: f32, size: (f32, f32)) -> f32 {
     let base = if base_scale.is_finite() && base_scale > 0.0 { base_scale } else { 1.0 };
     let max_w = (room.w as f32 - 16.0).max(1.0);
@@ -65,7 +58,6 @@ pub fn window_scale(room: Rect, base_scale: f32, size: (f32, f32)) -> f32 {
     base.min(fit_w).min(fit_h).max(0.25)
 }
 
-/// Vị trí (pixel thật) và tỉ lệ riêng của cửa sổ Cài đặt đặt giữa vùng khả dụng.
 pub fn window_placement(room: Rect, base_scale: f32, size: (f32, f32)) -> (i32, i32, f32) {
     let scale = window_scale(room, base_scale, size);
     let w_px = (size.0 * scale).ceil() as i32;
@@ -107,7 +99,6 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
     } else {
         match s.plugin {
             Some(id) => format!("{:?}/{id}", s.tab),
-            // Đổi nhóm trong kho thì danh sách mới bắt đầu lại từ đầu.
             None if s.tab == Tab::Bar && !s.arrange => "Bar/style".into(),
             None if s.tab == Tab::Bar && !s.query.trim().is_empty() => "Bar/tìm".into(),
             None if s.tab == Tab::Bar => format!("Bar/{}", s.group.map_or("", Group::name)),
@@ -127,14 +118,12 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
     } else if !searching && s.tab == Tab::Sort {
         vec![super::sort::settings_page(cx, s, win_h - HEAD_H).key(Key::at("settings-page", page), motion)]
     } else {
-        // Mô hình của thanh đứng yên ở trên, nên thêm bớt gì trong kho bên dưới cũng thấy ngay.
         let (model, model_h) = match s.tab {
             Tab::Bar if !searching && s.arrange => {
                 let (store, h) = store_head(s);
                 (Some(col([model(cx, s), store])), MODEL_H + h)
             }
             Tab::Apps if !searching => {
-                // Thanh ở dưới thì ô app cao hơn hẳn để icon nở lên trên, tràn khỏi ô xem trước này.
                 let demo = Cx { apps_cap: Some(8), preview_width: Some(W), pointer: None, below: false, ..*cx };
                 let apps = super::cluster(&demo, super::Cluster::Apps).inert();
                 (Some(row([apps]).center().size(win_w - SIDE_W, 66.)), 66.)
@@ -156,7 +145,6 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
         }
         let highlighted = !searching
             && s.highlight.as_deref().is_some_and(|target| apply_highlight(&mut rows, target, theme.accent));
-        // Lớp riêng từng nhóm để Composition chỉ vẽ trước một khung nhìn khi cuộn.
         if !searching && matches!(s.tab, Tab::Bar | Tab::Look | Tab::Walls) {
             let prefix = format!("settings-group/{page}/{}", s.advanced);
             for (i, row) in rows.iter_mut().enumerate() {
@@ -172,7 +160,6 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
             .h(Len::Px(win_h - HEAD_H - model_h))
             .scroll()
             .key(Key::at("settings-page", page), motion);
-        // Cuộn tới dòng vừa nhảy từ ô tìm, hoặc danh sách thành phố đang mở ở cuối trang.
         let body = if highlighted {
             body.reveal(Key::of("settings-highlight"), s.turn, false)
         } else if !searching && s.tab == Tab::Clock && s.mail.reveal_list {
@@ -269,7 +256,6 @@ fn side(s: &Settings, win_h: f32) -> N {
     })
     .grow()
     .key(Key::of("settings-find"), Motion::Slide);
-    // Giữ bàn phím ở biểu mẫu thư, tránh gõ mật khẩu vào ô tìm cài đặt.
     let find_input = if s.mail.step == MailStep::List { find_input } else { find_input.inert() };
     let find_box = row([icon("f-search", 14.0).color(MUTED), find_input])
         .gap(7.0)
@@ -358,7 +344,6 @@ struct SettingHit {
     group: String,
 }
 
-/// Lấy `(tên, mô tả phụ)` của một dòng cài đặt ngay trong cây giao diện của từng trang.
 fn row_title(n: &N) -> Option<(&str, &str)> {
     let Kind::Row(kids) = &n.kind else { return None };
     if let Some(label) = n.label.as_deref()
@@ -399,7 +384,6 @@ fn collect_rows(tab: Tab, nodes: &[N], group_name: &str, out: &mut Vec<SettingHi
     for n in nodes {
         if let Some((name, sub)) = row_title(n) {
             if !out.iter().any(|h| h.tab == tab && h.name == name) {
-                // Dòng phím tắt thì tìm được cả theo tổ hợp phím.
                 let keys = match &n.kind {
                     Kind::Row(kids) => kids.iter().find(|k| k.on.is_empty() && k.label.is_some()).and_then(|k| k.label.clone()),
                     _ => None,
@@ -488,7 +472,6 @@ fn ranked_hits(cx: &Cx, query: &str) -> Vec<SettingHit> {
     scored.into_iter().map(|(_, h)| h).collect()
 }
 
-/// Danh sách `(trang, tên dòng)` khớp với `query`, trích trực tiếp từ các hàm dựng trang.
 pub fn search_index_hits(cx: &Cx, query: &str) -> Vec<(Tab, String)> {
     ranked_hits(cx, query).into_iter().map(|h| (h.tab, h.name)).collect()
 }
@@ -523,7 +506,6 @@ fn search_results(cx: &Cx, query: &str) -> Vec<N> {
     vec![group("", rows)]
 }
 
-/// Tô sáng dòng cài đặt vừa nhảy tới từ kết quả tìm và gắn khoá để khung cuộn tự cuộn tới nó.
 fn apply_highlight(nodes: &mut [N], target: &str, accent: Color) -> bool {
     let alias = if target == t!("Kính mờ", "Frosted glass") { Some(t!("Chất liệu nền", "Background")) } else { None };
     for n in nodes {
@@ -610,9 +592,6 @@ fn body(cx: &Cx, s: &Settings) -> Vec<N> {
     }
 }
 
-// ---- Mảnh dùng chung ----
-
-/// Một nhóm dòng trong cùng một ô bo góc, có tên ở trên.
 fn group(name: &str, rows: Vec<N>) -> N {
     let boxed = col(rows).pad(0.0, 5.0, 0.0, 5.0).bg(TILE).radius(15.0).w(Len::Px(W));
     let mut kids = vec![];
@@ -645,11 +624,9 @@ fn setting(name: &str, sub: &str, right: N) -> N {
     line(vec![words(name, sub), right]).h(Len::Px(h))
 }
 
-/// Một công tắc quyền quản trị, hiện ở những trang có việc cần nó.
 fn admin_switch(cx: &Cx) -> N {
     let on = cx.app.config.permissions.admin;
     if on && cx.app.admin_keys_failed {
-        // Bật lại khi đang bật là cài đè bản mới, Windows chỉ hỏi một lần.
         return setting(
             t!("Quyền quản trị", "Administrator rights"),
             t!("Trợ thủ chưa chạy được hoặc đã cũ", "The helper is outdated or did not start"),
@@ -706,7 +683,6 @@ fn monitor_options(cx: &Cx, s: &Settings) -> Option<N> {
         (on, put("bar", key, Value::List(next)))
     };
     let (on, change) = toggle_item("hidden_screens", &b.hidden_screens, "");
-    // Luôn còn ít nhất một thanh, nên màn hình cuối cùng có thanh thì hiện Bật và không tắt được.
     let last = cx.app.has_bar(i) && !(0..monitors.len()).any(|j| j != i && cx.app.has_bar(j));
     let title = tf!("Màn hình {} có thanh", "Bar on display {}", i + 1);
     if i == 0 || b.other_screens {
@@ -741,10 +717,8 @@ fn toggle(cx: &Cx, name: &str, sub: &str, on: bool, section: &str, key: &str) ->
     setting(name, sub, onoff(cx, name, on, put(section, key, Value::Bool(!on))))
 }
 
-/// Tổ hợp phím vẽ như phím thật. Nhãn để ô tìm cài đặt tìm được theo tên phím.
 fn caps(keys: &[&str]) -> N {
     let cap = |k: &&str| {
-        // Phím một chữ thì vuông như phím thật.
         let cap = row([text(*k, 12.0, 600)]).h(Len::Px(24.0));
         let cap = if k.chars().count() == 1 { cap.w(Len::Px(24.0)) } else { cap.pad(8.0, 0.0, 8.0, 0.0) };
         cap.center()
@@ -761,7 +735,6 @@ fn key_row(cx: &Cx, keys: &[&str], name: &str, sub: &str, on: bool, section: &st
     line(vec![words(name, sub), caps(keys).opacity(if on { 1.0 } else { 0.45 }), flip]).h(Len::Px(54.0))
 }
 
-/// Chọn một trong vài lựa chọn. Nền của mục đang chọn trượt tới mục mới.
 fn segments(cx: &Cx, name: &str, options: &[(&str, bool, Action)]) -> N {
     const H: f32 = 30.0;
     let wide = options
@@ -793,7 +766,6 @@ fn button(label: &str, a: Action) -> N {
     small_button(label, a)
 }
 
-/// Ô gõ đang mở, kèm nút Lưu (hoặc nhãn tuỳ chọn như "Tiếp").
 fn typing(cx: &Cx, s: &Settings, hint: &str, secret: bool) -> N {
     typing_with(cx, s, hint, secret, t!("Lưu", "Save"))
 }
@@ -820,7 +792,6 @@ fn typing_with(cx: &Cx, s: &Settings, hint: &str, secret: bool, save_label: &str
     line(vec![field, save, button(t!("Thôi", "Cancel"), act(Do::Edit(None)))]).gap(8.0).h(Len::Px(50.0))
 }
 
-/// Dòng có chữ sửa được: bấm Sửa thì chính dòng đó thành ô gõ.
 fn editable(cx: &Cx, s: &Settings, name: &str, value: &str, hint: &str, slot: Slot) -> N {
     if s.editing.as_ref() == Some(&slot) {
         return typing(cx, s, hint, false);
@@ -829,7 +800,6 @@ fn editable(cx: &Cx, s: &Settings, name: &str, value: &str, hint: &str, slot: Sl
     setting(name, shown, button(t!("Sửa", "Edit"), act(Do::Edit(Some(slot)))))
 }
 
-/// Danh sách có nút bỏ từng dòng và một dòng để thêm.
 fn list(cx: &Cx, s: &Settings, items: &[(String, String, Action)], add: &str, hint: &str, slot: Slot) -> Vec<N> {
     let mut rows: Vec<N> = items
         .iter()
@@ -860,7 +830,6 @@ fn list(cx: &Cx, s: &Settings, items: &[(String, String, Action)], add: &str, hi
     rows
 }
 
-/// Danh sách chữ nằm thẳng trong file cấu hình.
 fn plain_list(cx: &Cx, s: &Settings, items: &[String], section: &str, key: &str, add: &str, hint: &str) -> Vec<N> {
     let rows: Vec<_> = items
         .iter()
@@ -876,8 +845,6 @@ fn cluster_icon(cx: &Cx, id: &str, size: f32) -> N {
     super::widget::badge(cx, id, size)
 }
 
-// ---- Bắt đầu ----
-
 fn hello_tool_name(t: Tool) -> &'static str {
     match t {
         Tool::Claude => "Claude Code",
@@ -889,7 +856,6 @@ fn hello_tool_name(t: Tool) -> &'static str {
     }
 }
 
-/// Ô nơi xem thời tiết, dùng chung cho trang Bắt đầu và trang Lịch và thời tiết.
 fn weather_rows(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config;
     let st = &cx.app.widgets.online;
@@ -982,7 +948,19 @@ fn hello(cx: &Cx, s: &Settings) -> Vec<N> {
             "",
             onoff(cx, t!("Chạy cùng Windows", "Start with Windows"), app.autostart, Action::Autostart(!app.autostart)),
         ),
+        setting(
+            t!("Màn hình chính", "Desktop Home screen"),
+            t!("Tiện ích kính mờ, thư mục và ngăn ứng dụng trên nền Desktop", "Liquid Glass widgets, folders and app drawer on the desktop"),
+            onoff(cx, t!("Màn hình chính", "Desktop Home screen"), c.home.enabled, Action::Home(pilune_core::home::Do::ToggleEnabled(!c.home.enabled))),
+        ),
     ];
+    if c.home.enabled {
+        quick.push(setting(
+            t!("Bố cục Màn hình chính", "Home screen layout"),
+            t!("Hiệu ứng chuyển trang, thanh tìm kiếm và biểu tượng Desktop", "Page transitions, search bar and desktop icons"),
+            button(t!("Tùy chỉnh", "Customize"), Action::Open(pilune_core::msg::Place::HomeSettings)),
+        ));
+    }
     quick.extend(weather_rows(cx, s));
     quick.push(setting(t!("Công cụ AI", "AI tools"), &ai_sub, ai_right));
 
@@ -995,7 +973,7 @@ fn hello(cx: &Cx, s: &Settings) -> Vec<N> {
     .map(|(title, sub)| line(vec![words(title, sub)]).h(Len::Px(48.0)))
     .into();
 
-    let done = row([text(t!("Xong", "Done"), 14.0, 600).color(BLACK)])
+    let done = row([text(t!("Xong", "Done"), 14.0, 600).color(super::home_widgets::ink_on(cx.theme().accent))])
         .h(Len::Px(36.0))
         .pad(24.0, 0.0, 24.0, 0.0)
         .center()
@@ -1024,7 +1002,6 @@ fn hello(cx: &Cx, s: &Settings) -> Vec<N> {
     out
 }
 
-/// Một việc hay chỉnh ở trang Tổng quan, bấm là tới đúng chỗ.
 fn goal(image: &'static str, name: &str, sub: &str, to: Do) -> N {
     row([icon(image, 22.0), words(name, sub), icon("f-chevron-right", 14.0).color(MUTED)])
         .gap(12.0)
@@ -1037,7 +1014,6 @@ fn goal(image: &'static str, name: &str, sub: &str, to: Do) -> N {
         .button(name, act(to))
 }
 
-/// Màn hình thu nhỏ theo đúng cấu hình đang dùng: bấm vào phần nào thì tới trang chỉnh phần đó.
 fn screen_map(cx: &Cx) -> N {
     const H: f32 = 172.0;
     const BAR: f32 = 36.0;
@@ -1095,19 +1071,15 @@ fn screen_map(cx: &Cx) -> N {
     col([map.size(W, H).radius(16.0)]).pad(0.0, 0.0, 0.0, 18.0)
 }
 
-// ---- Thanh ----
-
 const MODEL_H: f32 = 148.0;
 const GAP: f32 = 10.0;
 
-/// Mô hình thu nhỏ của thanh thật: kéo để đổi chỗ, kéo ra ngoài để bỏ, bấm để chọn.
 fn model(cx: &Cx, s: &Settings) -> N {
     const PILL: f32 = 58.0;
     const STATUS: f32 = 74.0;
     let (left, right) = cx.app.bar_order();
     let walls = left.contains(&"wallpaper");
     let left: Vec<WidgetId> = left.into_iter().filter(|id| *id != "wallpaper").collect();
-    // Đang kéo ra ngoài thì vẫn tính chỗ của nó, để các ô khác không phình ra.
     let out = usize::from(cx.app.sorting.as_ref().is_some_and(|x| x.away));
     let count = (left.len() + right.len() + out + usize::from(walls)).max(1) as f32;
     let cell = ((W - 20.0 - PILL - STATUS) / count).clamp(30.0, 84.0);
@@ -1185,7 +1157,6 @@ fn model(cx: &Cx, s: &Settings) -> N {
     col([strip, about_picked(cx, s, &missing)]).pad(PAD, 2.0, PAD, 0.0).w(Len::Px(SIZE.0 - SIDE_W)).h(Len::Px(MODEL_H))
 }
 
-/// Các cụm có trong hàng mà thanh không hiện, kèm lý do.
 fn missing(cx: &Cx, left: &[WidgetId], right: &[WidgetId]) -> Vec<(WidgetId, &'static str)> {
     let shown = super::bar(cx, cx.screen_w(), pilune_ui::layout(cx.ink, &super::pill(cx), cx.screen_w(), 100.0).rect.w);
     left.iter()
@@ -1196,7 +1167,6 @@ fn missing(cx: &Cx, left: &[WidgetId], right: &[WidgetId]) -> Vec<(WidgetId, &'s
         .collect()
 }
 
-/// Dòng dưới mô hình: việc làm được với cụm đang chọn, cụm nào đang ẩn, hoặc cách dùng.
 fn about_picked(cx: &Cx, s: &Settings, missing: &[(WidgetId, &'static str)]) -> N {
     let base = |kids: Vec<N>| row(kids).gap(8.0).align(Align::Center).h(Len::Px(52.0)).pad(4.0, 0.0, 0.0, 0.0).w(Len::Px(W));
     let picked_side = s.picked.and_then(|id| {
@@ -1270,7 +1240,6 @@ fn about_picked(cx: &Cx, s: &Settings, missing: &[(WidgetId, &'static str)]) -> 
     base(kids)
 }
 
-/// Tên kho, ô tìm và các nhóm. Đứng yên dưới mô hình của thanh, chỉ danh sách bên dưới cuộn. Trả về cả chiều cao.
 fn store_head(s: &Settings) -> (N, f32) {
     let field = Node::new(Kind::Input {
         hint: t!("Tìm tiện ích", "Find widgets").into(),
@@ -1360,7 +1329,6 @@ fn bar(cx: &Cx, s: &Settings) -> Vec<N> {
     out
 }
 
-/// Các ô xếp hai cột.
 fn tiles(list: Vec<N>) -> N {
     let mut rows = vec![];
     let mut list = list.into_iter().peekable();
@@ -1370,7 +1338,6 @@ fn tiles(list: Vec<N>) -> N {
     col(rows).gap(GAP).pad(0.0, 0.0, 0.0, 20.0)
 }
 
-/// Một tiện ích trong kho: bấm là đặt lên thanh hoặc bỏ xuống. Thứ đã ở trong pill thì dẫn sang trang Pill.
 fn tile(cx: &Cx, side: Side, id: WidgetId, name: &str, about: &str) -> N {
     let on = cx.app.side_of(id).is_some();
     let in_pill = !on && cx.app.tile_page(id).is_some();
@@ -1385,7 +1352,6 @@ fn tile(cx: &Cx, side: Side, id: WidgetId, name: &str, about: &str) -> N {
         .bg(if on { accent } else { CHIP });
     let style = TextStyle { lines: 2, line: 1.3, ..TextStyle::new(12.5, 500) };
     let words = col([ellipsis(name, 14.0, 600), Node::new(Kind::Text(about.into(), style)).color(MUTED)]).gap(1.0).grow();
-    // Plugin còn thiếu khoá thì mở trang của nó để điền trước.
     let setup = plugin.is_some_and(|p| p.state == PluginState::NeedsSetup);
     let click = match (on, setup) {
         (true, _) => Do::Place(id, None),
@@ -1411,7 +1377,6 @@ fn tile(cx: &Cx, side: Side, id: WidgetId, name: &str, about: &str) -> N {
         .button(label, act(click))
 }
 
-/// Bên còn nhiều chỗ trống hơn, để tiện ích mới thêm không bị ẩn ngay. Phải đo cả thanh nên mỗi trang chỉ hỏi một lần.
 fn roomier(cx: &Cx) -> Side {
     let w = cx.screen_w();
     let status_in_corner = cx.app.side_of(settings::STATUS_ID).is_none();
@@ -1427,9 +1392,6 @@ fn roomier(cx: &Cx) -> Side {
     if left > right { Side::Left } else { Side::Right }
 }
 
-// ---- Giao diện ----
-
-/// Đã bật kính mờ mà Windows chưa cho hiện: nói vì sao và mở đúng trang để bật.
 fn glass_help(why: GlassBlock) -> N {
     let open = |page| button(t!("Mở cài đặt Windows", "Windows settings"), Action::Sys(page));
     let (name, sub, right) = match why {
@@ -1471,10 +1433,8 @@ fn fmt_count(n: usize) -> String {
     out
 }
 
-/// Chiều cao thẻ trong Kho chủ đề: đủ cho hình xem trước, tên và tác giả.
 const CATALOG_CARD_H: f32 = 104.0;
 
-/// Một thẻ xem trước chủ đề dạng thanh Pilune thu nhỏ: chỉ vài `Node` tô màu, không ảnh, không cửa sổ phụ.
 #[allow(clippy::too_many_arguments)]
 fn theme_card(
     cx: &Cx,
@@ -1701,7 +1661,6 @@ fn glass_slider(name: &str, value: u8, slot: u64, accent: Color) -> N {
     row([bar, num]).gap(6.0).align(Align::Center)
 }
 
-/// Nhóm "Chủ đề" ở đầu trang Giao diện: lưới 4 cột 16 bộ có sẵn + nút Hoàn tác 10 giây + nút mở Kho chủ đề.
 fn theme_presets_group(cx: &Cx) -> N {
     let cur = cx.app.config.appearance.theme.as_str();
     let cur = if cur.is_empty() { WALLPAPER_ID } else { cur };
@@ -1768,7 +1727,6 @@ fn theme_presets_group(cx: &Cx) -> N {
     col([header, boxed]).pad(0.0, 0.0, 0.0, 20.0)
 }
 
-/// Nhóm "Chất liệu nền" (độc lập với chủ đề).
 fn material_group(cx: &Cx, s: &Settings) -> N {
     let mat = cx.app.material();
     let g = &cx.app.config.appearance;
@@ -1877,7 +1835,6 @@ fn material_group(cx: &Cx, s: &Settings) -> N {
     group(t!("Chất liệu nền", "Background"), rows)
 }
 
-/// Dòng chỉnh một màu (nền trên / nền dưới): ô màu thật, mã hex, nút Sửa và nút lấy màu trên màn hình.
 fn bg_color_row(cx: &Cx, s: &Settings, name: &str, key: &str, raw_hex: &str, live: Color, slot_kind: ThemeColorSlot) -> N {
     let slot = Slot::Text("appearance".into(), key.into());
     if s.editing.as_ref() == Some(&slot) {
@@ -1905,7 +1862,6 @@ fn bg_color_row(cx: &Cx, s: &Settings, name: &str, key: &str, raw_hex: &str, liv
     setting(name, &shown, right)
 }
 
-/// Nhóm "Chỉnh thêm": màu nhấn, màu nền trên và dưới, bo góc, viền mảnh.
 fn tweak_group(cx: &Cx, s: &Settings) -> N {
     let colors = [
         (t!("Xanh dương", "Blue"), "#8ab4ff"),
@@ -1980,7 +1936,6 @@ fn tweak_group(cx: &Cx, s: &Settings) -> N {
     group(t!("Chỉnh thêm", "More options"), rows)
 }
 
-/// Nhóm "Chủ đề của tôi": lưu, áp dụng, đổi tên, nhân bản và xoá (bấm hai lần).
 fn my_themes_group(cx: &Cx, s: &Settings) -> N {
     let cur = cx.app.config.appearance.theme.as_str();
     let accent = cx.theme().accent;
@@ -2050,7 +2005,6 @@ fn my_themes_group(cx: &Cx, s: &Settings) -> N {
     group(t!("Chủ đề của tôi", "My themes"), rows)
 }
 
-/// Nhóm "Chia sẻ": chép mã `pilune-1:…` hoặc dán mã của người khác.
 fn share_group(cx: &Cx, s: &Settings) -> N {
     let mut rows = vec![setting(
         t!("Chia sẻ chủ đề", "Share theme"),
@@ -2077,7 +2031,6 @@ fn share_group(cx: &Cx, s: &Settings) -> N {
     group(t!("Chia sẻ", "Share"), rows)
 }
 
-/// Trang "Kho chủ đề" ảo hoá: chỉ dựng các hàng đang thấy trong khung nhìn, cuộn mượt qua 1.300+ bộ.
 fn theme_catalog_page(cx: &Cx, s: &Settings, avail_h: f32) -> N {
     const CARD_H: f32 = CATALOG_CARD_H;
     const ROW_GAP: f32 = 8.0;
@@ -2124,7 +2077,6 @@ fn theme_catalog_page(cx: &Cx, s: &Settings, avail_h: f32) -> N {
     let count_lbl = text(format!("{}/{}", fmt_count(shown), fmt_count(total)), 12.5, 600).color(MUTED);
     let top_row = row([search_box, count_lbl]).gap(10.0).h(Len::Px(38.0)).w(Len::Px(W));
 
-    // Hàng lọc nhanh chia 2 hàng gọn gàng để không tràn bề rộng W.
     let filter_chip = |label: &str, q: &str| {
         let on = s.catalog_query.eq_ignore_ascii_case(q) || (q.is_empty() && s.catalog_query.trim().is_empty());
         row([text(label, 12.0, 600).color(if on { WHITE } else { MUTED })])
@@ -2186,7 +2138,6 @@ fn theme_catalog_page(cx: &Cx, s: &Settings, avail_h: f32) -> N {
         row([text(t!("Đang tải kho chủ đề…", "Loading themes…"), 13.5, 500).color(MUTED)]).size(grid_w, grid_h).center()
     };
 
-    // Thanh cuộn ảo bên phải: kéo hoặc bấm để nhảy nhanh qua 400+ hàng.
     let thumb_h = if total_rows <= vis_rows {
         grid_h
     } else {
@@ -2215,7 +2166,6 @@ fn theme_catalog_page(cx: &Cx, s: &Settings, avail_h: f32) -> N {
         .size(SIZE.0 - SIDE_W, avail_h)
 }
 
-/// Trang Thanh, phần "Kiểu dáng": mọi thứ của thanh trừ tiện ích nằm trên nó.
 fn bar_style(cx: &Cx, s: &Settings) -> Vec<N> {
     use pilune_core::config::AutoHide;
     let c = &cx.app.config;
@@ -2444,12 +2394,10 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
     rows
 }
 
-/// Trang Hình nền: chọn màn hình nhận ảnh ở trên, kho ảnh ở dưới.
 fn walls(cx: &Cx, s: &Settings) -> Vec<N> {
     vec![wall_screens(cx, s), wall_store(cx, s)]
 }
 
-/// Các màn hình xếp đúng như ngoài bàn. Bấm vào màn hình nào thì ảnh chọn bên dưới chỉ đặt cho màn hình đó.
 fn wall_screens(cx: &Cx, s: &Settings) -> N {
     let monitors = &cx.app.monitors;
     let many = monitors.len() > 1;
@@ -2502,7 +2450,6 @@ fn wall(what: Action) -> Action {
     act(Do::Wall(Box::new(what)))
 }
 
-/// Kho ảnh, bốn nhóm giống thẻ hình nền trên thanh.
 fn wall_store(cx: &Cx, s: &Settings) -> N {
     const GAP: f32 = 12.0;
     const CELL: f32 = (W - 30.0 - 2.0 * GAP) / 3.0;
@@ -2524,7 +2471,6 @@ fn wall_store(cx: &Cx, s: &Settings) -> N {
     if let Some(m) = message {
         kids.push(row([text(m, 13.0, 500).color(MUTED)]).center().size(W - 30.0, 120.0));
     } else {
-        // Màn hình đang chọn dùng ảnh nào thì ảnh đó có vòng màu nhấn.
         let current = data.and_then(|w| w.current.get(s.wall_on.unwrap_or(0))?.as_deref());
         let busy = data.and_then(|w| w.busy.as_deref());
         let cells: Vec<N> = if list.is_empty() {
@@ -2553,7 +2499,6 @@ fn wall_store(cx: &Cx, s: &Settings) -> N {
     group(t!("Kho hình nền", "Gallery"), out)
 }
 
-/// Hai dáng của thanh, mỗi dáng là một màn hình thu nhỏ có thanh nằm đúng mép đang chọn. Bấm vào hình để chọn.
 fn shapes(cx: &Cx) -> N {
     const SIDE: f32 = 15.0;
     const WIDE: f32 = (W - 2.0 * SIDE - 12.0) * 0.5;
@@ -2603,7 +2548,6 @@ fn tiny_screen(cx: &Cx, shape: BarShape, w: f32) -> N {
             layers.push(place_at(row([pill]).pad(0.0, 7.0, 0.0, 7.0), pill_cx.below()));
         } else {
             let line = row([island(38.0, 3), pill, island(54.0, 5)]).gap(6.0);
-            // Cụm bên phải rộng hơn, bù lại để pill vẫn ở giữa.
             layers.push(place(line.pad(16.0, 7.0, 0.0, 7.0)));
         }
     } else {
@@ -2622,21 +2566,17 @@ fn tiny_screen(cx: &Cx, shape: BarShape, w: f32) -> N {
     stack(layers).size(w, H).radius(10.0)
 }
 
-// ---- Pill ----
-
 const PREVIEW_W: f32 = 289.0;
 const PILL_COL_GAP: f32 = 20.0;
 const SPARE_W: f32 = W - PREVIEW_W - PILL_COL_GAP;
 const PREVIEW_SCALE: f32 = PREVIEW_W / super::panel::PANEL_W;
 const PREVIEW_TILE_RAD: f32 = 17.0 * PREVIEW_SCALE;
-/// Nửa đường qua khe giữa pill giả lập và cột kho để kéo trong kho không tự nhảy vào pill.
 const PREVIEW_AWAY: f32 = 22.0;
 const SPARE_GAP: f32 = 8.0;
 const SPARE_CELL: (f32, f32) = ((SPARE_W - SPARE_GAP) * 0.5, 36.0);
 const SPARE_HEAD_H: f32 = 26.0;
 const ABOUT_TILE_H: f32 = 52.0;
 
-/// Câu nói khi nào một ô đang chưa có dữ liệu sẽ tự hiện trong pill.
 fn tile_when(id: WidgetId) -> &'static str {
     match id {
         "music" => t!("tự hiện khi có nhạc đang phát", "appears during playback"),
@@ -2656,7 +2596,6 @@ fn tile_when(id: WidgetId) -> &'static str {
     }
 }
 
-/// Ô mờ cho mục đang chưa có gì để hiện trong pill giả lập (vẽ ở cỡ bảng thật rồi mới thu nhỏ).
 fn empty_preview_tile(cx: &Cx, id: WidgetId) -> N {
     let lb = row([
         cluster_icon(cx, id, 15.0),
@@ -2675,7 +2614,6 @@ fn empty_preview_tile(cx: &Cx, id: WidgetId) -> N {
         .opacity(0.72)
 }
 
-/// Một ô bên trong pill giả lập: không bấm như thật, bấm để chọn, kéo để đổi chỗ hoặc bỏ.
 fn preview_tile(cx: &Cx, s: &Settings, id: WidgetId, full: bool) -> N {
     let name = cx.app.cluster_name(id);
     let accent = cx.theme().accent;
@@ -2686,7 +2624,6 @@ fn preview_tile(cx: &Cx, s: &Settings, id: WidgetId, full: bool) -> N {
     } else {
         empty_preview_tile(cx, id)
     };
-    // Khử hết cử chỉ và khoá bên trong trước khi bọc khoá riêng của ô, tránh trùng khoá trong cửa sổ Cài đặt.
     let mut inner = raw.inert().shrink(PREVIEW_SCALE).w(Len::Fill(1.0));
     let card = if carried {
         let tint = Node::new(Kind::Space)
@@ -2723,7 +2660,6 @@ fn preview_tile(cx: &Cx, s: &Settings, id: WidgetId, full: bool) -> N {
         .key(Key::at("tile", id), Motion::Slide)
 }
 
-/// Cột trái: pill thật thu còn 0,66 lần, đầu pill đứng yên, các ô cuộn bên trong như bảng thật.
 fn pill_preview(cx: &Cx, s: &Settings, col_h: f32) -> N {
     let pill_cx = cx.for_pill();
     let ids = cx.app.tiles();
@@ -2776,7 +2712,6 @@ fn pill_preview(cx: &Cx, s: &Settings, col_h: f32) -> N {
     col([shell]).w(Len::Px(PREVIEW_W)).h(Len::Px(col_h))
 }
 
-/// Một ô mục trong cột kho bên phải: kéo vào pill để đặt đúng chỗ, bấm để thêm vào cuối.
 fn spare_cell(cx: &Cx, id: WidgetId) -> N {
     let name = cx.app.cluster_name(id);
     let label = tf!("Thêm {name} vào pill", "Add {name} to pill");
@@ -2799,7 +2734,6 @@ fn spare_cell(cx: &Cx, id: WidgetId) -> N {
     .sort_away(PREVIEW_AWAY)
 }
 
-/// Cột phải: các mục chưa có trong pill xếp 2 cột và nút Thêm từ plugin, tự cuộn riêng.
 fn pill_spare(cx: &Cx, col_h: f32) -> N {
     let extra = row([icon("f-plug-connected", 15.0), text(t!("Thêm từ plugin", "Add plugin"), 13.0, 600)])
         .gap(8.0)
@@ -2869,7 +2803,6 @@ fn page_strip(cx: &Cx, s: &Settings) -> N {
     line(kids)
 }
 
-/// Trang "Sắp xếp ô": trái là pill giả lập, phải là các mục chưa thêm, dưới là thông tin ô đang chọn.
 fn pill_editor(cx: &Cx, s: &Settings, avail_h: f32) -> N {
     const TOP_PAD: f32 = 2.0;
     const BOT_PAD: f32 = 8.0;
@@ -2889,7 +2822,6 @@ fn pill_editor(cx: &Cx, s: &Settings, avail_h: f32) -> N {
         .size(SIZE.0 - SIDE_W, avail_h)
 }
 
-/// Dòng dưới cùng: việc làm được với ô đang chọn, hoặc hướng dẫn kéo thả.
 fn about_tile(cx: &Cx, picked: Option<WidgetId>) -> N {
     let base = |kids: Vec<N>| row(kids).gap(8.0).align(Align::Center).h(Len::Px(ABOUT_TILE_H)).pad(4.0, 0.0, 0.0, 0.0).w(Len::Px(W));
     let Some(id) = picked else {
@@ -2916,7 +2848,6 @@ fn about_tile(cx: &Cx, picked: Option<WidgetId>) -> N {
 
 fn pill(cx: &Cx) -> Vec<N> {
     let c = &cx.app.config;
-    // Chọn đúng mép của thanh thì để pill đi theo thanh, lần sau dời thanh nó cũng dời theo.
     let stay = |name, v: bool| (name, c.pill.reserve_space == v, put("pill", "reserve_space", Value::Bool(v)));
     let after = |name, v: u8| (name, c.pill.hide_after == v, put("pill", "hide_after", Value::Int(i64::from(v))));
     let mut hiding = vec![];
@@ -3100,14 +3031,11 @@ fn alerts(cx: &Cx, s: &Settings) -> Vec<N> {
     ]
 }
 
-/// Công tắc đặt một cụm lên thanh. Muốn nó nằm đâu thì kéo ở thanh hoặc ở trang Thanh và tiện ích.
 fn placed(cx: &Cx, side: Side, id: WidgetId) -> N {
     let on = cx.app.side_of(id).is_some();
     let next = if on { None } else { Some(side) };
     onoff(cx, cx.app.cluster_name(id), on, act(Do::Place(id, next)))
 }
-
-// ---- Plugin ----
 
 fn reach(p: &Plugin) -> String {
     match (p.command.is_empty(), p.hosts.is_empty()) {
@@ -3177,7 +3105,6 @@ fn plugins(cx: &Cx) -> Vec<N> {
             groups.push(&p.group);
         }
     }
-    // Pilune dành cho việc coding, nên nhóm đó đứng đầu.
     groups.sort_by_key(|g| *g != Group::Code.name());
     for g in groups {
         out.push(group(g, list.iter().filter(|p| p.bundled && p.group == g).map(line_of).collect()));
@@ -3332,8 +3259,6 @@ fn plugin(cx: &Cx, s: &Settings, p: &Plugin) -> Vec<N> {
     out
 }
 
-// ---- Ứng dụng ----
-
 fn focus_rules(cx: &Cx, s: &Settings) -> N {
     let f = cx.app.saved.focus.as_deref();
     let sites = f.map_or(&[][..], |f| f.sites.as_slice());
@@ -3447,7 +3372,7 @@ fn apps(cx: &Cx, s: &Settings) -> Vec<N> {
                 "",
                 segments(
                     cx,
-                    t!("Phóng to", "Maximized"),
+                    t!("Phóng to", "Magnify"),
                     &[zoom(t!("Lớn", "Large"), Magnify::Large, "large"), zoom(t!("Vừa", "Medium"), Magnify::Medium, "medium"), zoom(t!("Tắt", "Off"), Magnify::Off, "off")],
                 ),
             ),
@@ -3527,8 +3452,6 @@ fn apps(cx: &Cx, s: &Settings) -> Vec<N> {
     });
     out
 }
-
-// ---- Start ----
 
 fn terminal(cx: &Cx, s: &Settings) -> N {
     let t = &cx.app.config.terminal;
@@ -3745,8 +3668,6 @@ fn start(cx: &Cx, s: &Settings) -> Vec<N> {
     rows
 }
 
-// ---- AI và GitHub ----
-
 fn ai(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config;
     let mut out = vec![group(
@@ -3860,8 +3781,6 @@ fn ai(cx: &Cx, s: &Settings) -> Vec<N> {
     out
 }
 
-// ---- Lịch và thời tiết ----
-
 fn clock_options(cx: &Cx) -> N {
     use pilune_core::config::DateStyle;
     let c = &cx.app.config.clock;
@@ -3928,7 +3847,6 @@ fn clock(cx: &Cx, s: &Settings) -> Vec<N> {
     out
 }
 
-/// Các thành phố đã chọn, và khi đang thêm thì danh sách nơi khớp với chữ đang gõ, bấm là thêm.
 fn world_rows(cx: &Cx, s: &Settings) -> Vec<N> {
     let chosen = &cx.app.config.world_clock.places;
     let items: Vec<_> = chosen
@@ -3963,8 +3881,6 @@ fn world_rows(cx: &Cx, s: &Settings) -> Vec<N> {
     rows
 }
 
-// ---- Dọn RAM ----
-
 fn memory(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config.ram;
     let zones = super::cards::zones().map(|(z, name, about)| {
@@ -3981,7 +3897,7 @@ fn memory(cx: &Cx, s: &Settings) -> Vec<N> {
             t!("Dọn máy", "Clean up PC"),
             vec![
                 setting(t!("Quét file rác", "Scan junk"), t!("Cache, file tạm, thư mục build cũ", "Cache, temp files, old builds"), button(t!("Mở Dọn máy", "Clean up PC"), pilune_core::sweep::open())),
-                setting(t!("Dự án coi là lâu không đụng", "Inactive projects"), t!("Số ngày không có thay đổi nào trong git", "Days without Git changes"), segments(cx, t!("Ngày", "Date"), &days)),
+                setting(t!("Dự án coi là lâu không đụng", "Inactive projects"), t!("Số ngày không có thay đổi nào trong git", "Days without Git changes"), segments(cx, t!("Ngày", "Days"), &days)),
             ],
         ),
         group(
@@ -4013,8 +3929,6 @@ fn memory(cx: &Cx, s: &Settings) -> Vec<N> {
     ]);
     out
 }
-
-// ---- Riêng tư ----
 
 fn privacy(cx: &Cx) -> Vec<N> {
     let c = &cx.app.config;
@@ -4122,8 +4036,6 @@ fn privacy(cx: &Cx) -> Vec<N> {
         note(t!("Thông báo, mã đăng nhập, kho tạm, tiêu đề thư và những gì gõ vào Đồ nghề chỉ nằm trong RAM. Khoá API, địa chỉ lịch và mật khẩu ứng dụng thư nằm trong Credential Manager của Windows.", "Notifications, sign-in codes, clipboard, mail subjects and Tools input stay in RAM. Windows Credential Manager stores API keys, calendar URLs and mail app passwords.")),
     ]
 }
-
-// ---- Giới thiệu ----
 
 fn update_row(app: &pilune_core::app::App) -> N {
     let right = match &app.update {
@@ -4272,7 +4184,6 @@ fn style_slider_and_search_at_both_edges() {
 fn terminal_pictures() {
     use pilune_ui::{Ink, layout, paint, save_png, sample_pic};
     let Some(dir) = std::env::var_os("PILUNE_OUT") else { return };
-    // Đổi ngôn ngữ trong tiến trình thử riêng để không ảnh hưởng bài khác.
     if std::env::var_os("PILUNE_TERM_PICTURES").is_none() {
         assert!(std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "view::settings::terminal_pictures"])
@@ -4289,7 +4200,6 @@ fn terminal_pictures() {
         let laid = layout(&ink, &node, W + 40., 900.);
         let lang = if en { "en" } else { "vi" };
         save_png(&paint(&ink, &node, &laid, 1.), &std::path::Path::new(&dir).join(format!("settings-{lang}.png"))).unwrap();
-        // Cuộn khung nội dung đến nhóm Terminal, giữ nguyên đầu trang và thanh bên.
         fn shift(node: &mut pilune_ui::Laid, dy: f32) {
             node.rect.y += dy;
             for child in &mut node.kids {

@@ -1,10 +1,3 @@
-//! Ảnh kiểm tra và kiểm chứng bố cục cho Đợt 6 Việc 10 (tiện ích Tải xuống `downloads`):
-//! - thẻ có ba lượt ở ba trạng thái (đang tải, tạm dừng có nhãn hyperdownload, đã xong)
-//! - thẻ trống (có sẵn gợi ý liên kết từ clipboard trong ô gõ)
-//! - cụm trên thanh (icon và phần trăm khi có lượt tải; tự ẩn khi không có lượt tải).
-//!
-//! Đặt biến môi trường `PILUNE_OUT` là một thư mục thì ảnh PNG được ghi vào đó để soi bằng mắt.
-
 use pilune::view::{self, Cluster, Cx};
 use pilune_core::app::App;
 use pilune_core::msg::{Action, Card};
@@ -98,7 +91,6 @@ fn downloads_card_three_states_empty_and_bar_cluster_render_cleanly() {
     let ink = Ink::new().unwrap();
     let id = intern("downloads");
 
-    // 1. Thẻ trống (chưa có lượt tải) và thanh tự ẩn cụm `downloads`.
     let mut empty_app = base_app(&ink);
     empty_app.config.bar.right.push("downloads".into());
     empty_app.widgets.downloads.draft = "https://releases.ubuntu.com/24.04/ubuntu.iso".into();
@@ -117,7 +109,6 @@ fn downloads_card_three_states_empty_and_bar_cluster_render_cleanly() {
         "không có lượt tải thì cụm downloads phải ẩn trên thanh"
     );
 
-    // 2. Thẻ có ba lượt ở ba trạng thái (đang tải, tạm dừng qua hyperdownload, đã xong) và cụm trên thanh.
     let mut app = base_app(&ink);
     app.config.bar.right.push("downloads".into());
     app.widgets.downloads.hyper_running = true;
@@ -174,7 +165,6 @@ fn downloads_card_three_states_empty_and_bar_cluster_render_cleanly() {
     assert!(txt.contains("Đã xong"), "{txt}");
     assert!(txt.contains("còn 28 giây"), "{txt}");
 
-    // Cụm trên thanh hiện icon và phần trăm tổng (620+350)/(1024+1024) = 47%.
     let bar_active = view::bar(&cx, 1920.0, 220.0);
     assert!(
         bar_active.iter().any(|(c, _)| *c == Cluster::Widget(id)),

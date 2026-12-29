@@ -1,5 +1,3 @@
-//! Hỏi lời bài hát từ `lrclib.net` với `User-Agent: Pilune`.
-
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,7 +66,6 @@ impl LyricsSource {
     }
 }
 
-/// Tìm lời khớp nhất từ một địa chỉ gốc LRCLIB (dùng được với server giả trong test).
 pub fn fetch_from(base: &str, key: &TrackKey, cancelled: impl Fn() -> bool) -> Option<Lyrics> {
     lookup(base, key, cancelled).ok().flatten()
 }
@@ -131,7 +128,6 @@ fn lookup(base: &str, key: &TrackKey, cancelled: impl Fn() -> bool) -> io::Resul
         if best.as_ref().is_none_or(|(r, _)| rank < *r) {
             best = Some((rank, lyrics));
         }
-        // /get có thể trả bản thu khác. Chỉ dừng sớm khi khớp tới giây làm tròn.
         !rank.0 && rank.1 <= 0.5
     };
     if key.duration_s > 0 {
@@ -205,7 +201,6 @@ mod tests {
         (format!("http://127.0.0.1:{port}"), rx)
     }
 
-    /// Soi một bài thật: đặt `PILUNE_SONG` là `ca sĩ|tên bài|số giây`.
     #[test]
     #[ignore = "gọi lrclib.net thật"]
     fn real_song_reads_cleanly() {

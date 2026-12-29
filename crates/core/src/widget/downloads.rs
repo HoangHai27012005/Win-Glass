@@ -1,5 +1,3 @@
-//! Tiện ích Tải xuống (`downloads`): trạng thái lượt tải của Pilune và hyperdownload, cụm trên thanh và hành động thẻ.
-
 use crate::app::App;
 use crate::data::{ActiveDownload, DownloadDone, Ms};
 use crate::msg::{Action, Effect};
@@ -60,26 +58,20 @@ impl Item {
 pub struct State {
     pub items: Vec<Item>,
     pub hyper_running: bool,
-    /// Nội dung ô dán liên kết trong thẻ. Có thể được điền sẵn từ clipboard khi mở thẻ nhưng không tự tải.
     pub draft: String,
-    /// Tăng mỗi khi `core` chủ động đặt lại nội dung ô gõ (điền từ clipboard hoặc xoá sau khi gửi).
     pub draft_turn: u32,
-    /// Thông báo ngắn trong thẻ (ví dụ thiếu hyperdownload cho liên kết magnet/.torrent).
     pub notice: Option<String>,
 }
 
 impl State {
-    /// Có lượt đang tải thật sự (dùng để nối lên pill).
     pub fn has_active(&self) -> bool {
         self.items.iter().any(Item::is_active)
     }
 
-    /// Hiện cụm trên thanh khi còn lượt đang tải hoặc đang tạm dừng.
     pub fn show_on_bar(&self) -> bool {
         self.items.iter().any(Item::is_in_progress)
     }
 
-    /// Tổng phần trăm các lượt chưa hoàn tất; `None` khi chưa rõ tổng dung lượng.
     pub fn overall_percent(&self) -> Option<u8> {
         let mut done = 0u128;
         let mut total = 0u128;
@@ -92,7 +84,6 @@ impl State {
         (total > 0).then(|| ((done * 100) / total).min(100) as u8)
     }
 
-    /// Danh sách lượt đang tải để dùng chung phần pill với trình duyệt (`crates/platform/src/downloads.rs`).
     pub fn active_for_pill(&self) -> Vec<ActiveDownload> {
         self.items
             .iter()
@@ -131,7 +122,6 @@ pub enum Ask {
     OpenFolder,
 }
 
-/// Kiểm tra chuỗi clipboard có phải liên kết `http`, `https` hoặc `magnet:` hợp lệ để điền sẵn vào ô dán không.
 pub fn clipboard_link(raw: &str) -> Option<String> {
     let s = raw.trim();
     if s.is_empty() || s.chars().any(char::is_whitespace) {
@@ -180,7 +170,6 @@ pub(crate) fn event(app: &mut App, now: Ms, data: Data, _fx: &mut Vec<Effect>) {
             }
         }
         Data::Clipboard(link) => {
-            // Chỉ điền sẵn khi ô đang trống và không bao giờ tự bắt đầu tải.
             if app.widgets.downloads.draft.trim().is_empty()
                 && let Some(url) = link.as_deref().and_then(clipboard_link)
             {
@@ -263,7 +252,6 @@ fn submit_link(app: &mut App, raw: &str, fx: &mut Vec<Effect>) {
     fx.push(Effect::Widget(WidgetAsk::Downloads(Ask::Start(trimmed.to_string()))));
 }
 
-/// Viết tốc độ tải sang tiếng Việt dùng dấu phẩy thập phân, ví dụ `"12,4 MB/s"`.
 pub fn format_speed(bps: u64) -> String {
     const KB: f64 = 1_024.0;
     const MB: f64 = 1_048_576.0;
@@ -280,7 +268,6 @@ pub fn format_speed(bps: u64) -> String {
     }
 }
 
-/// Viết thời gian còn lại ngắn gọn, ví dụ `"còn 45 giây"`, `"còn 3 phút"`, `"còn 1 giờ 12 phút"`.
 pub fn format_eta(secs: u64) -> String {
     if secs < 60 {
         crate::tf!("còn {} giây", "{}s left", secs.max(1))
@@ -380,7 +367,6 @@ mod tests {
         assert_eq!(app.face("downloads").unwrap().chip, vec![Bit::Number("25%".into())]);
         assert!(matches!(&app.pill, Pill::Download(list) if list.len() == 1 && list[0].name == "a.iso"));
 
-        // Hoàn tất một lượt: dùng chung Pill::DownloadDone của Việc 5.
         app.on(
             2_000,
             Msg::Event(Event::Widget(WidgetData::Downloads(Data::Snapshot {
@@ -398,7 +384,6 @@ mod tests {
         assert!(!app.widgets.downloads.show_on_bar());
         assert!(matches!(&app.pill, Pill::DownloadDone(d) if d.name == "a.iso"));
 
-        // Nút Mở và Mở thư mục phát đúng Effect.
         let fx_open = app.on(3_000, Msg::Do(0, Action::Widget(WidgetDo::Downloads(Do::Open("a".into())))));
         assert!(fx_open.contains(&Effect::OpenFile(r"C:\Downloads\a.iso".into())));
         let fx_dir = app.on(3_100, Msg::Do(0, Action::Widget(WidgetDo::Downloads(Do::OpenFolder("a".into())))));

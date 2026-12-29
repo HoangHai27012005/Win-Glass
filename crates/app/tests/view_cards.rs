@@ -1,5 +1,3 @@
-//! So ảnh các thẻ và menu với mockup, và các trạng thái không có trong mockup.
-
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
 use pilune_core::data::{Bitmap, Detail, MonitorInfo, Quota, QuotaKind, QuotaState, QuotaWindow, Rect, Tool};
@@ -8,7 +6,6 @@ use pilune_core::sample;
 use pilune_ui::node::{Kind, Node};
 use pilune_ui::{Diff, Ink, Laid, compare_with, layout, paint, sample_pic, save_png};
 
-/// Chữ của Chrome dùng ClearType, nên vùng chữ luôn lệch dù đúng chỗ.
 fn tolerance(_name: &str) -> Diff {
     Diff { mean: 7.5, edge: 1.0 }
 }
@@ -177,7 +174,6 @@ fn tray_selected_and_kill_menu_render_cleanly() {
     assert!(all(&card).contains("Docker: 2 container đang chạy"));
     assert_eq!(laid.rect.w, 236.0);
 
-    // Trỏ vào icon nào thì dòng dưới nói về icon đó, dài ngắn thế nào thẻ cũng không đổi cỡ.
     app.tray_picked = None;
     let (rest, _) = draw(&ink, &view::card(&Cx::new(&app, 0, &ink), &Card::Tray));
     let (id, name) = (app.tray_hidden[3].id, app.tray_hidden[3].app.clone());
@@ -204,7 +200,6 @@ fn tray_selected_and_kill_menu_render_cleanly() {
     let (_, bmp_ms) = draw(&ink, &menu_sure);
     assert!(all(&menu_sure).contains("Docker|Ẩn khỏi khay|Bấm lần nữa để tắt"), "{}", all(&menu_sure));
 
-    // Tiến trình trong thư mục Windows (can_kill = false): không có dòng "Tắt hẳn".
     app.tray_hidden[12].can_kill = false;
     let menu_win = view::menu(&Cx::new(&app, 0, &ink), &Menu::Tray(14));
     let (_, bmp_mw) = draw(&ink, &menu_win);
@@ -306,7 +301,6 @@ fn app_menu_shows_header_windows_hung_actions_and_force_kill_confirm() {
         assert!(w >= 28.0 && h >= 28.0, "vùng bấm '{label}' nhỏ hơn 28 px: {w}x{h}");
     }
 
-    // Đã đổi icon và đang chờ xác nhận buộc tắt.
     app.config.apps.icons.insert("vscode".into(), "abc.png".into());
     app.app_kill_confirm = Some("vscode".into());
     let node2 = view::menu(&Cx::new(&app, 0, &ink), &Menu::App("vscode".into()));
@@ -316,7 +310,6 @@ fn app_menu_shows_header_windows_hung_actions_and_force_kill_confirm() {
     assert!(has_color_text(&node2, "Bấm lần nữa để tắt", BAD));
     assert!(has_action(&node2, &|a| *a == Action::AppResetIcon("vscode".into())));
 
-    // App hệ thống không được phép buộc tắt -> ẩn hẳn mục Buộc tắt.
     app.menu_no_kill = true;
     let node3 = view::menu(&Cx::new(&app, 0, &ink), &Menu::App("vscode".into()));
     let txt3 = all(&node3);
@@ -360,7 +353,6 @@ fn app_preview_fits_when_the_bar_is_at_the_bottom() {
     assert!(tallest > 0. && tallest <= 30.5, "ô app cao {tallest}, tràn khỏi cụm");
 }
 
-/// Ô cao nhất trong cụm app mẫu: hàng cao đúng bằng thanh, bo tròn hai đầu, có từ năm ô.
 fn walk_model(n: &pilune_ui::node::Node<Action>, l: &pilune_ui::Laid, tallest: &mut f32) {
     use pilune_ui::node::Kind;
     if let Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) = &n.kind {
@@ -389,14 +381,12 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
         paint(&ink, &wrapped, &laid, 2.0)
     };
 
-    // 1. Hàng app có ô hổ phách (không còn chấm ở góc).
     let mut app_amber = app(&ink);
     app_amber.apps[3].windows[0].attention = true;
     let cx_amber = Cx::new(&app_amber, 0, &ink);
     let bmp_amber = frame_on_bg(view::cluster(&cx_amber, view::Cluster::Apps), 20.0);
     assert!(bmp_amber.w > 0 && bmp_amber.h > 0);
 
-    // 2. Đang kéo một icon trong hàng app (ô nguồn mờ 0,3 + icon đang bám theo con trỏ).
     let mut app_drag = app(&ink);
     let dragged_icon = app_drag
         .apps
@@ -412,7 +402,6 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
     let bmp_drag = frame_on_bg(stack([drag_cluster, floating]), 20.0);
     assert!(bmp_drag.w > 0 && bmp_drag.h > 0);
 
-    // 3. Menu app có hai cửa sổ trong đó một cái treo ("Không trả lời" màu WARN).
     let mut app_menu = app(&ink);
     app_menu.config.apps.pinned = Some(vec!["vscode".into()]);
     app_menu.config.apps.icons.insert("vscode".into(), "color.png".into());
@@ -441,7 +430,6 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
     let bmp_menu = frame_on_bg(view::menu(&Cx::new(&app_menu, 0, &ink), &Menu::App("vscode".into())), 24.0);
     assert!(bmp_menu.w > 0 && bmp_menu.h > 0);
 
-    // 4. Hàng app nhiều app có nút "…" (và app tràn có attention nên nút "…" màu hổ phách).
     let mut app_more = app(&ink);
     let sample_icons: Vec<_> = app_more.apps.iter().filter_map(|a| a.icon.clone()).collect();
     app_more.config.apps.pinned = Some(vec!["a0".into(), "a1".into(), "a2".into()]);
@@ -465,7 +453,6 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
     let bmp_more = frame_on_bg(view::cluster(&cx_more, view::Cluster::Apps), 20.0);
     assert!(bmp_more.w > 0 && bmp_more.h > 0);
 
-    // 5. Trang Cài đặt -> Ứng dụng có app đang ẩn và app đã đổi icon.
     let mut app_set = app(&ink);
     app_set.config.apps.hidden = vec!["vscode".into()];
     app_set.config.apps.icons.insert("t3".into(), "icon123.png".into());

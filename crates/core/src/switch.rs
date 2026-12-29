@@ -1,16 +1,12 @@
-//! Alt+Tab.
-
 use crate::app::App;
 use crate::data::{MonitorId, WindowId};
 use crate::msg::{Effect, Hot};
 use crate::search::bare;
 
-/// Đang giữ Alt để chọn cửa sổ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Switch {
     pub monitor: MonitorId,
     pub show_at: crate::data::Ms,
-    /// Đã lọc theo `filter`. Dùng gần nhất đứng trước. Tên và icon tra trong `App::apps`.
     pub windows: Vec<WindowId>,
     pub picked: usize,
     pub hover: Option<WindowId>,
@@ -28,7 +24,6 @@ impl Switch {
 }
 
 impl App {
-    /// Mọi cửa sổ khớp bộ lọc, dùng gần nhất đứng trước.
     fn switch_windows(&self, monitor: MonitorId, filter: &str) -> Vec<WindowId> {
         let filter = bare(filter);
         let mut all: Vec<_> = self
@@ -102,13 +97,10 @@ impl App {
         }
         let had_panel = self.open.is_some() && windows.len() == 1;
         self.set_open(None, fx);
-        // Cửa sổ đầu là cái đang dùng, nên chọn cái kế. Đang ở desktop thì cái đầu mới là cái cần tới.
         let using = self.apps.iter().flat_map(|a| &a.windows).any(|w| {
             w.id == windows[0] && (w.active || (had_panel && !w.minimized))
         });
         let picked = if back && windows.len() > 1 { windows.len() - 1 } else { usize::from(using) };
-        // Khi có game, cho cú bấm nhanh đi thẳng tới đích dù độ trễ thường đặt bằng 0.
-        // Con trỏ có thể ở màn hình khác với cửa sổ đang nhận phím.
         let minimum = if self.fullscreen.contains(&true) { 100 } else { 0 };
         let show_at = self.now.saturating_add(self.config.start.alt_tab_delay.clamp(minimum, 2000));
         self.switch = Some(Switch { hover: None, monitor, windows, picked, filter: String::new(), show_at });
@@ -140,15 +132,12 @@ impl App {
         fx.push(Effect::Activate(id));
     }
 
-    /// Danh sách cửa sổ vừa đổi trong lúc đang chọn: bỏ cửa sổ đã đóng, không xếp lại và không thêm cửa sổ mới,
-    /// để các ô không nhảy chỗ dưới tay người dùng.
     pub(crate) fn switch_sync(&mut self) {
         let Some(s) = &mut self.switch else { return };
         let monitor = s.monitor;
         let alive = |id: &WindowId| self.apps.iter().any(|a| a.windows.iter().any(|w| {
             w.id == *id && (!self.config.start.alt_tab_this_screen || w.monitor == monitor)
         }));
-        // Còn lại một cửa sổ thì mới có ô Màn hình nền: người dùng không chọn nó nên đừng nhảy sang.
         let on_desktop = s.picked >= s.windows.len();
         let gone_before = s.windows.iter().take(s.picked).filter(|id| !alive(id)).count();
         s.windows.retain(alive);
@@ -187,7 +176,6 @@ mod tests {
             .collect()
     }
 
-    /// Bốn cửa sổ, dùng gần nhất trước: 1, 3, 4, 2.
     fn app() -> App {
         let mut app = App::new(Config::default(), Saved::default());
         app.on(0, Msg::Event(Event::Apps(entries(&[(1, 90), (2, 10), (3, 80), (4, 70)]))));
@@ -258,7 +246,6 @@ mod tests {
         assert_eq!(app.switch.as_ref().unwrap().picked, 2);
         assert!(!key(&mut app, Hot::Cancel).iter().any(|e| matches!(e, Effect::Activate(_))));
         assert_eq!(app.switch, None);
-        // Thả Alt sau khi đã huỷ thì không chuyển đi đâu.
         assert!(!key(&mut app, Hot::Commit).iter().any(|e| matches!(e, Effect::Activate(_))));
         key(&mut app, NEXT);
         assert!(app.on(50, Msg::Do(0, Action::SwitchClick(4))).contains(&Effect::Activate(4)));
@@ -295,11 +282,9 @@ mod tests {
         key(&mut app, NEXT);
         key(&mut app, NEXT);
         assert_eq!(app.switch.as_ref().unwrap().picked, 2);
-        // Cửa sổ phía trước đóng: vẫn chọn đúng cửa sổ 4, và cửa sổ mới mở không chen vào.
         app.on(60, Msg::Event(Event::Apps(entries(&[(1, 90), (2, 10), (4, 70), (9, 95)]))));
         let s = app.switch.clone().unwrap();
         assert_eq!((s.windows, s.picked), (vec![1, 4, 2], 1));
-        // Đóng chính cửa sổ đang chọn: chọn cái ngay sau nó.
         assert!(key(&mut app, Hot::Close).contains(&Effect::CloseWindow(4)));
         app.on(70, Msg::Event(Event::Apps(entries(&[(1, 90), (2, 10)]))));
         let s = app.switch.clone().unwrap();
@@ -308,7 +293,6 @@ mod tests {
         assert_eq!(app.switch, None);
     }
 
-    /// Đóng bớt cho tới khi còn một cửa sổ: vẫn chọn cửa sổ đó, không nhảy sang ô Màn hình nền rồi thu nhỏ nó.
     #[test]
     fn closing_down_to_one_window_keeps_that_window_picked() {
         let mut app = App::new(Config::default(), Saved::default());

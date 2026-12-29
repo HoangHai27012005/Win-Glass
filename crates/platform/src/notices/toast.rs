@@ -148,7 +148,6 @@ pub(super) fn activator(app: &str) -> Option<u128> {
         }
     }
     let path = HSTRING::from(format!(r"shell:AppsFolder\{app}"));
-    // SAFETY: Chỉ đọc thuộc tính Shell, trên luồng COM, chuỗi còn sống.
     unsafe {
         if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem2>(&path, None)
             && let Ok(id) = item.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID)
@@ -205,7 +204,6 @@ pub(super) fn invoke(app: &str, target: &Activation, data: &[(String, String)]) 
                     Value: PCWSTR(v.as_ptr()),
                 })
                 .collect();
-            // SAFETY: CLSID lấy từ đăng ký của app, không từ XML toast. Chuỗi UTF-16 sống qua Activate.
             unsafe {
                 let Ok(cb): windows::core::Result<INotificationActivationCallback> =
                     CoCreateInstance(&GUID::from_u128(*clsid), None, CLSCTX_LOCAL_SERVER)
@@ -301,7 +299,6 @@ mod tests {
             data: *const NOTIFICATION_USER_INPUT_DATA,
             count: u32,
         ) -> Result<()> {
-            // SAFETY: Dữ liệu giả do invoke cấp, kiểm tra số phần tử trước khi đọc.
             let valid = unsafe {
                 count == 1
                     && !data.is_null()
@@ -319,7 +316,6 @@ mod tests {
     impl IClassFactory_Impl for Factory_Impl {
         fn CreateInstance(&self, _: Ref<IUnknown>, iid: *const GUID, out: *mut *mut std::ffi::c_void) -> Result<()> {
             let obj: INotificationActivationCallback = Callback.into();
-            // SAFETY: COM cấp con trỏ IID và vùng ghi interface cho QueryInterface.
             unsafe { obj.query(iid, out).ok() }
         }
         fn LockServer(&self, _: BOOL) -> Result<()> {
@@ -330,7 +326,6 @@ mod tests {
     fn private_com_callback() {
         let _ro = super::super::RoGuard::init().unwrap();
         let factory: IClassFactory = Factory.into();
-        // SAFETY: GUID ngẫu nhiên chỉ dùng trong bài thử, thu hồi trước khi thả MTA.
         unsafe {
             let id = CoCreateGuid().unwrap();
             let cookie = CoRegisterClassObject(&id, &factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE).unwrap();
