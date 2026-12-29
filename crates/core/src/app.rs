@@ -2062,6 +2062,9 @@ impl App {
                 self.custom_themes = list;
                 self.tint();
             }
+            Event::Quit => {
+                fx.push(Effect::Quit);
+            }
             Event::ReducedMotion(on) => {
                 self.reduced_motion = on;
             }
@@ -2576,6 +2579,7 @@ impl App {
             }
             Action::AppClick(id) => {
                 self.state.app_cycle = None;
+                self.dock = None;
                 let Some(entry) = self.apps.iter().find(|a| a.id == id).cloned() else {
                     return;
                 };
@@ -2677,6 +2681,7 @@ impl App {
             Action::AppSort(carried, step) => self.sort_app(now, mon, carried, step, fx),
             Action::GroupClick(idx) => {
                 self.state.app_cycle = None;
+                self.dock = None;
                 if self.group_apps(idx).len() < 2 {
                     return;
                 }
@@ -2804,6 +2809,7 @@ impl App {
             }
             Action::WindowClick(wid) => {
                 self.state.app_cycle = None;
+                self.dock = None;
                 self.set_open(None, fx);
                 fx.push(Effect::Activate(wid));
             }

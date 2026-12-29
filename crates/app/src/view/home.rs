@@ -3,8 +3,9 @@
 use pilune_core::color::{BAD, BLACK, Color, MUTED, TILE, WHITE, mix_color};
 use pilune_core::data::WallTab;
 use pilune_core::home::{
-    Do, FolderStyle, HOME_SORT_GROUP, HomeItem, HomeMenuTarget, HomeWidgetKind, TransitionEffect,
-    encode_grid_cell, item_sort_id, layout_page_items, page_reserves_hero,
+    Do, FolderStyle, HOME_SORT_GROUP, HomeItem, HomeMenuTarget, HomeWidgetKind, PageDropTarget,
+    TransitionEffect, encode_grid_cell, encode_page_drop, grid_dims, item_sort_id,
+    layout_page_items, page_reserves_hero,
 };
 use pilune_core::msg::{Action, Card, Place, Sorted};
 use pilune_core::{t, tf};
@@ -83,12 +84,11 @@ impl GridSpec {
             48.0
         };
 
-        let (cols, rows, base_cw, base_ch, base_gap) = if screen_w < 1600.0 {
-            (10usize, 5usize, 112.0_f32, 98.0_f32, 12.0_f32)
-        } else if screen_w < 2200.0 {
-            (12usize, 6usize, 132.0_f32, 122.0_f32, 16.0_f32)
-        } else {
-            (14usize, 7usize, 148.0_f32, 152.0_f32, 18.0_f32)
+        let (cols, rows) = grid_dims(screen_w);
+        let (base_cw, base_ch, base_gap) = match (cols, rows) {
+            (10, 5) => (112.0_f32, 98.0_f32, 12.0_f32),
+            (12, 6) => (132.0_f32, 122.0_f32, 16.0_f32),
+            _ => (148.0_f32, 152.0_f32, 18.0_f32),
         };
 
         let avail_w = (screen_w - 48.0).max(400.0);
@@ -186,7 +186,8 @@ pub(crate) fn glass_app_tile_named(cx: &Cx, id: &str, name: &str, size: f32) -> 
     let inner_sz = (size * 0.74).round();
     let inner_r = (inner_sz * 0.24).round();
     let inner = if let Some(p) = cx.app.app_icon(id) {
-        pic(p, inner_sz, inner_sz).radius(inner_r)
+        // Avoid `.radius()` on `Kind::Pic` here: CPU WARP allocates an offscreen PushLayer per rounded icon.
+        pic(p, inner_sz, inner_sz)
     } else {
         let bg = fallback_color(id).alpha(0.92);
         let font_sz = (inner_sz * 0.44).clamp(10.0, 24.0);
@@ -203,11 +204,12 @@ pub(crate) fn glass_app_tile_named(cx: &Cx, id: &str, name: &str, size: f32) -> 
         (0.42, t.top.alpha(0.46)),
         (1.0, t.deep.alpha(0.68)),
     ]);
+    // Lightweight single-pass rim instead of multi-pass GlassRim on every icon tile.
     let rim = shape(
-        UiShape::GlassRim {
-            width: 1.15,
-            intensity: t.surface.glass.liquid_specular().max(0.65),
-            accent: t.accent_light,
+        UiShape::Edge {
+            width: 1.0,
+            value: 1.0,
+            color: WHITE.alpha(0.28),
         },
         Len::Px(size),
         Len::Px(size),
@@ -243,8 +245,18 @@ fn attach_home_drag(mut f: Frame<Action>, item_id: &str) -> Frame<Action> {
     f
 }
 
-fn edit_grid_node(cx: &Cx, g: &GridSpec, reserve_hero: bool) -> Node<Action> {
-    let drag_preview = cx.app.home.drag.as_ref().and_then(|d| {
+fn edit_grid_node(
+    cx: &Cx,
+    g: &GridSpec,
+    screen_w: f32,
+    page_idx: usize,
+    page_count: usize,
+    reserve_hero: bool,
+) -> Node<Action> {
+    let drag = cx.app.home.drag.as_ref();
+    let is_dragging = drag.is_some();
+    let target_page = drag.and_then(|d| d.target_page);
+    let drag_preview = drag.and_then(|d| {
         let (tc, tr) = d.target?;
         let sc = usize::from(d.span.0).clamp(1, g.cols);
         let sr = usize::from(d.span.1).clamp(1, g.rows);
@@ -254,6 +266,47 @@ fn edit_grid_node(cx: &Cx, g: &GridSpec, reserve_hero: bool) -> Node<Action> {
     let accent_light = cx.theme().accent_light;
     let hero_c = 4.min(g.cols);
     let hero_r = 2.min(g.rows);
+
+    let grid_w = g.cols as f32 * g.cell_w + (g.cols - 1) as f32 * g.gap;
+    let left_edge_w = (g.pad_x - 6.0).clamp(10.0, 56.0).min(g.pad_x);
+    let left_gap = (g.pad_x - left_edge_w).max(0.0);
+    let right_space = (screen_w - g.pad_x - grid_w).max(0.0);
+    let right_edge_w = (right_space - 6.0).clamp(0.0, 56.0).min(right_space);
+    let right_gap = (right_space - right_edge_w).max(0.0);
+
+    let edge_cell = |w: f32, target: PageDropTarget, active: bool, show_icon: bool, ic: &'static str| -> Node<Action> {
+        if !active || w < 10.0 {
+            return space().size(w, g.cell_h);
+        }
+        let is_target = target_page == Some(target);
+        let mut layers = Vec::new();
+        if is_dragging {
+            let (fill_c, rim_c, rim_w) = if is_target {
+                (accent.alpha(0.38), accent_light.alpha(0.95), 2.0)
+            } else {
+                (WHITE.alpha(0.07), WHITE.alpha(0.20), 1.0)
+            };
+            layers.push(space().size(w, g.cell_h).bg(fill_c).radius(14.0));
+            layers.push(
+                shape(
+                    UiShape::Edge { width: rim_w, value: 1.0, color: rim_c },
+                    Len::Px(w),
+                    Len::Px(g.cell_h),
+                )
+                .radius(14.0),
+            );
+            if show_icon && w >= 24.0 {
+                layers.push(
+                    row([icon(ic, 18.0).color(if is_target { WHITE } else { WHITE.alpha(0.86) })])
+                        .size(w, g.cell_h)
+                        .center(),
+                );
+            }
+        }
+        stack(layers)
+            .size(w, g.cell_h)
+            .sort_in(HOME_SORT_GROUP, encode_page_drop(target), None)
+    };
 
     let mut grid_rows = Vec::with_capacity(g.rows);
     for r in 0..g.rows {
@@ -284,9 +337,22 @@ fn edit_grid_node(cx: &Cx, g: &GridSpec, reserve_hero: bool) -> Node<Action> {
             };
             cells.push(cell);
         }
-        grid_rows.push(row(cells).gap(g.gap));
+        let show_ic = r == g.rows / 2;
+        let left_edge = edge_cell(left_edge_w, PageDropTarget::Prev, page_idx > 0, show_ic, "f-chevron-left");
+        let right_ic = if page_idx + 1 >= page_count { "f-add" } else { "f-chevron-right" };
+        let right_edge = edge_cell(right_edge_w, PageDropTarget::Next, true, show_ic, right_ic);
+        grid_rows.push(
+            row([
+                left_edge,
+                space().size(left_gap, g.cell_h),
+                row(cells).gap(g.gap),
+                space().size(right_gap, g.cell_h),
+                right_edge,
+            ])
+            .gap(0.0),
+        );
     }
-    col(grid_rows).gap(g.gap).pad(g.pad_x, g.pad_top, 0.0, 0.0)
+    col(grid_rows).gap(g.gap).pad(0.0, g.pad_top, 0.0, 0.0)
 }
 
 fn transition_from(effect: TransitionEffect, dir: i8, rect: RectF) -> RectF {
@@ -606,7 +672,7 @@ fn large_folder_frames(
     vec![body_frame, label_frame]
 }
 
-fn dock_apps(cx: &Cx) -> Vec<String> {
+fn dock_apps(cx: &Cx, rec: &[String]) -> Vec<String> {
     let top_bar_pinned: Vec<&str> = cx
         .app
         .config
@@ -618,12 +684,12 @@ fn dock_apps(cx: &Cx) -> Vec<String> {
         .map(String::as_str)
         .collect();
     let mut out = Vec::new();
-    for id in cx.app.recommended_apps(6) {
+    for id in rec {
         if out.len() >= 6 {
             break;
         }
-        if !top_bar_pinned.contains(&id.as_str()) && !out.contains(&id) {
-            out.push(id);
+        if !top_bar_pinned.contains(&id.as_str()) && !out.contains(id) {
+            out.push(id.clone());
         }
     }
     if out.len() < 6 {
@@ -696,6 +762,98 @@ fn edit_top_bar(cx: &Cx, screen_w: f32, safe_top: f32, page_count: usize, page_i
         .center();
     let f = make_frame(Key::of("home-edit-topbar"), rect, [23.0; 4], base_glass_fill(cx), Shadow::Small, content);
     frames::decorate(cx, f, true)
+}
+
+fn edit_page_bar(
+    cx: &Cx,
+    screen_w: f32,
+    safe_top: f32,
+    max_right: f32,
+    page_count: usize,
+    page_idx: usize,
+    draggable: bool,
+) -> Option<Frame<Action>> {
+    let avail = max_right - 16.0;
+    if avail < 152.0 {
+        return None;
+    }
+    let target_page = cx.app.home.drag.as_ref().and_then(|d| d.target_page);
+    let accent = cx.theme().accent;
+    let count = page_count.max(1);
+    let max_shown = (((avail - 112.0) / 36.0).floor() as isize).max(1) as usize;
+    let shown = count.min(max_shown);
+    let start = if shown >= count {
+        0
+    } else {
+        page_idx.saturating_sub(shown / 2).min(count - shown)
+    };
+    let end = start + shown;
+
+    let nav_btn = |ic: &'static str, lbl: &'static str, action: Action| -> Node<Action> {
+        row([icon(ic, 14.0).color(WHITE.alpha(0.92))])
+            .size(28.0, 32.0)
+            .hover(WHITE.alpha(0.16))
+            .radius(14.0)
+            .center()
+            .button(lbl, action)
+    };
+
+    let mut kids: Vec<Node<Action>> = Vec::with_capacity(shown + 3);
+    kids.push(nav_btn("f-chevron-left", t!("Trang trước", "Previous page"), Action::Home(Do::PageStep(-1))));
+    for i in start..end {
+        let is_active = i == page_idx;
+        let is_drop = target_page == Some(PageDropTarget::Page(i));
+        let bg = if is_drop {
+            accent
+        } else if is_active {
+            WHITE.alpha(0.24)
+        } else {
+            WHITE.alpha(0.06)
+        };
+        let fg = if is_drop { ink_on(accent) } else { WHITE };
+        let hover = if is_drop { cx.theme().accent_light } else { WHITE.alpha(0.18) };
+        let mut btn = row([text(format!("{}", i + 1), 12.5, 600).color(fg)])
+            .size(32.0, 32.0)
+            .bg(bg)
+            .hover(hover)
+            .radius(16.0)
+            .center()
+            .button(tf!("Trang {}", "Page {}", i + 1), Action::Home(Do::Page(i)));
+        if draggable && !is_active {
+            btn = btn.sort_in(HOME_SORT_GROUP, encode_page_drop(PageDropTarget::Page(i)), None);
+        }
+        kids.push(btn);
+    }
+
+    let is_new_drop = target_page == Some(PageDropTarget::New);
+    let mut add_btn = row([icon("f-add", 14.0).color(if is_new_drop { ink_on(accent) } else { WHITE })])
+        .size(32.0, 32.0)
+        .bg(if is_new_drop { accent } else { WHITE.alpha(0.10) })
+        .hover(if is_new_drop { cx.theme().accent_light } else { WHITE.alpha(0.20) })
+        .radius(16.0)
+        .center()
+        .button(t!("Thêm trang mới", "Add new page"), Action::Home(Do::AddPage));
+    if draggable {
+        add_btn = add_btn.sort_in(HOME_SORT_GROUP, encode_page_drop(PageDropTarget::New), None);
+    }
+    kids.push(add_btn);
+    kids.push(nav_btn("f-chevron-right", t!("Trang sau", "Next page"), Action::Home(Do::PageStep(1))));
+
+    let gap = 4.0_f32;
+    let w = 16.0
+        + 56.0
+        + (shown + 1) as f32 * 32.0
+        + kids.len().saturating_sub(1) as f32 * gap;
+    let h = 46.0;
+    let x = ((screen_w - w) * 0.5).min(max_right - w).max(16.0);
+    let rect = RectF { x, y: safe_top + 14.0, w, h };
+    let content = row(kids)
+        .size(w, h)
+        .pad(8.0, 0.0, 8.0, 0.0)
+        .gap(gap)
+        .center();
+    let f = make_frame(Key::of("home-edit-pages"), rect, [23.0; 4], base_glass_fill(cx), Shadow::Small, content);
+    Some(frames::decorate(cx, f, true))
 }
 
 fn selection_bar(cx: &Cx, screen_w: f32, y: f32) -> Frame<Action> {
@@ -875,8 +1033,8 @@ fn page_dots_frame(cx: &Cx, screen_w: f32, y: f32, total_pages: usize, active: u
     frames::decorate(cx, f, true)
 }
 
-fn dock_frame(cx: &Cx, screen_w: f32, y: f32) -> Frame<Action> {
-    let apps = dock_apps(cx);
+fn dock_frame(cx: &Cx, screen_w: f32, y: f32, rec: &[String]) -> Frame<Action> {
+    let apps = dock_apps(cx, rec);
     let mut items: Vec<Node<Action>> = apps
         .iter()
         .map(|id| {
@@ -976,7 +1134,7 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
 
     // Frame #0: full-screen transparent catch-all backdrop (hosts edit-mode drop grid when editable).
     let mut backdrop = if draggable {
-        stack([edit_grid_node(cx, &g, reserve_hero)])
+        stack([edit_grid_node(cx, &g, screen_w, page_idx, page_count, reserve_hero)])
             .size(screen_w, screen_h)
             .align(Align::Start)
             .justify(Align::Start)
@@ -1017,6 +1175,17 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
         f.from = slide_from(rect);
         out.push(frames::decorate(cx, f, false));
     }
+
+    // Compute recommended apps once per home frame build instead of twice.
+    let needs_rec = (g.show_dock && !editing)
+        || page_items
+            .iter()
+            .any(|it| matches!(it, HomeItem::Widget { kind: HomeWidgetKind::SuggestedApps, .. }));
+    let rec_apps: Vec<String> = if needs_rec {
+        cx.app.recommended_apps(6)
+    } else {
+        Vec::new()
+    };
 
     // Shared deterministic layout engine (honors pinned `spots` first, then `auto_fill`).
     let placements = page_opt
@@ -1089,7 +1258,7 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
             },
             HomeItem::Widget { id, kind } => {
                 let rad = widget_radius(*kind);
-                let raw_inner = home_widgets::widget_content(cx, *kind, rect.w, rect.h);
+                let raw_inner = home_widgets::widget_content_with_rec(cx, *kind, rect.w, rect.h, &rec_apps);
                 let inner = if draggable {
                     raw_inner.inert()
                 } else {
@@ -1152,7 +1321,12 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
     };
 
     if editing {
-        out.push(edit_top_bar(cx, screen_w, safe_top, page_count, page_idx));
+        let top_bar = edit_top_bar(cx, screen_w, safe_top, page_count, page_idx);
+        let max_right = top_bar.rect.x - 12.0;
+        if let Some(page_bar) = edit_page_bar(cx, screen_w, safe_top, max_right, page_count, page_idx, draggable) {
+            out.push(page_bar);
+        }
+        out.push(top_bar);
         if !st.selected.is_empty() {
             out.push(selection_bar(cx, screen_w, toolbar_y - 56.0));
         }
@@ -1163,7 +1337,7 @@ pub fn home_frames(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>> 
         }
         out.push(page_dots_frame(cx, screen_w, g.dots_y, page_count, page_idx, !g.show_dock));
         if g.show_dock {
-            out.push(dock_frame(cx, screen_w, g.dock_y));
+            out.push(dock_frame(cx, screen_w, g.dock_y, &rec_apps));
         }
     }
 

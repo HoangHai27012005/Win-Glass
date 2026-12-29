@@ -1093,48 +1093,39 @@ fn draw_shape(ink: &Ink, rt: &ID2D1RenderTarget, shape: &Shape, r: RectF, radius
             };
             let rr = d2d_rrect(inner, rad);
 
-            // Pass 0: ánh sáng bề mặt kính chéo 145° mềm kiểu HyperOS 4.
-            let sheen_stops = [
-                D2D1_GRADIENT_STOP { position: 0.00, color: d2d_color(WHITE.alpha((0.12 * k).clamp(0.0, 0.15))) },
-                D2D1_GRADIENT_STOP {
-                    position: 0.22,
-                    color: d2d_color(Color { r: accent.r, g: accent.g, b: accent.b, a: (0.045 * k).clamp(0.0, 0.08) }),
-                },
-                D2D1_GRADIENT_STOP { position: 0.38, color: d2d_color(WHITE.alpha(0.0)) },
-                D2D1_GRADIENT_STOP { position: 0.78, color: d2d_color(WHITE.alpha(0.0)) },
-                D2D1_GRADIENT_STOP { position: 1.00, color: d2d_color(WHITE.alpha((0.025 * k).clamp(0.0, 0.04))) },
-            ];
-            // SAFETY: Tạo gradient chéo mềm và phủ lên hình chữ nhật bo góc trong phiên BeginDraw hợp lệ.
-            unsafe {
-                if let Ok(col) = rt.CreateGradientStopCollection(&sheen_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-                    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: Vector2 { x: r.x, y: r.y },
-                        endPoint: Vector2 { x: r.x + r.w * 0.85, y: r.y + r.h },
-                    };
-                    if let Ok(sheen_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
-                        rt.FillRoundedRectangle(&rr, &sheen_brush);
+            // Pass 1: soft diagonal surface sheen (skip tiny icons/badges to save CPU WARP).
+            if r.w >= 48.0 && r.h >= 48.0 {
+                let sheen_stops = [
+                    D2D1_GRADIENT_STOP { position: 0.00, color: d2d_color(WHITE.alpha((0.11 * k).clamp(0.0, 0.14))) },
+                    D2D1_GRADIENT_STOP { position: 0.36, color: d2d_color(WHITE.alpha(0.0)) },
+                    D2D1_GRADIENT_STOP { position: 0.78, color: d2d_color(WHITE.alpha(0.0)) },
+                    D2D1_GRADIENT_STOP { position: 1.00, color: d2d_color(WHITE.alpha((0.025 * k).clamp(0.0, 0.04))) },
+                ];
+                // SAFETY: Valid gradient collection and rounded rect fill inside BeginDraw.
+                unsafe {
+                    if let Ok(col) = rt.CreateGradientStopCollection(&sheen_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: Vector2 { x: r.x, y: r.y },
+                            endPoint: Vector2 { x: r.x + r.w * 0.85, y: r.y + r.h },
+                        };
+                        if let Ok(sheen_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
+                            rt.FillRoundedRectangle(&rr, &sheen_brush);
+                        }
                     }
                 }
             }
 
-            // Pass 1: viền nền mảnh đều giúp tách khối kính khỏi nền phía sau.
-            if let Some(base_brush) = solid_brush(rt, WHITE.alpha(0.16 + 0.14 * k)) {
-                // SAFETY: `rt` và `base_brush` hợp lệ trong phiên BeginDraw.
-                unsafe { rt.DrawRoundedRectangle(&rr, &base_brush, *width, None) };
-            }
-
-            // Pass 2: viền khúc xạ chéo specular 130° (sáng góc trên-trái, ấm nhẹ góc dưới-phải).
+            // Pass 2: combined specular glass rim (130° diagonal highlight + base rim).
             let rim_stops = [
-                D2D1_GRADIENT_STOP { position: 0.00, color: d2d_color(WHITE.alpha((0.72 * k).clamp(0.0, 0.92))) },
+                D2D1_GRADIENT_STOP { position: 0.00, color: d2d_color(WHITE.alpha((0.76 * k).clamp(0.24, 0.92))) },
                 D2D1_GRADIENT_STOP {
-                    position: 0.18,
-                    color: d2d_color(Color { r: accent.r, g: accent.g, b: accent.b, a: (0.34 * k).clamp(0.0, 0.65) }),
+                    position: 0.20,
+                    color: d2d_color(Color { r: accent.r, g: accent.g, b: accent.b, a: (0.36 * k).clamp(0.14, 0.65) }),
                 },
-                D2D1_GRADIENT_STOP { position: 0.48, color: d2d_color(WHITE.alpha(0.03)) },
-                D2D1_GRADIENT_STOP { position: 0.82, color: d2d_color(WHITE.alpha(0.05)) },
-                D2D1_GRADIENT_STOP { position: 1.00, color: d2d_color(Color::rgb(0xffc698).alpha((0.26 * k).clamp(0.0, 0.50))) },
+                D2D1_GRADIENT_STOP { position: 0.55, color: d2d_color(WHITE.alpha((0.14 + 0.08 * k).clamp(0.12, 0.28))) },
+                D2D1_GRADIENT_STOP { position: 1.00, color: d2d_color(Color::rgb(0xffc698).alpha((0.28 * k).clamp(0.12, 0.50))) },
             ];
-            // SAFETY: Tạo gradient tuyến tính chéo và vẽ viền bo góc trên `rt` hợp lệ.
+            // SAFETY: Valid linear gradient brush and rounded rect stroke inside BeginDraw.
             unsafe {
                 if let Ok(col) = rt.CreateGradientStopCollection(&rim_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
                     let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
@@ -1143,52 +1134,6 @@ fn draw_shape(ink: &Ink, rt: &ID2D1RenderTarget, shape: &Shape, r: RectF, radius
                     };
                     if let Ok(grad_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
                         rt.DrawRoundedRectangle(&rr, &grad_brush, *width, None);
-                    }
-                }
-            }
-
-            // Pass 3: mép sáng vát trên kiểu HyperOS 4 (inner top bevel highlight) và phản quang đáy.
-            if r.w > 4.0 && r.h > 4.0 {
-                let inset = *width + 0.5;
-                let bv_w = (r.w - 2.0 * inset).max(0.0);
-                let bv_h = (r.h - 2.0 * inset).max(0.0);
-                if bv_w > 1.0 && bv_h > 1.0 {
-                    let bv_most = (bv_w * 0.5).min(bv_h * 0.5);
-                    let bv_rad = if radius > 0.0 { (radius - inset).clamp(0.0, bv_most) } else { bv_most };
-                    let bv_rect = RectF { x: r.x + inset, y: r.y + inset, w: bv_w, h: bv_h };
-                    let bv_stops = [
-                        D2D1_GRADIENT_STOP { position: 0.0, color: d2d_color(WHITE.alpha(0.42 * k)) },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(WHITE.alpha(0.0)) },
-                    ];
-                    // SAFETY: Tạo gradient dọc cho vệt vát sáng trên và vẽ nét mảnh 1 px trên `rt` hợp lệ.
-                    unsafe {
-                        if let Ok(col) = rt.CreateGradientStopCollection(&bv_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-                            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                                startPoint: Vector2 { x: r.x, y: r.y },
-                                endPoint: Vector2 { x: r.x, y: r.y + (r.h * 0.38).max(4.0) },
-                            };
-                            if let Ok(bv_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
-                                rt.DrawRoundedRectangle(&d2d_rrect(bv_rect, bv_rad), &bv_brush, 1.0, None);
-                            }
-                        }
-                    }
-
-                    // Pass 4: phản quang caustic mảnh ở đáy trong.
-                    let bot_stops = [
-                        D2D1_GRADIENT_STOP { position: 0.0, color: d2d_color(WHITE.alpha(0.0)) },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(WHITE.alpha(0.14 * k)) },
-                    ];
-                    // SAFETY: Tạo gradient dọc ngược cho vệt phản quang đáy trong và vẽ nét mảnh 1 px trên `rt` hợp lệ.
-                    unsafe {
-                        if let Ok(col) = rt.CreateGradientStopCollection(&bot_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-                            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                                startPoint: Vector2 { x: r.x, y: r.y + r.h * 0.72 },
-                                endPoint: Vector2 { x: r.x, y: r.y + r.h },
-                            };
-                            if let Ok(bot_brush) = rt.CreateLinearGradientBrush(&props, None, &col) {
-                                rt.DrawRoundedRectangle(&d2d_rrect(bv_rect, bv_rad), &bot_brush, 1.0, None);
-                            }
-                        }
                     }
                 }
             }

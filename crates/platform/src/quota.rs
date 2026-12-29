@@ -404,8 +404,8 @@ fn due(tool: Tool, why: Why, age: Unix) -> bool {
 const TOOLS: [Tool; 3] = [Tool::Claude, Tool::Codex, Tool::Antigravity];
 
 pub struct Quotas {
-    worker: Worker,
     state: Arc<Mutex<State>>,
+    in_flight: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct State {
@@ -418,9 +418,8 @@ struct State {
 }
 
 impl Quotas {
-    pub fn start(worker: &Worker, use_t3: bool, known: Vec<Quota>, emit: Emit) -> Self {
+    pub fn start(_worker: &Worker, use_t3: bool, known: Vec<Quota>, emit: Emit) -> Self {
         Self {
-            worker: worker.clone(),
             state: Arc::new(Mutex::new(State {
                 use_t3,
                 known,
@@ -429,6 +428,7 @@ impl Quotas {
                 last: Default::default(),
                 t3_last: None,
             })),
+            in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -441,10 +441,32 @@ impl Quotas {
 
     pub fn refresh(&self, why: Why) {
         let state = Arc::downgrade(&self.state);
-        self.worker.slow(move || {
-            if let Some(state) = state.upgrade() {
-                state.lock().unwrap().refresh(why);
+        let in_flight = self.in_flight.clone();
+        if in_flight
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return;
+        }
+        // Run off the shared `worker.slow` queue and NEVER hold `self.state` mutex across subprocess I/O
+        // so UI calls to `Quotas::sync()` never block for 30-120s.
+        crate::worker::aside(move || {
+            struct Guard(Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
             }
+            let _guard = Guard(in_flight);
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            refresh_unlocked(&state, why);
         });
     }
 }
@@ -456,61 +478,76 @@ fn now() -> Unix {
         .as_secs() as Unix
 }
 
-impl State {
-    fn send(&mut self, tool: Tool, rows: Vec<Quota>) {
-        let hint = self.active_hints.get(tool.key()).map(String::as_str);
-        let merged = quota::merge_tool_accounts(&self.known, tool, rows, hint);
-        self.known.retain(|q| q.tool != tool);
-        self.known.extend_from_slice(&merged);
-        (self.emit)(Event::Quota(tool, merged));
+fn refresh_unlocked(state_arc: &Mutex<State>, why: Why) {
+    if blocked(why) {
+        return;
     }
 
-    fn refresh(&mut self, why: Why) {
-        if blocked(why) {
-            return;
-        }
-        if self.use_t3 {
-            let time = now();
-            if self.t3_last.map_or_else(
+    // Snapshot T3 decision without holding the lock during CLI execution.
+    let use_t3 = {
+        let mut st = state_arc.lock().unwrap();
+        let time = now();
+        if st.use_t3 {
+            let skip = st.t3_last.map_or_else(
                 || {
-                    self.known.iter().any(|q| {
+                    st.known.iter().any(|q| {
                         q.source == QuotaSource::T3Code
                             && (0..300).contains(&time.saturating_sub(q.read_at))
                     })
                 },
                 |t| t.elapsed().as_secs() < 300,
-            ) {
+            );
+            if skip {
                 return;
             }
-            self.t3_last = Some(Instant::now());
-            if let Some(path) = find("t3") {
-                match invoke(&path, &["usage", "limits"], "") {
-                    Some(s) if t3_offline(&s) => (),
-                    Some(s) => return self.distribute(quota::t3(&s, now())),
-                    None => return self.distribute(Err(QuotaState::Unreadable)),
+            st.t3_last = Some(Instant::now());
+            true
+        } else {
+            false
+        }
+    };
+
+    if use_t3 {
+        if let Some(path) = find("t3") {
+            match invoke(&path, &["usage", "limits"], "") {
+                Some(s) if t3_offline(&s) => (),
+                Some(s) => {
+                    let parsed = quota::t3(&s, now());
+                    state_arc.lock().unwrap().distribute(parsed);
+                    return;
+                }
+                None => {
+                    state_arc.lock().unwrap().distribute(Err(QuotaState::Unreadable));
+                    return;
                 }
             }
-            self.send(
-                Tool::Antigravity,
-                failed(
-                    Tool::Antigravity,
-                    &self.known,
-                    QuotaState::Stale,
-                    QuotaSource::T3Code,
-                ),
-            );
         }
-        for (tool, name) in TOOLS.into_iter().zip(["claude", "codex", "agy"]) {
-            if self.use_t3 && tool == Tool::Antigravity {
-                continue;
-            }
-            let time = now();
-            let age = self
+        let mut st = state_arc.lock().unwrap();
+        let rows = failed(
+            Tool::Antigravity,
+            &st.known,
+            QuotaState::Stale,
+            QuotaSource::T3Code,
+        );
+        st.send(Tool::Antigravity, rows);
+    }
+
+    for (tool, name) in TOOLS.into_iter().zip(["claude", "codex", "agy"]) {
+        if use_t3 && tool == Tool::Antigravity {
+            continue;
+        }
+        if blocked(why) {
+            return;
+        }
+        let time = now();
+        let known_for_tool = {
+            let mut st = state_arc.lock().unwrap();
+            let age = st
                 .last
                 .get(&tool)
                 .map(|i| i.elapsed().as_secs() as Unix)
                 .unwrap_or_else(|| {
-                    self.known
+                    st.known
                         .iter()
                         .filter(|q| q.tool == tool && q.read_at <= time)
                         .map(|q| time.saturating_sub(q.read_at))
@@ -520,13 +557,21 @@ impl State {
             if !due(tool, why, age) {
                 continue;
             }
-            if blocked(why) {
-                return;
-            }
-            self.last.insert(tool, Instant::now());
-            let rows = native(tool, find(name).as_deref(), &self.known, time);
-            self.send(tool, rows);
-        }
+            st.last.insert(tool, Instant::now());
+            st.known.clone()
+        };
+        let rows = native(tool, find(name).as_deref(), &known_for_tool, time);
+        state_arc.lock().unwrap().send(tool, rows);
+    }
+}
+
+impl State {
+    fn send(&mut self, tool: Tool, rows: Vec<Quota>) {
+        let hint = self.active_hints.get(tool.key()).map(String::as_str);
+        let merged = quota::merge_tool_accounts(&self.known, tool, rows, hint);
+        self.known.retain(|q| q.tool != tool);
+        self.known.extend_from_slice(&merged);
+        (self.emit)(Event::Quota(tool, merged));
     }
 
     fn distribute(&mut self, result: Result<Vec<Quota>, QuotaState>) {

@@ -1066,6 +1066,8 @@ impl Shell {
             }
             let _cost = crate::ram::cost(kind(&items[0]));
             let only_table_hover = coalesce_table_hover(&mut items);
+            let only_dock = coalesce_dock(&mut items);
+            let only_focus_home = items.iter().all(|item| matches!(item, Item::FocusHome(_)));
             let alert = self.app.terminal_alert;
             let mut glass = GlassBatch::default();
             let only_glass = items.iter().all(|item| matches!(item, Item::GlassCheck));
@@ -1256,9 +1258,10 @@ impl Shell {
                     && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
                 {
                     old.dirty(&self.app, &effects)
-                } else if only_table_hover
-                    && effects.is_empty()
-                    && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
+                } else if (only_focus_home && effects.is_empty())
+                    || (only_table_hover
+                        && effects.is_empty()
+                        && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some()))
                 {
                     false
                 } else if only_samples
@@ -1280,7 +1283,13 @@ impl Shell {
                         self.switch.takes_keys(false);
                     }
                 }
-                if !blur_changed && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
+                if !blur_changed
+                    && only_dock
+                    && effects.is_empty()
+                    && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
+                {
+                    self.render_bar_only();
+                } else if !blur_changed && old_visibility == (self.app.bar_up, self.app.tucked, self.app.open.is_some())
                     && let Some(lyrics) = quiet.and_then(|q| q.lyric_only(&self.app, &effects))
                     && (old_sample == self.app.sample || self.refresh_sample())
                 {
@@ -1522,6 +1531,7 @@ impl Shell {
         for m in &mut self.monitors {
             m.bar_frames.clear();
             m.pill_frames.clear();
+            m.home_frames.clear();
         }
         self.pop_frames.clear();
         self.switch_frames.clear();
@@ -1895,6 +1905,28 @@ impl Shell {
             if !frames::update_machine(&cx, w, &m.bar, &mut m.bar_frames) { return false; }
         }
         true
+    }
+
+    fn render_bar_only(&mut self) {
+        for i in 0..self.monitors.len() {
+            if !self.bar_visible(i) {
+                continue;
+            }
+            let w = self.logical_width(i);
+            let busy = self.app.sorting.is_some() || self.app.open.is_some();
+            let bar = if layout_bar(self.app.bar_tucked(i), busy, !self.monitors[i].clusters.is_empty()) {
+                let (bar, clusters) = frames::bar(&self.cx(i), w);
+                self.monitors[i].clusters = clusters;
+                bar
+            } else {
+                vec![frames::tucked_strip(&self.cx(i), w)]
+            };
+            let m = &mut self.monitors[i];
+            if m.bar_frames != bar {
+                m.bar_frames.clone_from(&bar);
+                m.bar.set(bar);
+            }
+        }
     }
 
     fn render_once(&mut self) {
@@ -2824,7 +2856,12 @@ impl Shell {
     }
 
     fn owns(&self, hwnd: HWND) -> bool {
-        hwnd == self.pop.hwnd() || hwnd == self.switch.hwnd() || self.monitors.iter().any(|m| hwnd == m.pill.hwnd() || hwnd == m.bar.hwnd())
+        hwnd == self.pop.hwnd()
+            || hwnd == self.switch.hwnd()
+            || self
+                .monitors
+                .iter()
+                .any(|m| hwnd == m.pill.hwnd() || hwnd == m.bar.hwnd() || hwnd == m.home.hwnd())
     }
 
     // ---- Khay ----
@@ -4033,6 +4070,13 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         // Tắt máy hay đăng xuất thì Windows dừng Pilune ngay, không kịp chạy phần dọn thường lệ.
         WM_ENDSESSION if wp.0 != 0 => {
             pilune_platform::banners::restore();
+            SHELL.with(|shell| {
+                if let Ok(mut shell) = shell.try_borrow_mut()
+                    && let Some(shell) = shell.as_mut()
+                {
+                    shell.files.flush(Some(&shell.app.saved));
+                }
+            });
             LRESULT(0)
         }
         WM_QUEUE | WM_TIMER | WM_UI_PING | WM_SETTINGCHANGE | WM_POWERBROADCAST => {
@@ -4341,6 +4385,16 @@ fn title_batch_keeps_icon_and_attention_changes() {
 
 // Win đã cập nhật lớp phủ ngay khi nhận WM_MOUSEMOVE. Core chỉ cần biết có giữ
 // thứ tự dòng ở lần lấy mẫu sau hay không. Giữ nguyên thứ tự khi có tin khác xen vào.
+fn coalesce_dock(items: &mut Vec<Item>) -> bool {
+    if !items.iter().all(|item| matches!(item, Item::Msg(Msg::Do(_, Action::Dock(_))))) {
+        return false;
+    }
+    if items.len() > 1 {
+        items.drain(..items.len() - 1);
+    }
+    !items.is_empty()
+}
+
 fn coalesce_table_hover(items: &mut Vec<Item>) -> bool {
     if !items.iter().all(|item| matches!(item, Item::Msg(Msg::Do(_, Action::TaskMgr(taskmgr::Do::HoverTable(_)))))) {
         return false;
@@ -4368,10 +4422,34 @@ fn sample_dirty(app: &App, old: pilune_core::data::Sample, visible: bool) -> boo
     if app.open.is_some() || app.settings.is_some() || app.sorting.is_some() {
         return true;
     }
-    if !visible || app.side_of("machine").is_none() {
+    let home_needs_sample = app.config.home.enabled
+        && app
+            .config
+            .home
+            .pages
+            .get(app.home.page)
+            .is_some_and(|p| {
+                p.items.iter().any(|it| {
+                    matches!(
+                        it,
+                        pilune_core::home::HomeItem::Widget {
+                            kind: pilune_core::home::HomeWidgetKind::SystemCard
+                                | pilune_core::home::HomeWidgetKind::QuickClean,
+                            ..
+                        }
+                    )
+                })
+            });
+    if !home_needs_sample && (!visible || app.side_of("machine").is_none()) {
         return false;
     }
     let new = app.sample;
+    if home_needs_sample && (old.cpu != new.cpu || old.gpu != new.gpu || old.ram.percent().min(100) != new.ram.percent().min(100)) {
+        return true;
+    }
+    if !visible || app.side_of("machine").is_none() {
+        return false;
+    }
     old.gpu.is_some() != new.gpu.is_some()
         || app.bar_parts("machine").into_iter().any(|(part, shown)| {
             shown && match part {

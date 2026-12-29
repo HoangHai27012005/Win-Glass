@@ -1613,3 +1613,98 @@ fn disabled_menu_items_show_dimmed_icon_and_text() {
         }
     }
 }
+
+#[test]
+fn bar_overflow_and_stale_pointer_guards() {
+    let ink = Ink::new().unwrap();
+    let screen_w = 1280.0;
+
+    // 1. dock_pointer returns None for stale coordinates outside the Apps cluster.
+    let mut app = sample_app(&ink);
+    app.config.dock.magnify = pilune_core::config::Magnify::Medium;
+    app.config.dock.labels = false;
+    let pill_w = 240.0;
+    let base_cx = Cx::new(&app, 0, &ink);
+    let places = view::bar(&base_cx, screen_w, pill_w);
+    let apps = places
+        .iter()
+        .find(|(c, _)| *c == Cluster::Apps)
+        .expect("Apps cluster visible")
+        .1;
+
+    app.dock = Some(pilune_core::dock::Dock { monitor: 0, x: Some((apps.x - 10.0) as i32) });
+    assert_eq!(view::dock_pointer(&Cx::new(&app, 0, &ink), screen_w, pill_w), None);
+
+    app.dock = Some(pilune_core::dock::Dock { monitor: 0, x: Some((apps.x + apps.w + 10.0) as i32) });
+    assert_eq!(view::dock_pointer(&Cx::new(&app, 0, &ink), screen_w, pill_w), None);
+
+    app.dock = Some(pilune_core::dock::Dock { monitor: 0, x: Some((apps.x + apps.w * 0.5) as i32) });
+    assert!(view::dock_pointer(&Cx::new(&app, 0, &ink), screen_w, pill_w).is_some());
+
+    // 2. With dock.labels = true and an open/wide pill, all clusters fit within [0, screen_w]
+    //    and do not overlap the centered pill or Cluster::Status.
+    let mut app_labels = sample_app(&ink);
+    app_labels.config.dock.labels = true;
+    app_labels.open = Some(Open { monitor: 0, place: Place::Panel(Page::Home), held: true });
+    for i in 0..8 {
+        app_labels.apps.push(AppEntry {
+            id: format!("extra-app-{i}"),
+            name: format!("Extra App Name {i}"),
+            windows: vec![],
+            icon: None,
+        });
+    }
+    let wide_pill_w: f32 = 420.0;
+    let pill_left = (screen_w - wide_pill_w.ceil()) * 0.5;
+    let pill_right = pill_left + wide_pill_w.ceil();
+    let mut cx_labels = Cx::new(&app_labels, 0, &ink);
+    cx_labels.pill_w = Some(wide_pill_w);
+    cx_labels.apps_cap = Some(view::apps_limit(&cx_labels, screen_w, wide_pill_w));
+    let placed_labels = view::bar(&cx_labels, screen_w, wide_pill_w);
+    for (c, r) in &placed_labels {
+        assert!(r.x >= -0.01 && r.x + r.w <= screen_w + 0.01, "{c:?} out of screen: {r:?}");
+        if *c != Cluster::Walls && *c != Cluster::Status {
+            let overlaps_pill = r.x < pill_right - 0.01 && r.x + r.w > pill_left + 0.01;
+            assert!(!overlaps_pill, "{c:?} overlaps pill [{pill_left}, {pill_right}]: {r:?}");
+        }
+    }
+    if let Some(&(_, status_r)) = placed_labels.iter().find(|(c, _)| *c == Cluster::Status) {
+        for (c, r) in &placed_labels {
+            if *c != Cluster::Status {
+                let overlaps = r.x < status_r.x + status_r.w - 0.01 && r.x + r.w > status_r.x + 0.01;
+                assert!(!overlaps, "{c:?} overlaps Status {status_r:?}: {r:?}");
+            }
+        }
+    }
+
+    // 3. With cx.apart() == true (bar Bottom, pill Top) and Status inside bar.right, Apps never overflows or collides with Status.
+    let mut app_apart = sample_app(&ink);
+    app_apart.config.bar.position = Edge::Bottom;
+    app_apart.config.pill.edge = pilune_core::config::PillEdge::Top;
+    app_apart.config.bar.right.push("status".into());
+    for i in 0..15 {
+        app_apart.apps.push(AppEntry {
+            id: format!("bottom-app-{i}"),
+            name: format!("Bottom App {i}"),
+            windows: vec![],
+            icon: None,
+        });
+    }
+    let mut cx_apart = Cx::new(&app_apart, 0, &ink);
+    assert!(cx_apart.apart());
+    cx_apart.apps_cap = Some(view::apps_limit(&cx_apart, screen_w, 0.0));
+    let placed_apart = view::bar(&cx_apart, screen_w, 0.0);
+    let status_r = placed_apart
+        .iter()
+        .find(|(c, _)| *c == Cluster::Status)
+        .expect("Status present in apart bar")
+        .1;
+    let apps_r = placed_apart
+        .iter()
+        .find(|(c, _)| *c == Cluster::Apps)
+        .expect("Apps present in apart bar")
+        .1;
+    assert!(apps_r.x >= -0.01 && apps_r.x + apps_r.w <= screen_w + 0.01, "Apps out of screen: {apps_r:?}");
+    let overlaps_status = apps_r.x < status_r.x + status_r.w - 0.01 && apps_r.x + apps_r.w > status_r.x + 0.01;
+    assert!(!overlaps_status, "Apps {apps_r:?} overlaps Status {status_r:?}");
+}

@@ -958,6 +958,7 @@ struct FrameVisual<A> {
     exiting_until: Option<Instant>,
     /// Đang bị kéo đi: khung nằm ở đây, chỗ của nó trong `frame` chỉ để trống chờ thả.
     held: Option<RectF>,
+    scroll_gen: u64,
 }
 
 /// Tham số hình cắt bo góc cho cả bo đều `[r, r, r, r]` và notch `[0, 0, r, r]`.
@@ -1419,6 +1420,7 @@ impl<A: Clone + PartialEq> FrameVisual<A> {
             opacity_until,
             exiting_until: None,
             held: None,
+            scroll_gen: 0,
         })
     }
 
@@ -3005,7 +3007,7 @@ impl InputFieldState {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CursorKind {
     Arrow,
     Hand,
@@ -3095,6 +3097,7 @@ struct WinState<A> {
     frames: Vec<FrameVisual<A>>,
     exiting_frames: Vec<FrameVisual<A>>,
     scrolls: HashMap<Key, f32>,
+    scroll_gen: u64,
     tracking_mouse: bool,
     hovered_frame: Option<Key>,
     /// Khung đang được báo chỗ của chuột, xem [`Node::follow`].
@@ -3337,6 +3340,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 frames: Vec::new(),
                 exiting_frames: Vec::new(),
                 scrolls: HashMap::new(),
+                scroll_gen: 0,
                 tracking_mouse: false,
                 hovered_frame: None,
                 following: None,
@@ -3651,6 +3655,8 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                     g.close(&self.inner.host_root);
                 }
                 st.sort_scroll_timer = false;
+                st.following = None;
+                st.tracking_mouse = false;
                 // SAFETY: Huỷ timer tooltip, tự cuộn và đặt timer bỏ mặt vẽ sau 15 giây.
                 unsafe {
                     let _ = KillTimer(Some(self.inner.hwnd), TIMER_TIP);
@@ -3961,21 +3967,45 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         for f in frames {
             let id = f.id;
             if let Some(mut fv) = existing.remove(&id) {
+                let glass_stale =
+                    matches!(fv.frame.fill, Fill::Glass(_)) && fv.glass_gen != self.ui.glass_gen();
+                let unchanged = !force_scale_refresh
+                    && fv.held.is_none()
+                    && !glass_stale
+                    && fv.frame == f
+                    && fv.scroll_gen == st.scroll_gen;
+                if unchanged {
+                    next_frames.push(fv);
+                    continue;
+                }
                 discarded |= updated(fv.update(&self.ui, f, scale, force_scale_refresh, false, &scrolls_snapshot));
+                fv.scroll_gen = st.scroll_gen;
                 next_frames.push(fv);
             } else if let Some(pos) = st.exiting_frames.iter().position(|ef| ef.id == id) {
                 let mut fv = st.exiting_frames.remove(pos);
                 fv.exiting_until = None;
                 discarded |= updated(fv.update(&self.ui, f, scale, force_scale_refresh, true, &scrolls_snapshot));
+                fv.scroll_gen = st.scroll_gen;
                 next_frames.push(fv);
-            } else if let Ok(fv) =
+            } else if let Ok(mut fv) =
                 FrameVisual::new(&self.ui, &self.host_root, f, scale, &scrolls_snapshot)
             {
+                fv.scroll_gen = st.scroll_gen;
                 added.push(next_frames.len());
                 next_frames.push(fv);
             }
         }
         st.frames = next_frames;
+
+        // Clear stale hover-follow tracking if the followed frame disappeared or pointer left it.
+        if let Some((follow_key, _)) = st.following.as_ref() {
+            let keep = st.frames.iter().any(|fv| {
+                fv.hit.targets.iter().any(|t| t.key == Some(*follow_key) && hit::rect_contains(t.rect, st.pointer.0, st.pointer.1))
+            });
+            if !keep {
+                st.following = None;
+            }
+        }
 
         // Khung mới được tạo ở trên cùng, đưa nó xuống dưới khung đứng ngay sau nó trong danh sách.
         if let Ok(kids) = self.host_root.Children() {
@@ -4073,7 +4103,11 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 }
             }
         }
+        let before_len = st.scrolls.len();
         st.scrolls.retain(|k, _| seen.contains(k));
+        if st.scrolls.len() != before_len {
+            st.scroll_gen = st.scroll_gen.wrapping_add(1);
+        }
         st.reveals.retain(|k, _| seen.contains(k));
     }
 
@@ -4084,6 +4118,9 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
             if let Some(ho) = &mut st.hover_overlay { ho.hide(self.ui.compositor(), true); }
         }
         let from = st.scrolls.insert(key, to).unwrap_or(0.0);
+        if (from - to).abs() > 0.01 {
+            st.scroll_gen = st.scroll_gen.wrapping_add(1);
+        }
         let f = &mut st.frames[frame];
         if glide && st.visible && !self.ui.is_reduced_motion() {
             // Chỗ cách đích quá một khung nhìn không được vẽ, nên nhảy tới gần rồi mới trượt đoạn cuối.
@@ -5023,7 +5060,15 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 }
                 st.cursor = if t.is_input {
                     CursorKind::IBeam
-                } else if t.is_clickable() {
+                } else if t.is_clickable()
+                    || st
+                        .frames
+                        .iter()
+                        .find(|f| f.id == tr.frame_id)
+                        .is_some_and(|f| {
+                            hit::holding(&f.hit, lx, ly, |c| c.is_clickable()).is_some()
+                        })
+                {
                     CursorKind::Hand
                 } else {
                     CursorKind::Arrow
@@ -5214,26 +5259,39 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
                 need_capture = true;
 
+                // Cầm vào nút nào trong món cũng kéo được cả món, trừ nút tự có kiểu kéo riêng.
+                let own = target.drag.is_some() || target.carry.is_some();
+                let click_ancestor = if !own && target.gesture(Gesture::Click).is_none() {
+                    st.frames.iter().find(|f| f.id == fid).and_then(|f| {
+                        hit::holding(&f.hit, lx, ly, |t| t.gesture(Gesture::Click).is_some())
+                            .cloned()
+                    })
+                } else {
+                    None
+                };
+                let effective_press = if target.press < 0.999 {
+                    target.press
+                } else {
+                    click_ancestor.as_ref().map_or(target.press, |t| t.press)
+                };
                 let mut frame_press = false;
                 let reduced = self.ui.is_reduced_motion();
-                if target.press < 0.999
+                if effective_press < 0.999
                     && let Some(f) = st.frames.iter_mut().find(|f| f.id == fid)
                 {
                     if let Some(lk) = target.key
                         && f.view.has_layer(lk)
                     {
                         f.view
-                            .set_press(self.ui.compositor(), lk, target.press, reduced);
+                            .set_press(self.ui.compositor(), lk, effective_press, reduced);
                     } else if target.rect.w >= f.frame.rect.w * 0.8
                         && target.rect.h >= f.frame.rect.h * 0.8
                     {
                         frame_press = true;
-                        f.set_frame_press(self.ui.compositor(), target.press, reduced);
+                        f.set_frame_press(self.ui.compositor(), effective_press, reduced);
                     }
                 }
 
-                // Cầm vào nút nào trong món cũng kéo được cả món, trừ nút tự có kiểu kéo riêng.
-                let own = target.drag.is_some() || target.carry.is_some();
                 let sort = st.frames.iter().find(|f| f.id == fid).filter(|_| !own).and_then(|f| {
                     let movable = |t: &hit::Target<A>| t.sort.as_ref().is_some_and(|s| s.make.is_some());
                     let s = hit::holding(&f.hit, lx, ly, movable)?.sort.as_ref()?;
@@ -5254,13 +5312,19 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     out.push(Input::Do(drag.value(lx - target.rect.x, ly - target.rect.y, target.rect.w, target.rect.h)));
                 }
 
+                let click = target
+                    .gesture(Gesture::Click)
+                    .cloned()
+                    .or_else(|| click_ancestor.as_ref().and_then(|t| t.gesture(Gesture::Click).cloned()));
+                let down_rect = click_ancestor.as_ref().map_or(target.rect, |t| t.rect);
+
                 st.active_press = Some(ActivePress {
                     target: tr,
                     layer_key: target.key,
-                    down_rect: target.rect,
-                    click: target.gesture(Gesture::Click).cloned(),
+                    down_rect,
+                    click,
                     frame_press,
-                    press_scale: target.press,
+                    press_scale: effective_press,
                     drag,
                     carry: target.carry.map(|cid| (cid, (lx, ly), target.rect, false)),
                     sort,
@@ -9413,5 +9477,48 @@ mod tests {
             left_glass.0 > right_glass.0 + 30,
             "Kính mờ phải sáng hơn hẳn trên nền sáng: left={left_glass:?} right={right_glass:?}"
         );
+    }
+
+    #[test]
+    fn hover_child_inside_button_clicks_and_shows_hand_cursor() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Ev {
+            Outer,
+            Inner,
+        }
+        let ui = Ui::new().unwrap();
+        let win: Win<Ev> = Win::new(&ui, false, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+
+        let tool_btn = col([
+            row([Node::new(Kind::Space).size(22.0, 22.0)])
+                .size(56.0, 56.0)
+                .hover(WHITE.alpha(0.24))
+                .radius(28.0)
+                .center(),
+            Node::new(Kind::Space).size(40.0, 14.0),
+        ])
+        .size(84.0, 76.0)
+        .gap(6.0)
+        .center()
+        .button("Tool", Ev::Outer);
+
+        win.set(vec![at_origin(tool_btn, 84.0, 76.0)]);
+        // Inside the inner 56x56 `.hover(...)` circle: cursor must be Hand and click fires Outer.
+        win.inner.handle_mouse_move(42, 28);
+        assert_eq!(win.inner.state.borrow().cursor, CursorKind::Hand);
+        win.inner.handle_lbutton_down(42, 28);
+        assert_eq!(win.inner.handle_lbutton_up(42, 28), [Input::Do(Ev::Outer)]);
+
+        // A nested child `.button(...)` inside an outer `.button(...)` still fires Inner.
+        let nested = row([Node::new(Kind::Space).size(32.0, 32.0).button("Inner", Ev::Inner)])
+            .size(100.0, 60.0)
+            .center()
+            .button("Outer", Ev::Outer);
+        win.set(vec![at_origin(nested, 100.0, 60.0)]);
+        win.inner.handle_mouse_move(50, 30);
+        assert_eq!(win.inner.state.borrow().cursor, CursorKind::Hand);
+        win.inner.handle_lbutton_down(50, 30);
+        assert_eq!(win.inner.handle_lbutton_up(50, 30), [Input::Do(Ev::Inner)]);
     }
 }

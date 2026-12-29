@@ -2059,13 +2059,37 @@ fn store_frame(h: HWND) -> bool {
     is_class(h, "ApplicationFrameWindow") || is_class(h, "Windows.UI.Core.CoreWindow")
 }
 
+thread_local! {
+    static VDM_CACHE: RefCell<Option<IVirtualDesktopManager>> = const { RefCell::new(None) };
+}
+
 fn current_desktop(h: HWND) -> bool {
-    // SAFETY: COM đã khởi tạo trên luồng gọi, chỉ giữ giao diện trong lần hỏi này.
-    unsafe {
-        let manager: windows::core::Result<IVirtualDesktopManager> =
-            CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER);
-        manager.and_then(|m| m.IsWindowOnCurrentVirtualDesktop(h)).is_ok_and(|v| v.as_bool())
-    }
+    VDM_CACHE.with(|cell| {
+        let mut opt = cell.borrow_mut();
+        if opt.is_none() {
+            // SAFETY: COM is initialized on the calling thread; cache the proxy for this thread.
+            *opt = unsafe {
+                CoCreateInstance::<_, IVirtualDesktopManager>(
+                    &VirtualDesktopManager,
+                    None,
+                    CLSCTX_INPROC_SERVER,
+                )
+                .ok()
+            };
+        }
+        let Some(m) = opt.as_ref() else {
+            return false;
+        };
+        // SAFETY: Valid cached IVirtualDesktopManager proxy on this thread.
+        match unsafe { m.IsWindowOnCurrentVirtualDesktop(h) } {
+            Ok(v) => v.as_bool(),
+            Err(_) => {
+                // Drop stale proxy so next call recreates it.
+                *opt = None;
+                false
+            }
+        }
+    })
 }
 
 fn monitor_bounds(h: HWND) -> Option<Rect> {

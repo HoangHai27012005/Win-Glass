@@ -25,9 +25,12 @@ fn t3_accounts_and_cooldown() {
         vec![a.clone(), b.clone()],
         Arc::new(move |ev| tx.send(ev).unwrap()),
     );
+    {
+        let mut state = quotas.state.lock().unwrap();
+        state.t3_last = Some(Instant::now());
+    }
+    refresh_unlocked(&quotas.state, Why::CardOpened);
     let mut state = quotas.state.lock().unwrap();
-    state.t3_last = Some(Instant::now());
-    state.refresh(Why::CardOpened);
     assert!(rx.try_recv().is_err());
     state.distribute(Ok(vec![
         Quota {

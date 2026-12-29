@@ -1962,6 +1962,10 @@ fn run_hidden_thread(
             std::process::exit(0);
         }
         ExitMode::GlobalStopped => {
+            // Give the main UI loop a moment to run `Shell::drop` / `Files::drop` cleanly
+            // instead of skipping destructors immediately via `process::exit`.
+            emit(Event::Quit);
+            thread::sleep(Duration::from_millis(600));
             drop(worker_guard);
             std::process::exit(0);
         }

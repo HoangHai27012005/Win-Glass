@@ -195,9 +195,14 @@ fn app_space(cx: &Cx, screen_w: f32, pill_w: f32) -> (usize, f32) {
         let still = Cx { pointer: None, apps_cap: None, ..*cx };
         let (left, right) = sides(&still);
         let (from, to) = span(&still, screen_w, &left, &right);
-        let others = left.iter().chain(&right).filter(|&&c| c != Cluster::Apps);
         let least = apps_width(cx, pad, total, apps_kept(cx, &apps_list));
         let mut used = 0.0;
+        // Always reserve Cluster::Status first when placed inside left/right so Apps never overlaps Status.
+        let status_in_row = left.contains(&Cluster::Status) || right.contains(&Cluster::Status);
+        if status_in_row {
+            used += CLUSTER_GAP + measure_still(&still, Cluster::Status, screen_w, bar_h);
+        }
+        let others = left.iter().chain(&right).filter(|&&c| c != Cluster::Apps && c != Cluster::Status);
         for &c in others {
             let need = CLUSTER_GAP + measure_still(&still, c, screen_w, bar_h);
             if least + used + need <= to - from + 0.01 {
@@ -251,7 +256,14 @@ fn app_space(cx: &Cx, screen_w: f32, pill_w: f32) -> (usize, f32) {
     let guaranteed_w = apps_width(cx, pad, total, apps_kept(cx, &apps_list));
 
     let mut after_used = 0.0;
+    // If Status sits in `after` (not corner-pinned), reserve its width first so Apps never squeezes it out.
+    if !status_in_corner && after.contains(&Cluster::Status) {
+        after_used += CLUSTER_GAP + measure_still(&still, Cluster::Status, screen_w, bar_h);
+    }
     for c in after {
+        if !status_in_corner && c == Cluster::Status {
+            continue;
+        }
         let need = CLUSTER_GAP + measure_still(&still, c, screen_w, bar_h);
         if guaranteed_w + after_used + need <= rem + 0.01 {
             after_used += need;
@@ -384,9 +396,9 @@ fn dock_room(cx: &Cx, screen_w: f32, pill_w: f32, places: &[(Cluster, RectF)], a
         }
     }
     if !cx.apart() {
-        // Phía pill chỉ cần chừa một khe hẹp, như khi hàng app đứng sát pill.
+        // Leave a 1.5px pill clearance so zoomed apps stay cleanly separated while still reaching 1.65x zoom.
         let (left, right) = ((screen_w - pill_w.ceil()) * 0.5, (screen_w + pill_w.ceil()) * 0.5);
-        if apps.x > screen_w * 0.5 { from = from.max(right + 0.5) } else { to = to.min(left - 0.5) }
+        if apps.x > screen_w * 0.5 { from = from.max(right + 1.5) } else { to = to.min(left - 1.5) }
     }
     (first - from).min(to - last).max(0.0)
 }
@@ -526,9 +538,15 @@ pub fn dock_pointer(cx: &Cx, screen_w: f32, pill_w: f32) -> Option<(f32, f32)> {
     }
     let places = bar(&Cx { pointer: None, ..*cx }, screen_w, pill_w);
     let apps = places.iter().find(|p| p.0 == Cluster::Apps)?.1;
+    // Ignore stale pointer coordinates outside the apps cluster so `spread()` never produces negative push.
+    if x < apps.x - 1.0 || x > apps.x + apps.w + 1.0 {
+        return None;
+    }
+    let inner_w = (apps.w - 2.0 * apps_pad(cx)).max(0.0);
+    let p = (x - apps.x - apps_pad(cx)).clamp(0.0, inner_w);
     // Ngược lại của `push`: mỗi phía nở nhiều nhất `most * REACH / 2`.
     let most = dock_room(cx, screen_w, pill_w, &places, apps) / (REACH * 0.5);
-    Some((x - apps.x - apps_pad(cx), 1.0 + (SQUEEZE + most * slot_width(cx)) / cx.app.bar_icon()))
+    Some((p, 1.0 + (SQUEEZE + most * slot_width(cx)) / cx.app.bar_icon()))
 }
 
 /// Icon ngay dưới chuột to gấp bấy nhiêu lần.
@@ -737,7 +755,7 @@ fn cluster_apps(cx: &Cx) -> Node<Action> {
     let (visible, trimmed) = split_items(cx);
     let named = visible.iter().filter(|a| a.running() && !matches!(a, BarItem::Group { .. })).count();
     let label = if cx.app.config.dock.labels && named > 0 && trimmed.is_empty() {
-        let free = app_space(cx, cx.screen_w(), bar_pill_w(cx)).1;
+        let free = app_space(cx, cx.screen_w(), cx.pill_w.unwrap_or_else(|| bar_pill_w(cx))).1;
         let room = cx.preview_width.map_or(free, |width| {
             (width - apps_width(cx, apps_pad(cx), visible.len(), visible.len())).max(0.)
         });

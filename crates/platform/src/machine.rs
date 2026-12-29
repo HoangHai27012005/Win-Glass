@@ -409,30 +409,6 @@ impl Watch {
         }
         self.data = Default::default();
     }
-    /// `ready` chạy khi có số liệu đầu tiên.
-    fn open(&mut self, ready: impl Fn() + Send + 'static) -> io::Result<()> {
-        let mut child = Command::new(std::env::current_exe()?)
-            .arg("--probe")
-            .creation_flags(0x08000000)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let stdout = child.stdout.take().unwrap();
-        self.child = Some(child);
-        let data = self.data.clone();
-        std::thread::Builder::new().name("machine-details".into()).spawn(move || {
-            for line in io::BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str(&line) {
-                    let first = std::mem::replace(&mut *data.lock().unwrap(), value).is_null();
-                    if first {
-                        ready();
-                    }
-                }
-            }
-        }).expect("Không tạo được luồng chi-tiet-may");
-        Ok(())
-    }
 }
 impl Drop for Watch {
     fn drop(&mut self) {
@@ -449,6 +425,7 @@ struct Reader {
     last: Option<Sample>,
     engines: Option<Option<Engines>>,
     cards: Vec<Adapter>,
+    cards_tried: bool,
     known: Known,
 }
 impl Reader {
@@ -463,7 +440,14 @@ impl Reader {
     /// Mức bận của GPU là hiệu hai lần đọc, nên lần đầu đọc hai lần cách nhau 120 ms.
     fn sample_cards(&mut self) -> Option<u8> {
         if self.cards.is_empty() {
+            if self.cards_tried {
+                return None;
+            }
             self.cards = Adapter::enumerate();
+            self.cards_tried = true;
+            if self.cards.is_empty() {
+                return None;
+            }
             let now = self.now();
             for card in &mut self.cards {
                 card.sample(now);
@@ -493,6 +477,7 @@ impl Reader {
             gpu.or(peak)
         } else {
             self.cards.clear();
+            self.cards_tried = false;
             gpu
         };
         ram.cached = data["standby"].as_u64().unwrap_or_default().min(ram.free);
@@ -537,6 +522,7 @@ impl Machine {
             last: None,
             engines: None,
             cards: Vec::new(),
+            cards_tried: false,
             known: Known::new(),
         }));
         let each = reader.clone();
@@ -544,11 +530,6 @@ impl Machine {
         Self { state, worker: worker.clone(), reader, _poll: poll }
     }
     pub fn watch(&self, tab: Option<Tab>) {
-        let mut w = self.state.lock().unwrap();
-        w.tab = tab;
-        if tab.is_none() {
-            return w.stop();
-        }
         let show = {
             let (worker, reader) = (self.worker.clone(), self.reader.clone());
             move || {
@@ -556,8 +537,64 @@ impl Machine {
                 worker.run(move || reader.lock().unwrap().show())
             }
         };
-        if w.child.is_none() {
-            let _ = w.open(show.clone());
+        let (to_stop, need_open) = {
+            let mut w = self.state.lock().unwrap();
+            w.tab = tab;
+            if tab.is_none() {
+                w.data = Default::default();
+                (w.child.take(), false)
+            } else {
+                (None, w.child.is_none())
+            }
+        };
+        // Never kill/wait or spawn `--probe` synchronously on the UI thread.
+        if let Some(mut child) = to_stop {
+            crate::worker::aside(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+            return;
+        }
+        if need_open {
+            let state = self.state.clone();
+            let show_cb = show.clone();
+            crate::worker::aside(move || {
+                let mut child = match Command::new(std::env::current_exe().unwrap_or_default())
+                    .arg("--probe")
+                    .creation_flags(0x08000000)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    Ok(c) => c,
+                    Err(_) => return,
+                };
+                let Some(stdout) = child.stdout.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                };
+                let data = {
+                    let mut w = state.lock().unwrap();
+                    if w.tab.is_none() || w.child.is_some() {
+                        drop(w);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return;
+                    }
+                    w.child = Some(child);
+                    w.data.clone()
+                };
+                for line in io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Ok(value) = serde_json::from_str(&line) {
+                        let first = std::mem::replace(&mut *data.lock().unwrap(), value).is_null();
+                        if first {
+                            show_cb();
+                        }
+                    }
+                }
+            });
         }
         show();
     }
@@ -842,7 +879,7 @@ fn perf_poll_machine() {
     let mut reader = Reader {
         emit: Arc::new(|_| {}), watch: Arc::new(Mutex::new(Watch::default())),
         start: Instant::now(), previous: None, last: None, engines: None,
-        cards: Vec::new(), known: Known::new(),
+        cards: Vec::new(), cards_tried: false, known: Known::new(),
     };
     crate::worker::measure_poll("machine", 30, 360, || reader.tick());
     crate::worker::measure_poll("CPU + RAM", 30, 360, || (times(), ram()));

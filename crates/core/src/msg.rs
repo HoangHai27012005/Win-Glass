@@ -159,6 +159,8 @@ pub enum Event {
     /// Tin từ công cụ chụp màn hình.
     Chat(crate::ask::Update),
     Snap(snap::SnapEvent),
+    /// Global stop requested (e.g. `--restore` or installer): flush state and quit cleanly.
+    Quit,
 }
 
 /// Nơi đang mở. Mỗi lúc chỉ mở một nơi, trên một màn hình.

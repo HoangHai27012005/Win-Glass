@@ -278,6 +278,27 @@ pub fn hero_header(cx: &Cx, w: f32, h: f32, hide_weather: bool) -> Node<Action> 
 
 /// Builds the inner content of a desktop widget for any [`HomeWidgetKind`].
 pub fn widget_content(cx: &Cx, kind: HomeWidgetKind, w: f32, h: f32) -> Node<Action> {
+    widget_content_inner(cx, kind, w, h, None)
+}
+
+/// Same as [`widget_content`], reusing precomputed recommended app IDs for `SuggestedApps`.
+pub fn widget_content_with_rec(
+    cx: &Cx,
+    kind: HomeWidgetKind,
+    w: f32,
+    h: f32,
+    rec: &[String],
+) -> Node<Action> {
+    widget_content_inner(cx, kind, w, h, Some(rec))
+}
+
+fn widget_content_inner(
+    cx: &Cx,
+    kind: HomeWidgetKind,
+    w: f32,
+    h: f32,
+    rec: Option<&[String]>,
+) -> Node<Action> {
     match kind {
         HomeWidgetKind::ClockLarge => clock_large(cx, w, h),
         HomeWidgetKind::WeatherCard => weather_card(cx, w, h),
@@ -287,7 +308,7 @@ pub fn widget_content(cx: &Cx, kind: HomeWidgetKind, w: f32, h: f32) -> Node<Act
         HomeWidgetKind::FocusCard => focus_card(cx, w, h),
         HomeWidgetKind::CalendarCard => calendar_card(cx, w, h),
         HomeWidgetKind::QuotaCard => quota_card(cx, w, h),
-        HomeWidgetKind::SuggestedApps => suggested_apps_card(cx, w, h),
+        HomeWidgetKind::SuggestedApps => suggested_apps_card(cx, w, h, rec),
         HomeWidgetKind::StorageCard => storage_card(cx, w, h),
         HomeWidgetKind::NetworkCard => network_card(cx, w, h),
         HomeWidgetKind::VolumeCard => volume_card(cx, w, h),
@@ -493,8 +514,10 @@ fn music_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         m.position
     };
     let pos_clamped = if m.length > 0 { pos_ms.min(m.length) } else { pos_ms };
+    // Quantize to whole seconds so the 4x2 album cover frame doesn't repaint on every ms/event.
+    let pos_sec = (pos_clamped / 1000) * 1000;
     let progress = if m.length > 0 {
-        (pos_clamped as f32 / m.length as f32).clamp(0.0, 1.0)
+        ((pos_sec as f32 / m.length as f32) * 200.0).round() / 200.0
     } else {
         0.0
     };
@@ -514,16 +537,17 @@ fn music_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         .button(t!("Mở trình phát nhạc", "Open media panel"), Action::Open(Place::Panel(Page::Home)));
 
     let bar_row = col([
-        metric_bar(progress, cx.theme().accent_light, 4.0),
+        metric_bar(progress.clamp(0.0, 1.0), cx.theme().accent_light, 4.0),
         row([
-            text(fmt_ms(pos_clamped), 11.0, 500).color(MUTED),
+            text(fmt_ms(pos_sec), 11.0, 500).color(MUTED),
             text(if m.length > 0 { fmt_ms(m.length) } else { "--:--".into() }, 11.0, 500).color(MUTED),
         ])
         .w(Len::Fill(1.0))
         .justify(Align::Between),
     ])
     .w(Len::Fill(1.0))
-    .gap(4.0);
+    .gap(4.0)
+    .key(Key::of("home-music-progress"), Motion::Jump);
 
     let toggle_icon = if m.playing { "f-pause" } else { "f-play" };
     let toggle_label = if m.playing { t!("Tạm dừng", "Pause") } else { t!("Phát", "Play") };
@@ -988,7 +1012,7 @@ fn quota_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
         .align(Align::Stretch)
 }
 
-fn suggested_apps_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
+fn suggested_apps_card(cx: &Cx, w: f32, h: f32, precomputed: Option<&[String]>) -> Node<Action> {
     let badge = row([
         icon("f-sparkle", 14.0).color(cx.theme().accent_light),
         ellipsis(t!("Đề xuất", "Suggested"), 12.0, 600).color(WHITE),
@@ -1000,7 +1024,14 @@ fn suggested_apps_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
     .radius(14.0)
     .align(Align::Center);
 
-    let ids = cx.app.recommended_apps(4);
+    let owned;
+    let ids: &[String] = match precomputed {
+        Some(list) => &list[..list.len().min(4)],
+        None => {
+            owned = cx.app.recommended_apps(4);
+            &owned
+        }
+    };
     if ids.is_empty() {
         return row([
             badge,
@@ -1013,7 +1044,8 @@ fn suggested_apps_card(cx: &Cx, w: f32, h: f32) -> Node<Action> {
     }
 
     let tiles: Vec<Node<Action>> = ids
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|id| {
             let name = cx.app.app_display_name(&id);
             let running = cx.app.app_running(&id);

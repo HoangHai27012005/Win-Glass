@@ -1434,3 +1434,205 @@ fn home_edit_mode_grid_and_widget_drag_placement() {
         ws_after.rect
     );
 }
+
+#[test]
+fn edit_toolbar_buttons_hit_and_edit_page_bar_geometry() {
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+
+    for (sw, sh) in [(1920.0_f32, 1080.0_f32), (1280.0_f32, 720.0_f32)] {
+        let mut app = make_home_app(&ink, sw as i32, sh as i32);
+        app.config.home.pages.push(HomePage {
+            id: "p-extra".into(),
+            items: vec![HomeItem::Widget { id: "w-extra".into(), kind: HomeWidgetKind::NotesCard }],
+            ..Default::default()
+        });
+        app.on(10, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
+        let edit_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+        check_frames(&ink, &edit_fs, sw, sh, &format!("edit-page-bar-{sw}x{sh}"));
+        assert!(
+            edit_fs.iter().any(|f| f.id == Key::of("home-edit-pages")),
+            "edit mode at {sw}x{sh} must render home-edit-pages"
+        );
+        assert!(edit_fs.iter().any(|f| f.id == Key::of("home-edit-toolbar")));
+
+        // Verify clicking the inner 56x56 icon inside each edit toolbar button resolves to its button action.
+        let tb = edit_fs.iter().find(|f| f.id == Key::of("home-edit-toolbar")).unwrap();
+        let laid = layout(&ink, &tb.content, tb.rect.w, tb.rect.h);
+        let hit = pilune_ui::hit::build(&tb.content, &laid, (tb.rect.x, tb.rect.y), &HashMap::new());
+        let mut expected_actions = Vec::new();
+        walk(&tb.content, &laid, &mut |n, l| {
+            if let Some((_, a)) = n.on.first() {
+                expected_actions.push((l.rect, a.clone()));
+            }
+        });
+        assert_eq!(expected_actions.len(), 4, "toolbar must expose 4 buttons");
+        for (btn_rect, action) in expected_actions {
+            let cx_pt = tb.rect.x + btn_rect.x + btn_rect.w * 0.5;
+            let cy_pt = tb.rect.y + btn_rect.y + 28.0; // Center of the inner 56x56 hover circle
+            let ancestor = pilune_ui::hit::holding(&hit, cx_pt, cy_pt, |t| {
+                t.gesture(pilune_ui::node::Gesture::Click).is_some()
+            })
+            .expect("inner hover circle must have enclosing clickable button");
+            assert_eq!(ancestor.gesture(pilune_ui::node::Gesture::Click), Some(&action));
+        }
+
+        // Verify drag highlight over Next and Page(1) renders cleanly with zero overlaps.
+        let first_id = app.config.home.pages[0].items[0].item_id().to_string();
+        let sort_id = pilune_core::home::item_sort_id(&first_id);
+        app.on(20, Msg::Do(0, Action::Home(Do::DragItem(sort_id, pilune_core::msg::Sorted::Start))));
+        app.on(
+            21,
+            Msg::Do(
+                0,
+                Action::Home(Do::DragItem(
+                    sort_id,
+                    pilune_core::msg::Sorted::Near(
+                        pilune_core::home::encode_page_drop(pilune_core::home::PageDropTarget::Next),
+                        false,
+                    ),
+                )),
+            ),
+        );
+        let drag_next_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+        check_frames(&ink, &drag_next_fs, sw, sh, &format!("edit-drag-next-{sw}x{sh}"));
+
+        app.on(
+            22,
+            Msg::Do(
+                0,
+                Action::Home(Do::DragItem(
+                    sort_id,
+                    pilune_core::msg::Sorted::Near(
+                        pilune_core::home::encode_page_drop(pilune_core::home::PageDropTarget::Page(1)),
+                        false,
+                    ),
+                )),
+            ),
+        );
+        let drag_p1_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+        check_frames(&ink, &drag_p1_fs, sw, sh, &format!("edit-drag-p1-{sw}x{sh}"));
+    }
+}
+
+#[test]
+fn add_widget_on_full_page_auto_places_and_renders_visibly() {
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+    let (sw, sh) = (1920.0_f32, 1080.0_f32);
+    let mut app = make_home_app(&ink, sw as i32, sh as i32);
+
+    // Fill 12x6 page 0 completely (8 hero cells + 64 app cells).
+    let full_items: Vec<HomeItem> = (0..64).map(|i| HomeItem::App { id: format!("app-{i}") }).collect();
+    app.config.home.pages = vec![HomePage {
+        id: "p-full".into(),
+        items: full_items,
+        ..Default::default()
+    }];
+    app.home.page = 0;
+
+    app.on(10, Msg::Do(0, Action::Home(Do::AddWidget(HomeWidgetKind::WeatherCard))));
+    assert_eq!(app.config.home.pages.len(), 2);
+    assert_eq!(app.home.page, 1);
+
+    let wid = app.config.home.pages[1]
+        .items
+        .iter()
+        .find_map(|it| match it {
+            HomeItem::Widget { id, kind: HomeWidgetKind::WeatherCard } => Some(id.clone()),
+            _ => None,
+        })
+        .expect("WeatherCard must be placed on page 1");
+
+    let fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    check_frames(&ink, &fs, sw, sh, "full-page-added-widget");
+    assert!(
+        fs.iter().any(|f| f.id == Key::at("home-widget", &wid)),
+        "auto-placed WeatherCard must render visibly in home_screen"
+    );
+}
+
+#[test]
+fn move_widget_between_pages_via_drag_and_context_menu() {
+    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lang::set_english(false);
+    let ink = Ink::new().unwrap();
+    let (sw, sh) = (1920.0_f32, 1080.0_f32);
+    let mut app = make_home_app(&ink, sw as i32, sh as i32);
+    app.config.home.pages = vec![
+        HomePage {
+            id: "p0".into(),
+            items: vec![HomeItem::Widget { id: "w-sys".into(), kind: HomeWidgetKind::SystemCard }],
+            ..Default::default()
+        },
+        HomePage {
+            id: "p1".into(),
+            items: vec![HomeItem::Widget { id: "w-note".into(), kind: HomeWidgetKind::NotesCard }],
+            ..Default::default()
+        },
+    ];
+    app.home.page = 0;
+    app.on(10, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
+
+    // Drag w-sys to Next (page 1).
+    let wid = pilune_core::home::item_sort_id("w-sys");
+    app.on(20, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Start))));
+    app.on(
+        21,
+        Msg::Do(
+            0,
+            Action::Home(Do::DragItem(
+                wid,
+                pilune_core::msg::Sorted::Near(
+                    pilune_core::home::encode_page_drop(pilune_core::home::PageDropTarget::Next),
+                    false,
+                ),
+            )),
+        ),
+    );
+    app.on(22, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Drop))));
+    assert_eq!(app.home.page, 1);
+    let p1_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    check_frames(&ink, &p1_fs, sw, sh, "move-widget-p1");
+    assert!(p1_fs.iter().any(|f| f.id == Key::at("home-widget", "w-sys")));
+
+    // Context menu on page 1 offers Move to previous page.
+    app.home.context_menu = Some(HomeMenuTarget::Widget {
+        id: "w-sys".into(),
+        kind: HomeWidgetKind::SystemCard,
+    });
+    let menu_fs = frames::pop_frames(&Cx::new(&app, 0, &ink), &Place::HomeMenu, sw, RectF::default());
+    let menu_texts = collect_texts(&menu_fs, &ink);
+    assert!(
+        menu_texts.iter().any(|s| s.contains("Chuyển trang trước")),
+        "widget menu on page > 0 must offer Move to previous page: {menu_texts:?}"
+    );
+
+    // Move back via Do::MoveItemPage(-1) and confirm it renders on page 0.
+    app.on(30, Msg::Do(0, Action::Home(Do::MoveItemPage("w-sys".into(), -1))));
+    assert_eq!(app.home.page, 0);
+    let p0_fs = frames::home_screen(&Cx::new(&app, 0, &ink), sw, sh);
+    check_frames(&ink, &p0_fs, sw, sh, "move-widget-back-p0");
+    assert!(p0_fs.iter().any(|f| f.id == Key::at("home-widget", "w-sys")));
+
+    // Drag w-sys back to page 1 via DragItem(Prev) from page 2 check omitted; drag via Page(1).
+    app.on(40, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Start))));
+    app.on(
+        41,
+        Msg::Do(
+            0,
+            Action::Home(Do::DragItem(
+                wid,
+                pilune_core::msg::Sorted::Near(
+                    pilune_core::home::encode_page_drop(pilune_core::home::PageDropTarget::Page(1)),
+                    false,
+                ),
+            )),
+        ),
+    );
+    app.on(42, Msg::Do(0, Action::Home(Do::DragItem(wid, pilune_core::msg::Sorted::Drop))));
+    assert_eq!(app.home.page, 1);
+    assert!(app.config.home.pages[1].items.iter().any(|it| it.item_id() == "w-sys"));
+}

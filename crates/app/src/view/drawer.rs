@@ -46,18 +46,12 @@ fn palette(cx: &Cx) -> Palette {
         DrawerBg::Dark => false,
         DrawerBg::Auto => luminance(cx.theme().deep) > 0.45,
     };
-    let use_glass = cx.glass() && cx.app.fullscreen.get(cx.monitor) != Some(&true);
-    let wrap_glass = |c: Color| {
-        if use_glass {
-            Fill::Glass(Box::new(Fill::Color(c)))
-        } else {
-            Fill::Color(c)
-        }
-    };
+    // Full-screen drawer overlay uses a translucent surface rather than stacking a second
+    // full-screen HostBackdropBrush on top of 15+ blurred Home widgets.
     if is_light {
         let dark = Color::rgb(0x111318);
         Palette {
-            bg: wrap_glass(Color::rgb(0xeef1f6).alpha(0.92)),
+            bg: Fill::Color(Color::rgb(0xeef1f6).alpha(0.95)),
             fg: dark,
             muted: dark.alpha(0.62),
             card: dark.alpha(0.06),
@@ -69,7 +63,7 @@ fn palette(cx: &Cx) -> Palette {
         }
     } else {
         Palette {
-            bg: wrap_glass(cx.theme().deep.alpha(0.90)),
+            bg: Fill::Color(cx.theme().deep.alpha(0.94)),
             fg: WHITE,
             muted: WHITE.alpha(0.68),
             card: WHITE.alpha(0.09),
@@ -328,17 +322,18 @@ fn drawer_main_view(cx: &Cx, pal: &Palette, screen_w: f32, content_w: f32, body_
                 .center(),
         );
     } else {
-        // Continuous POCO Launcher grid: single seamless vertical grid with letter anchor keys on first tile per letter.
+        // Continuous POCO Launcher grid: key each row so CPU WARP splits rasterization instead of
+        // allocating one giant multi-megapixel texture for all 100-300 icons.
         let mut seen_letters: HashSet<char> = HashSet::new();
         let mut rows_nodes = Vec::new();
-        for chunk in visible.chunks(cols) {
+        for (row_idx, chunk) in visible.chunks(cols).enumerate() {
             let mut r: Vec<Node<Action>> = chunk
                 .iter()
                 .map(|app| {
                     let tile = app_tile(cx, pal, app, tile_w);
                     let ch = letter(&app.name);
                     if seen_letters.insert(ch) {
-                        tile.key(Key::at("drawer-letter", ch), Motion::Slide)
+                        tile.key(Key::at("drawer-letter", ch), Motion::Jump)
                     } else {
                         tile
                     }
@@ -347,7 +342,7 @@ fn drawer_main_view(cx: &Cx, pal: &Palette, screen_w: f32, content_w: f32, body_
             while r.len() < cols {
                 r.push(blank(tile_w, TILE_H));
             }
-            rows_nodes.push(row(r).gap(col_gap).align(Align::Start));
+            rows_nodes.push(row(r).gap(col_gap).align(Align::Start).key(Key::at("drawer-row", row_idx), Motion::Jump));
         }
         sections.push(col(rows_nodes).w(Len::Px(grid_w)).gap(8.0));
     }

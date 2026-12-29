@@ -3,7 +3,10 @@
 use pilune_core::color::{BAD, BLACK, Color, MUTED, OK, WARN, WHITE};
 use pilune_core::data::{Installed, Quota, QuotaKind, QuotaState, QuotaWindow, Tool, WallTab};
 use pilune_core::fmt;
-use pilune_core::home::{Do, FolderStyle, HomeMenuTarget, HomeState, HomeWidgetKind, WidgetCategory};
+use pilune_core::home::{
+    Do, FolderStyle, HomeMenuTarget, HomeState, HomeWidgetKind, WidgetCategory, grid_dims,
+    page_has_placed_widget,
+};
 use pilune_core::msg::{Action, Card, ControlPage, Nav, Page, Place, Sys, Verb};
 use pilune_core::quota;
 use pilune_core::search;
@@ -58,13 +61,14 @@ pub(super) fn make_frame(id: Key, rect: RectF, fill: Fill, radius: f32, shadow: 
     }
 }
 
-pub(super) fn backdrop(cx: &Cx, key_name: &'static str, screen_w: f32, screen_h: f32) -> Frame<Action> {
+pub(super) fn backdrop(_cx: &Cx, key_name: &'static str, screen_w: f32, screen_h: f32) -> Frame<Action> {
     let mut hit = row([]).size(screen_w, screen_h).on(Gesture::Click, Action::Dismiss);
     hit.label = Some(t!("Đóng", "Close").into());
+    // Scrim backdrop uses flat alpha tint instead of stacking another full-screen HostBackdropBrush.
     make_frame(
         Key::of(key_name),
         RectF { x: 0.0, y: 0.0, w: screen_w, h: screen_h },
-        glass_fill(cx, Fill::Color(BLACK.alpha(0.46))),
+        Fill::Color(BLACK.alpha(0.50)),
         0.0,
         Shadow::None,
         hit,
@@ -300,6 +304,9 @@ pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Act
             rows.push(sep());
             rows.push(item("f-folder", t!("Chọn để gộp thư mục", "Select to group folder"), Action::Home(Do::SelectAndEdit(id.clone()))));
             rows.push(item("f-arrow-up", t!("Đưa lên trước", "Move earlier"), Action::Home(Do::MoveItemOrder(id.clone(), -1))));
+            if cur_page > 0 {
+                rows.push(item("f-chevron-left", t!("Chuyển trang trước", "Move to previous page"), Action::Home(Do::MoveItemPage(id.clone(), -1))));
+            }
             rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(id.clone(), 1))));
             rows.push(sep());
             rows.push(danger_item("f-subtract", t!("Gỡ khỏi Màn hình chính", "Remove from Home"), Action::Home(Do::RemoveItem(id.clone()))));
@@ -334,6 +341,10 @@ pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Act
                 Action::Home(Do::ToggleFolderStyle(fid.clone())),
             ));
             rows.push(item("f-open", t!("Bung ra Màn hình chính", "Unwrap to Home"), Action::Home(Do::FolderUnwrap(fid.clone()))));
+            if cur_page > 0 {
+                rows.push(item("f-chevron-left", t!("Chuyển trang trước", "Move to previous page"), Action::Home(Do::MoveItemPage(fid.clone(), -1))));
+            }
+            rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(fid.clone(), 1))));
             rows.push(sep());
             rows.push(danger_item("f-delete", t!("Xóa thư mục", "Delete folder"), Action::Home(Do::RemoveItem(fid.clone()))));
         }
@@ -355,6 +366,9 @@ pub fn home_context_menu(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Act
             }
             rows.push(item("f-arrow-up", t!("Đưa lên trước", "Move earlier"), Action::Home(Do::MoveItemOrder(id.clone(), -1))));
             rows.push(item("f-arrow-down", t!("Đưa ra sau", "Move later"), Action::Home(Do::MoveItemOrder(id.clone(), 1))));
+            if cur_page > 0 {
+                rows.push(item("f-chevron-left", t!("Chuyển trang trước", "Move to previous page"), Action::Home(Do::MoveItemPage(id.clone(), -1))));
+            }
             rows.push(item("f-chevron-right", t!("Chuyển trang kế", "Move to next page"), Action::Home(Do::MoveItemPage(id.clone(), 1))));
             rows.push(sep());
             rows.push(item("f-puzzle-piece", t!("Thêm tiện ích khác", "Add more widgets"), Action::Open(Place::WidgetPicker)));
@@ -921,16 +935,20 @@ pub fn widget_picker(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>
     let locked = cx.app.config.home.lock_layout;
     let head_h = 56.0;
 
+    let page_count = cx.app.config.home.pages.len().max(1);
+    let cur_page = cx.app.home.page.min(page_count - 1);
+    let subtitle = tf!(
+        "Trang {}/{} · Tự đặt vào trang còn chỗ nếu trang hiện tại đầy",
+        "Page {}/{} · Places on a page with space if full",
+        cur_page + 1,
+        page_count
+    );
+
     let head = row([
         col([
             ellipsis(t!("Thêm tiện ích", "Add widgets"), 20.0, 600).color(WHITE),
             blank(1.0, 2.0),
-            ellipsis(
-                t!("Chọn tiện ích để thêm vào trang Màn hình chính hiện tại", "Pick a widget to place on the current Home page"),
-                12.5,
-                500,
-            )
-            .color(MUTED),
+            ellipsis(subtitle, 12.5, 500).color(MUTED),
         ])
         .grow(),
         scroll_pair_buttons(),
@@ -970,7 +988,7 @@ pub fn widget_picker(cx: &Cx, screen_w: f32, screen_h: f32) -> Vec<Frame<Action>
 
         let cards: Vec<Node<Action>> = kinds
             .into_iter()
-            .map(|kind| widget_picker_card(cx, kind, tile_w, locked))
+            .map(|kind| widget_picker_card(cx, kind, tile_w, locked).key(Key::at("wp-card", kind.key_name()), Motion::Jump))
             .collect();
         let mut grid_rows = Vec::new();
         for chunk in cards.chunks(cols) {
@@ -1026,7 +1044,11 @@ fn widget_picker_card(cx: &Cx, kind: HomeWidgetKind, w: f32, locked: bool) -> No
         .radius(6.0)
         .center();
     let preview = widget_live_preview(cx, kind);
-    let on_page = HomeState::has_widget_kind_on_page(&cx.app.config.home, cx.app.home.page, kind);
+    let (cols, rows) = grid_dims(cx.screen_w());
+    let cur_page = cx.app.home.page.min(cx.app.config.home.pages.len().saturating_sub(1));
+    let on_page = cx.app.config.home.pages.get(cur_page).is_some_and(|p| {
+        page_has_placed_widget(p, cur_page, cx.app.config.home.auto_fill, cols, rows, kind)
+    });
     let accent = cx.theme().accent;
     let action_btn = if on_page {
         row([text(t!("Gỡ", "Remove"), 12.5, 600).color(if locked { MUTED } else { WHITE })])

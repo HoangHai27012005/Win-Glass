@@ -265,6 +265,7 @@ impl App {
                 self.save_pins(pins, fx);
             }
             Action::AppOpen(id) => {
+                self.dock = None;
                 self.remember(&id, fx);
                 self.set_open(None, fx);
                 fx.push(Effect::Launch(id));

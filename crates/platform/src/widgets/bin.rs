@@ -51,7 +51,17 @@ pub(super) fn start(ctx: &Ctx) -> Box<dyn Source> {
             last = None;
             generation = current;
         }
-        if let Some(info) = displayed_bin()
+        // Fast path: only do full COM Recycle Bin item enumeration if count/bytes changed.
+        let Some(head) = read_bin() else {
+            return;
+        };
+        if last
+            .as_ref()
+            .is_some_and(|prev| prev.items == head.items && prev.bytes == head.bytes)
+        {
+            return;
+        }
+        if let Some(info) = displayed_bin_from(head)
             && last.as_ref() != Some(&info)
         {
             last = Some(info.clone());
@@ -78,7 +88,10 @@ pub(super) fn open() {
 }
 
 fn displayed_bin() -> Option<BinInfo> {
-    let mut info = read_bin()?;
+    displayed_bin_from(read_bin()?)
+}
+
+fn displayed_bin_from(mut info: BinInfo) -> Option<BinInfo> {
     let snapshot = snapshot_bin()?;
     if snapshot.len() as u64 != info.items {
         return None;

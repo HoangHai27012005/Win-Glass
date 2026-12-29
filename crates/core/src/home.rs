@@ -73,8 +73,54 @@ pub struct HomePage {
 /// Shared drag-and-drop sort group for Home screen edit mode.
 pub const HOME_SORT_GROUP: u64 = 7;
 const CELL_SORT_MARKER: u64 = 0xC000_0000_0000_0000;
+const PAGE_SORT_MARKER: u64 = 0x8000_0000_0000_0000;
 
-/// Stable drag identifier for a Home item, guaranteed disjoint from grid cell markers.
+/// Responsive Home grid dimensions `(cols, rows)` for a logical screen width.
+pub fn grid_dims(screen_w: f32) -> (usize, usize) {
+    if screen_w < 1600.0 {
+        (10, 5)
+    } else if screen_w < 2200.0 {
+        (12, 6)
+    } else {
+        (14, 7)
+    }
+}
+
+/// Cross-page drop target encoded into `sort_in` IDs during Home edit mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageDropTarget {
+    Prev,
+    Next,
+    New,
+    Page(usize),
+}
+
+/// Packs a [`PageDropTarget`] into a `sort_in` ID disjoint from item IDs and grid cell markers.
+pub fn encode_page_drop(target: PageDropTarget) -> u64 {
+    match target {
+        PageDropTarget::Prev => PAGE_SORT_MARKER | 0x0100_0000,
+        PageDropTarget::Next => PAGE_SORT_MARKER | 0x0200_0000,
+        PageDropTarget::New => PAGE_SORT_MARKER | 0x0300_0000,
+        PageDropTarget::Page(idx) => PAGE_SORT_MARKER | ((idx as u64) & 0x00FF_FFFF),
+    }
+}
+
+/// Decodes a [`PageDropTarget`] from a `sort_in` landmark ID.
+pub fn decode_page_drop(code: u64) -> Option<PageDropTarget> {
+    if (code & 0xC000_0000_0000_0000) != PAGE_SORT_MARKER {
+        return None;
+    }
+    let kind = code & 0x3F00_0000;
+    match kind {
+        0x0100_0000 => Some(PageDropTarget::Prev),
+        0x0200_0000 => Some(PageDropTarget::Next),
+        0x0300_0000 => Some(PageDropTarget::New),
+        0 => Some(PageDropTarget::Page((code & 0x00FF_FFFF) as usize)),
+        _ => None,
+    }
+}
+
+/// Stable drag identifier for a Home item, guaranteed disjoint from grid cell and page markers.
 pub fn item_sort_id(item_id: &str) -> u64 {
     let h = item_id
         .bytes()
@@ -305,6 +351,51 @@ pub fn layout_page_items(
 
     placed.sort_by_key(|p| p.index);
     placed
+}
+
+/// Returns `true` if appending `item` to `page` places it visibly without displacing any existing item.
+pub fn page_can_fit(
+    page: &HomePage,
+    page_idx: usize,
+    auto_fill: bool,
+    cols: usize,
+    rows: usize,
+    item: &HomeItem,
+) -> bool {
+    let before = layout_page_items(page, page_idx, auto_fill, cols, rows).len();
+    let new_idx = page.items.len();
+    let mut cand = page.clone();
+    cand.items.push(item.clone());
+    let after = layout_page_items(&cand, page_idx, auto_fill, cols, rows);
+    after.len() == before + 1 && after.iter().any(|p| p.index == new_idx)
+}
+
+/// Returns `true` if `kind` is visibly placed on `page` within the `(cols, rows)` grid.
+pub fn page_has_placed_widget(
+    page: &HomePage,
+    page_idx: usize,
+    auto_fill: bool,
+    cols: usize,
+    rows: usize,
+    kind: HomeWidgetKind,
+) -> bool {
+    layout_page_items(page, page_idx, auto_fill, cols, rows).iter().any(|p| {
+        matches!(page.items.get(p.index), Some(HomeItem::Widget { kind: k, .. }) if *k == kind)
+    })
+}
+
+/// Returns `true` if `app_id` is visibly placed on `page` within the `(cols, rows)` grid.
+pub fn page_has_placed_app(
+    page: &HomePage,
+    page_idx: usize,
+    auto_fill: bool,
+    cols: usize,
+    rows: usize,
+    app_id: &str,
+) -> bool {
+    layout_page_items(page, page_idx, auto_fill, cols, rows).iter().any(|p| {
+        matches!(page.items.get(p.index), Some(HomeItem::App { id }) if id == app_id)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -996,6 +1087,7 @@ pub struct HomeDrag {
     pub item_id: String,
     pub span: (u8, u8),
     pub target: Option<(u8, u8)>,
+    pub target_page: Option<PageDropTarget>,
     pub grid: Option<(u8, u8)>,
 }
 
@@ -1008,6 +1100,7 @@ pub struct HomeState {
     pub toast: Option<(String, Ms)>,
     pub seeded: bool,
     pub seeded_apps: bool,
+    pub seeded_fallback: bool,
     pub next_seq: u32,
     pub folder_renaming: bool,
     pub folder_draft: String,
@@ -1056,11 +1149,10 @@ impl HomeState {
     }
 
     pub fn ensure_seeded(&mut self, cfg: &mut HomeConfig, apps: &[Installed], pins: &[String]) {
-        if !cfg.pages.is_empty() && !(self.seeded && !self.seeded_apps && !apps.is_empty()) {
+        if !cfg.pages.is_empty() && !(self.seeded_fallback && !apps.is_empty()) {
             self.seeded = true;
-            if !apps.is_empty() {
-                self.seeded_apps = true;
-            }
+            self.seeded_fallback = false;
+            self.seeded_apps = true;
             return;
         }
 
@@ -1076,6 +1168,7 @@ impl HomeState {
             cfg.pages = vec![HomePage { id: self.alloc_id("page"), items, spots: BTreeMap::new() }];
             self.seeded = true;
             self.seeded_apps = false;
+            self.seeded_fallback = true;
             return;
         }
 
@@ -1196,6 +1289,7 @@ impl HomeState {
         cfg.pages = pages;
         self.seeded = true;
         self.seeded_apps = true;
+        self.seeded_fallback = false;
         self.page = self.page.min(cfg.pages.len().saturating_sub(1));
     }
 
@@ -1443,11 +1537,6 @@ impl App {
         fx.push(Effect::LoadStart);
         fx.push(Effect::DesktopIcons(self.config.home.hide_desktop_icons));
         self.home.ensure_seeded(&mut self.config.home, &self.start.apps, self.start.pinned.as_slice());
-        let prev_len = self.config.home.pages.first().map_or(0, |p| p.items.len());
-        self.home.ensure_suggested_widget(&mut self.config.home);
-        if self.config.home.pages.first().map_or(0, |p| p.items.len()) != prev_len {
-            self.home_persist(fx);
-        }
         let ids = HomeState::collect_app_ids(&self.config.home);
         self.home_load_missing_icons(ids, fx);
     }
@@ -1574,6 +1663,110 @@ impl App {
         }
     }
 
+    fn home_grid_dims(&self, mon: MonitorId) -> (usize, usize) {
+        let screen_w = self.monitors.get(mon).map_or(1920.0, |m| {
+            if m.scale > 0.0 {
+                m.rect.w as f32 / m.scale
+            } else {
+                m.rect.w as f32
+            }
+        });
+        grid_dims(screen_w)
+    }
+
+    fn home_move_item_to_target(
+        &mut self,
+        now: Ms,
+        mon: MonitorId,
+        id: &str,
+        target: PageDropTarget,
+        fx: &mut Vec<Effect>,
+    ) {
+        if self.home_guard_locked(now) {
+            return;
+        }
+        self.home_clamp_page();
+        let page_idx = self.home.page;
+        let Some(pos) = self
+            .config
+            .home
+            .pages
+            .get(page_idx)
+            .and_then(|p| p.items.iter().position(|it| it.item_id() == id))
+        else {
+            return;
+        };
+        let (cols, rows) = self.home_grid_dims(mon);
+        let auto_fill = self.config.home.auto_fill;
+        let item_clone = self.config.home.pages[page_idx].items[pos].clone();
+        let len = self.config.home.pages.len();
+
+        let target_idx = match target {
+            PageDropTarget::New => {
+                let new_id = self.home.alloc_unique_id(&self.config.home, "page");
+                self.config.home.pages.push(HomePage { id: new_id, items: Vec::new(), spots: BTreeMap::new() });
+                len
+            }
+            PageDropTarget::Next => {
+                if let Some(found) = ((page_idx + 1)..len)
+                    .find(|&p| page_can_fit(&self.config.home.pages[p], p, auto_fill, cols, rows, &item_clone))
+                {
+                    found
+                } else {
+                    let new_id = self.home.alloc_unique_id(&self.config.home, "page");
+                    self.config.home.pages.push(HomePage { id: new_id, items: Vec::new(), spots: BTreeMap::new() });
+                    len
+                }
+            }
+            PageDropTarget::Prev => {
+                let Some(found) = (0..page_idx)
+                    .rev()
+                    .find(|&p| page_can_fit(&self.config.home.pages[p], p, auto_fill, cols, rows, &item_clone))
+                else {
+                    self.home.show_toast(
+                        now,
+                        t!("Trang trước không còn đủ chỗ", "Previous page is full"),
+                        TOAST_GUARD_MS,
+                    );
+                    return;
+                };
+                found
+            }
+            PageDropTarget::Page(idx) => {
+                if idx == page_idx || idx >= len {
+                    return;
+                }
+                if !page_can_fit(&self.config.home.pages[idx], idx, auto_fill, cols, rows, &item_clone) {
+                    let n = idx + 1;
+                    self.home.show_toast(
+                        now,
+                        crate::tf!("Trang {n} không còn đủ chỗ", "Page {n} is full"),
+                        TOAST_GUARD_MS,
+                    );
+                    return;
+                }
+                idx
+            }
+        };
+
+        if target_idx == page_idx {
+            return;
+        }
+        let item = self.config.home.pages[page_idx].items.remove(pos);
+        self.config.home.pages[page_idx].spots.remove(id);
+        self.config.home.pages[target_idx].items.push(item);
+        self.home.page_dir = if target_idx > page_idx { 1 } else { -1 };
+        self.home.page = target_idx;
+        self.home.drag = None;
+        let n = target_idx + 1;
+        self.home.show_toast(
+            now,
+            crate::tf!("Đã chuyển sang trang {n}", "Moved to page {n}"),
+            TOAST_MS,
+        );
+        self.home_persist(fx);
+    }
+
     pub fn app_running(&self, id: &str) -> bool {
         self.apps.iter().any(|e| !e.windows.is_empty() && ids_match(&e.id, id))
     }
@@ -1612,10 +1805,8 @@ impl App {
             if let Some(entry) = self.apps.iter().find(|e| {
                 !e.windows.is_empty() && (ids_match(&e.id, &app.id) || ids_match(&e.name, &app.name))
             }) {
+                let _ = entry;
                 score += 180;
-                if entry.windows.iter().any(|w| w.active) {
-                    score += 80;
-                }
             }
 
             if bar_pins.iter().any(|p| ids_match(p, &app.id)) {
@@ -1873,7 +2064,10 @@ impl App {
                     self.config.home.pages.push(HomePage { id: pid, items: Vec::new(), spots: BTreeMap::new() });
                 }
                 self.home_clamp_page();
-                if HomeState::has_widget_kind_on_page(&self.config.home, self.home.page, kind) {
+                let cur = self.home.page;
+                let (cols, rows) = self.home_grid_dims(mon);
+                let auto_fill = self.config.home.auto_fill;
+                if page_has_placed_widget(&self.config.home.pages[cur], cur, auto_fill, cols, rows, kind) {
                     self.home.show_toast(
                         now,
                         t!("Tiện ích đã có trên trang này", "Widget is already on this page"),
@@ -1881,15 +2075,56 @@ impl App {
                     );
                     return;
                 }
-                let wid = self.home.alloc_unique_id(&self.config.home, "w");
-                self.config.home.pages[self.home.page]
+                // Rescue any stuck/unplaced leftover widget of the same kind on the current page.
+                let unplaced_ids: Vec<String> = self.config.home.pages[cur]
                     .items
-                    .push(HomeItem::Widget { id: wid, kind });
-                self.home.show_toast(
-                    now,
-                    crate::tf!("Đã thêm {}", "Added {}", kind.name()),
-                    TOAST_MS,
-                );
+                    .iter()
+                    .filter(|it| matches!(it, HomeItem::Widget { kind: k, .. } if *k == kind))
+                    .map(|it| it.item_id().to_string())
+                    .collect();
+                if !unplaced_ids.is_empty() {
+                    let page = &mut self.config.home.pages[cur];
+                    page.items.retain(|it| !matches!(it, HomeItem::Widget { kind: k, .. } if *k == kind));
+                    for id in unplaced_ids {
+                        page.spots.remove(&id);
+                    }
+                }
+                let wid = self.home.alloc_unique_id(&self.config.home, "w");
+                let item = HomeItem::Widget { id: wid, kind };
+                let len = self.config.home.pages.len();
+                let target_idx = if page_can_fit(&self.config.home.pages[cur], cur, auto_fill, cols, rows, &item) {
+                    cur
+                } else if let Some(found) = ((cur + 1)..len)
+                    .chain(0..cur)
+                    .find(|&p| {
+                        !HomeState::has_widget_kind_on_page(&self.config.home, p, kind)
+                            && page_can_fit(&self.config.home.pages[p], p, auto_fill, cols, rows, &item)
+                    })
+                {
+                    found
+                } else {
+                    let pid = self.home.alloc_unique_id(&self.config.home, "page");
+                    self.config.home.pages.push(HomePage { id: pid, items: Vec::new(), spots: BTreeMap::new() });
+                    len
+                };
+                self.config.home.pages[target_idx].items.push(item);
+                if target_idx != cur {
+                    self.home.page_dir = if target_idx > cur { 1 } else { -1 };
+                    self.home.page = target_idx;
+                    self.home.drag = None;
+                    let n = target_idx + 1;
+                    self.home.show_toast(
+                        now,
+                        crate::tf!("Đã thêm {} vào trang {n}", "Added {} to page {n}", kind.name()),
+                        TOAST_MS,
+                    );
+                } else {
+                    self.home.show_toast(
+                        now,
+                        crate::tf!("Đã thêm {}", "Added {}", kind.name()),
+                        TOAST_MS,
+                    );
+                }
                 self.home_persist(fx);
             }
             Do::AddAppToHome(app_id) => {
@@ -1901,11 +2136,10 @@ impl App {
                     self.config.home.pages.push(HomePage { id: pid, items: Vec::new(), spots: BTreeMap::new() });
                 }
                 self.home_clamp_page();
-                let already = self.config.home.pages[self.home.page]
-                    .items
-                    .iter()
-                    .any(|it| matches!(it, HomeItem::App { id } if *id == app_id));
-                if already {
+                let cur = self.home.page;
+                let (cols, rows) = self.home_grid_dims(mon);
+                let auto_fill = self.config.home.auto_fill;
+                if page_has_placed_app(&self.config.home.pages[cur], cur, auto_fill, cols, rows, &app_id) {
                     self.home.show_toast(
                         now,
                         t!("Ứng dụng đã có trên trang này", "App is already on this page"),
@@ -1913,11 +2147,50 @@ impl App {
                     );
                     return;
                 }
-                self.config.home.pages[self.home.page]
+                if self.config.home.pages[cur]
                     .items
-                    .push(HomeItem::App { id: app_id.clone() });
+                    .iter()
+                    .any(|it| matches!(it, HomeItem::App { id } if *id == app_id))
+                {
+                    let page = &mut self.config.home.pages[cur];
+                    page.items.retain(|it| !matches!(it, HomeItem::App { id } if *id == app_id));
+                    page.spots.remove(&app_id);
+                }
+                let item = HomeItem::App { id: app_id.clone() };
+                let len = self.config.home.pages.len();
+                let target_idx = if page_can_fit(&self.config.home.pages[cur], cur, auto_fill, cols, rows, &item) {
+                    cur
+                } else if let Some(found) = ((cur + 1)..len)
+                    .chain(0..cur)
+                    .find(|&p| {
+                        !self.config.home.pages[p]
+                            .items
+                            .iter()
+                            .any(|it| matches!(it, HomeItem::App { id } if *id == app_id))
+                            && page_can_fit(&self.config.home.pages[p], p, auto_fill, cols, rows, &item)
+                    })
+                {
+                    found
+                } else {
+                    let pid = self.home.alloc_unique_id(&self.config.home, "page");
+                    self.config.home.pages.push(HomePage { id: pid, items: Vec::new(), spots: BTreeMap::new() });
+                    len
+                };
+                self.config.home.pages[target_idx].items.push(item);
+                if target_idx != cur {
+                    self.home.page_dir = if target_idx > cur { 1 } else { -1 };
+                    self.home.page = target_idx;
+                    self.home.drag = None;
+                    let n = target_idx + 1;
+                    self.home.show_toast(
+                        now,
+                        crate::tf!("Đã thêm vào trang {n}", "Added to page {n}"),
+                        TOAST_MS,
+                    );
+                } else {
+                    self.home.show_toast(now, t!("Đã thêm vào màn hình chính", "Added to Home"), TOAST_MS);
+                }
                 self.home_load_missing_icons(vec![app_id], fx);
-                self.home.show_toast(now, t!("Đã thêm vào màn hình chính", "Added to Home"), TOAST_MS);
                 self.home_persist(fx);
             }
             Do::OpenFolder(fid) => {
@@ -2312,44 +2585,15 @@ impl App {
                 }
             }
             Do::MoveItemPage(id, delta) => {
-                if self.home_guard_locked(now) || delta == 0 {
+                if delta == 0 {
                     return;
                 }
-                self.home_clamp_page();
-                let page_idx = self.home.page;
-                let Some(pos) = self
-                    .config
-                    .home
-                    .pages
-                    .get(page_idx)
-                    .and_then(|p| p.items.iter().position(|it| it.item_id() == id))
-                else {
-                    return;
-                };
-                let len = self.config.home.pages.len();
-                let target_idx = if delta > 0 && page_idx + 1 == len {
-                    let new_id = self.home.alloc_unique_id(&self.config.home, "page");
-                    self.config.home.pages.push(HomePage { id: new_id, items: Vec::new(), spots: BTreeMap::new() });
-                    page_idx + 1
+                let target = if delta > 0 {
+                    PageDropTarget::Next
                 } else {
-                    (page_idx as isize + isize::from(delta.signum())).clamp(0, len as isize - 1) as usize
+                    PageDropTarget::Prev
                 };
-                if target_idx == page_idx {
-                    return;
-                }
-                let item = self.config.home.pages[page_idx].items.remove(pos);
-                self.config.home.pages[page_idx].spots.remove(&id);
-                self.config.home.pages[target_idx].items.push(item);
-                self.home.page_dir = if target_idx > page_idx { 1 } else { -1 };
-                self.home.page = target_idx;
-                self.home.drag = None;
-                let n = target_idx + 1;
-                self.home.show_toast(
-                    now,
-                    crate::tf!("Đã chuyển sang trang {n}", "Moved to page {n}"),
-                    TOAST_MS,
-                );
-                self.home_persist(fx);
+                self.home_move_item_to_target(now, mon, &id, target, fx);
             }
             Do::DragItem(item_hash, step) => {
                 if self.home_guard_locked(now) || !self.home.editing {
@@ -2369,11 +2613,19 @@ impl App {
                                 item_id: item.item_id().to_string(),
                                 span: item.span(),
                                 target: None,
+                                target_page: None,
                                 grid: None,
                             });
                         }
                     }
                     crate::msg::Sorted::Near(cell_code, _) | crate::msg::Sorted::Over(cell_code) => {
+                        if let Some(pt) = decode_page_drop(cell_code) {
+                            if let Some(drag) = self.home.drag.as_mut() {
+                                drag.target_page = Some(pt);
+                                drag.target = None;
+                            }
+                            return;
+                        }
                         let Some((c, r, cols, rows)) = decode_grid_cell(cell_code) else {
                             return;
                         };
@@ -2399,6 +2651,7 @@ impl App {
                         } else {
                             (raw_c, raw_r)
                         };
+                        drag.target_page = None;
                         drag.target = Some((tc as u8, tr as u8));
                         drag.grid = Some((cols as u8, rows as u8));
                     }
@@ -2410,6 +2663,10 @@ impl App {
                         let Some(drag) = self.home.drag.take() else {
                             return;
                         };
+                        if let Some(pt) = drag.target_page {
+                            self.home_move_item_to_target(now, mon, &drag.item_id, pt, fx);
+                            return;
+                        }
                         let (Some((tc_u8, tr_u8)), Some((cols_u8, rows_u8))) = (drag.target, drag.grid) else {
                             return;
                         };
@@ -3089,8 +3346,9 @@ mod tests {
 
         assert!(app.app_running("RUNNING_APP"));
         let top = app.recommended_apps(4);
-        assert_eq!(top.first().map(String::as_str), Some("running_app"));
-        assert!(top.contains(&"used_app".to_string()));
+        // Active-window focus no longer adds a bonus, so 2x used_app (240) stays ahead of running_app (180).
+        assert_eq!(top.first().map(String::as_str), Some("used_app"));
+        assert_eq!(top.get(1).map(String::as_str), Some("running_app"));
         assert!(top.contains(&"PinnedApp".to_string()));
         assert!(!top.contains(&"solitaire".to_string()));
     }
@@ -3210,5 +3468,164 @@ mod tests {
         // Removing an item clears its spot entry.
         app.on(50, Msg::Do(0, Action::Home(Do::RemoveItem("w-a".into()))));
         assert!(!app.config.home.pages[0].spots.contains_key("w-a"));
+    }
+
+    #[test]
+    fn ensure_seeded_preserves_saved_pages_across_startup_installed_event() {
+        let mut cfg = Config::default();
+        let mut spots = BTreeMap::new();
+        spots.insert("w-custom".into(), [4, 2]);
+        cfg.home.pages = vec![HomePage {
+            id: "page-saved".into(),
+            items: vec![
+                HomeItem::Widget { id: "w-custom".into(), kind: HomeWidgetKind::QuotaCard },
+                HomeItem::App { id: "vscode".into() },
+            ],
+            spots,
+        }];
+        let expected = cfg.home.pages.clone();
+
+        let mut app = App::new(cfg, Saved::default());
+        assert!(app.start.apps.is_empty());
+        app.on(
+            0,
+            Msg::Event(Event::Monitors(vec![MonitorInfo {
+                rect: Rect { x: 0, y: 0, w: 1920, h: 1080 },
+                scale: 1.0,
+                hz: 60,
+            }])),
+        );
+        assert_eq!(app.config.home.pages, expected);
+
+        // Catalog finishes loading real apps — saved layout MUST stay untouched.
+        app.on(
+            100,
+            Msg::Event(Event::Installed(vec![
+                installed("chrome", "Google Chrome", "chrome"),
+                installed("vscode", "VS Code", "Code"),
+                installed("zalo", "Zalo", "Zalo"),
+            ])),
+        );
+        assert_eq!(app.config.home.pages, expected);
+        assert!(!HomeState::has_widget_kind_on_page(&app.config.home, 0, HomeWidgetKind::SuggestedApps));
+    }
+
+    #[test]
+    fn add_widget_auto_places_on_fitting_page_or_creates_new_page() {
+        let mut cfg = Config::default();
+        // Fill 12x6 page 0 completely with 1x1 apps (hero occupies 0,0,4,2 = 8 cells, leaving 64 cells).
+        let mut full_items: Vec<HomeItem> = (0..64).map(|i| HomeItem::App { id: format!("app-{i}") }).collect();
+        // Simulate a stuck unplaced widget left over on page 0 from before the fix.
+        full_items.push(HomeItem::Widget { id: "w-stuck".into(), kind: HomeWidgetKind::WeatherCard });
+        cfg.home.pages = vec![HomePage {
+            id: "p0".into(),
+            items: full_items,
+            spots: BTreeMap::new(),
+        }];
+        let mut app = App::new(cfg, Saved::default());
+        app.on(
+            0,
+            Msg::Event(Event::Monitors(vec![MonitorInfo {
+                rect: Rect { x: 0, y: 0, w: 1920, h: 1080 },
+                scale: 1.0,
+                hz: 60,
+            }])),
+        );
+        assert!(!page_has_placed_widget(&app.config.home.pages[0], 0, true, 12, 6, HomeWidgetKind::WeatherCard));
+
+        // Adding WeatherCard rescues the stuck entry, creates page 1, places it visibly, and switches to page 1.
+        app.on(10, Msg::Do(0, Action::Home(Do::AddWidget(HomeWidgetKind::WeatherCard))));
+        assert_eq!(app.config.home.pages.len(), 2);
+        assert_eq!(app.home.page, 1);
+        assert!(!HomeState::has_widget_kind_on_page(&app.config.home, 0, HomeWidgetKind::WeatherCard));
+        assert!(page_has_placed_widget(&app.config.home.pages[1], 1, true, 12, 6, HomeWidgetKind::WeatherCard));
+
+        // Going back to full page 0 and adding SystemCard places it on page 1 (which still has space).
+        app.on(20, Msg::Do(0, Action::Home(Do::Page(0))));
+        app.on(21, Msg::Do(0, Action::Home(Do::AddWidget(HomeWidgetKind::SystemCard))));
+        assert_eq!(app.config.home.pages.len(), 2);
+        assert_eq!(app.home.page, 1);
+        assert!(page_has_placed_widget(&app.config.home.pages[1], 1, true, 12, 6, HomeWidgetKind::SystemCard));
+
+        // Adding SystemCard again on page 1 (already visible) is rejected without creating a page.
+        app.on(30, Msg::Do(0, Action::Home(Do::AddWidget(HomeWidgetKind::SystemCard))));
+        assert_eq!(app.config.home.pages.len(), 2);
+        assert_eq!(
+            app.config.home.pages[1]
+                .items
+                .iter()
+                .filter(|it| matches!(it, HomeItem::Widget { kind: HomeWidgetKind::SystemCard, .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn drag_and_move_item_between_pages_respects_capacity() {
+        assert_eq!(decode_page_drop(encode_page_drop(PageDropTarget::Prev)), Some(PageDropTarget::Prev));
+        assert_eq!(decode_page_drop(encode_page_drop(PageDropTarget::Next)), Some(PageDropTarget::Next));
+        assert_eq!(decode_page_drop(encode_page_drop(PageDropTarget::New)), Some(PageDropTarget::New));
+        assert_eq!(decode_page_drop(encode_page_drop(PageDropTarget::Page(3))), Some(PageDropTarget::Page(3)));
+        assert_eq!(decode_grid_cell(encode_page_drop(PageDropTarget::Next)), None);
+        assert_eq!(decode_page_drop(encode_grid_cell(1, 2, 12, 6)), None);
+
+        let mut cfg = Config::default();
+        let full_apps: Vec<HomeItem> = (0..64).map(|i| HomeItem::App { id: format!("app-{i}") }).collect();
+        cfg.home.pages = vec![
+            HomePage { id: "p0".into(), items: full_apps, spots: BTreeMap::new() },
+            HomePage {
+                id: "p1".into(),
+                items: vec![HomeItem::Widget { id: "w-move".into(), kind: HomeWidgetKind::SystemCard }],
+                spots: BTreeMap::new(),
+            },
+        ];
+        let mut app = App::new(cfg, Saved::default());
+        app.on(
+            0,
+            Msg::Event(Event::Monitors(vec![MonitorInfo {
+                rect: Rect { x: 0, y: 0, w: 1920, h: 1080 },
+                scale: 1.0,
+                hz: 60,
+            }])),
+        );
+        app.home.page = 1;
+        app.on(10, Msg::Do(0, Action::Home(Do::ToggleEdit(true))));
+
+        // Attempting to move to full page 0 (Prev or Page(0)) must fail with guard toast and keep w-move on page 1.
+        app.on(20, Msg::Do(0, Action::Home(Do::MoveItemPage("w-move".into(), -1))));
+        assert_eq!(app.home.page, 1);
+        assert!(app.config.home.pages[1].items.iter().any(|it| it.item_id() == "w-move"));
+        assert!(app.home.toast.is_some());
+
+        let wid = item_sort_id("w-move");
+        app.on(21, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Start))));
+        app.on(22, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Near(encode_page_drop(PageDropTarget::Page(0)), false)))));
+        app.on(23, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Drop))));
+        assert_eq!(app.home.page, 1);
+        assert!(app.config.home.pages[1].items.iter().any(|it| it.item_id() == "w-move"));
+
+        // Dragging onto Next creates page 2 and moves w-move there.
+        app.on(30, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Start))));
+        app.on(31, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Near(encode_page_drop(PageDropTarget::Next), false)))));
+        let fx = app.on(32, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Drop))));
+        assert!(fx.iter().any(|e| matches!(e, Effect::EditConfig(Edit::Home(_)))));
+        assert_eq!(app.config.home.pages.len(), 3);
+        assert_eq!(app.home.page, 2);
+        assert!(app.config.home.pages[2].items.iter().any(|it| it.item_id() == "w-move"));
+
+        // Moving back to page 1 (which has space) via DragItem Prev works.
+        app.on(40, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Start))));
+        app.on(41, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Near(encode_page_drop(PageDropTarget::Prev), false)))));
+        app.on(42, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Drop))));
+        assert_eq!(app.home.page, 1);
+        assert!(app.config.home.pages[1].items.iter().any(|it| it.item_id() == "w-move"));
+
+        // Dragging onto New always creates a fresh page.
+        app.on(50, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Start))));
+        app.on(51, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Near(encode_page_drop(PageDropTarget::New), false)))));
+        app.on(52, Msg::Do(0, Action::Home(Do::DragItem(wid, crate::msg::Sorted::Drop))));
+        assert_eq!(app.config.home.pages.len(), 4);
+        assert_eq!(app.home.page, 3);
+        assert!(app.config.home.pages[3].items.iter().any(|it| it.item_id() == "w-move"));
     }
 }

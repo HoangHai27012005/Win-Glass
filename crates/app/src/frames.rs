@@ -7,7 +7,7 @@ use pilune_core::look::Material;
 use pilune_core::msg::{Action, Card, Menu, Place};
 use pilune_core::settings;
 use pilune_ui::node::{Fill, Gesture, Key, Kind, Len, Motion, Node, Shape as UiShape, row, shape, stack};
-use pilune_ui::{Frame, Laid, RectF, Shadow, layout};
+use pilune_ui::{Frame, RectF, Shadow, layout};
 
 use crate::view::{self, Cluster, Cx};
 
@@ -128,14 +128,23 @@ pub fn scale_frame_radius(r: RectF, rad: [f32; 4], factor: f32) -> [f32; 4] {
     rad.map(|v| if v > 0.0 && v < half - 0.5 { (v * factor).min(half) } else { v })
 }
 
-fn scale_node_radii(n: &mut Node<Action>, l: &Laid, factor: f32) {
-    let half = (l.rect.w * 0.5).min(l.rect.h * 0.5);
-    if n.radius > 0.0 && n.radius < half - 0.5 {
-        n.radius = (n.radius * factor).min(half);
+fn scale_node_radii_fast(n: &mut Node<Action>, factor: f32) {
+    if n.radius > 0.0 {
+        let half = match (n.w, n.h) {
+            (Len::Px(w), Len::Px(h)) => Some((w * 0.5).min(h * 0.5)),
+            _ => None,
+        };
+        if let Some(h) = half {
+            if n.radius < h - 0.5 {
+                n.radius = (n.radius * factor).min(h);
+            }
+        } else {
+            n.radius *= factor;
+        }
     }
     if let Kind::Row(kids) | Kind::Col(kids) | Kind::Stack(kids) = &mut n.kind {
-        for (c, cl) in kids.iter_mut().zip(&l.kids) {
-            scale_node_radii(c, cl, factor);
+        for c in kids.iter_mut() {
+            scale_node_radii_fast(c, factor);
         }
     }
 }
@@ -146,8 +155,7 @@ pub(crate) fn decorate(cx: &Cx, mut f: Frame<Action>, allow_border: bool) -> Fra
     let factor = s.corners.factor();
     if (factor - 1.0).abs() >= 0.001 {
         f.radius = scale_frame_radius(f.rect, f.radius, factor);
-        let laid = layout(cx.ink, &f.content, f.rect.w, f.rect.h);
-        scale_node_radii(&mut f.content, &laid, factor);
+        scale_node_radii_fast(&mut f.content, factor);
     }
     if allow_border && !is_clear(&f.fill) {
         let edge_r = f.radius[0].max(f.radius[2]);
@@ -249,7 +257,7 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         _ => layout(cx.ink, &view::pill(cx), screen_w, 100.0).rect.w,
     };
     let cap = view::apps_limit(cx, screen_w, pill_w);
-    let sized = Cx { apps_cap: Some(cap), ..*cx };
+    let sized = Cx { apps_cap: Some(cap), pill_w: Some(pill_w), ..*cx };
     let dock = view::dock_pointer(&sized, screen_w, pill_w);
     let cx = &Cx { pointer: dock.map(|d| d.0), zoom: dock.map_or(sized.zoom, |d| d.1), ..sized };
     let mut places = view::bar(cx, screen_w, pill_w);

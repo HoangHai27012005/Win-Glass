@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4 (2026-12-29)
+
+- Significantly improved click responsiveness and idle CPU usage: 2-pass transparent-center `GlassRim`, removed full-screen backdrop glass & clip layers on Drawer/modals, keyed Drawer rows and letter anchors, `scroll_gen` short-circuit in `apply_frames`, fast corner scaling without layout pass in `decorate`, single-pass `recommended_apps(6)` without active-window churn, quantized music progress bar, async `Quotas::refresh` & `--probe` off the UI thread, cached `IVirtualDesktopManager`, and skipped Recycle Bin COM snapshots when unchanged.
+- Fixed taskbar/dock overflow and stale pointer hover states: measured actual `pill_w` with `dock.labels`, reserved `Cluster::Status` space first, left 1.5px pill margin while keeping 1.65x zoom, guarded `dock_pointer` outside the Apps cluster, and cleared `self.dock` when launching an app/group/window.
+- Fixed Home layout and settings preservation across restarts: prevented `seeded_fallback` from overwriting saved `[[home.pages]]`/`spots` when `Event::Installed` arrives after startup, logged TOML parse errors, flushed config on `WM_ENDSESSION`, and emitted `Event::Quit` before exiting in `ExitMode::GlobalStopped`.
+- Fixed clicks and hand cursor on Edit Mode bottom toolbar buttons (`Wallpaper`, `Add app`, `Widgets`, `Settings`) and compact 1×1 folders by bubbling left-click and cursor checks from decorative `.hover(...)` children to their enclosing `.button(...)` ancestor.
+- Added space-aware auto-placement for Home widgets and apps: when the current page is full, newly added widgets/apps automatically land on another page with room (or create a new page) and switch to it, rescuing any previously hidden unplaced entries; Widget Picker now shows the active page indicator.
+- Added cross-page movement for widgets, apps, and folders: Edit Mode top page bar (`1..N`, `+`) with direct drag-and-drop onto page numbers or `+`, row-aligned left/right screen-edge drag drop zones, capacity-checked `MoveItemPage`, and right-click "Move to previous page" / "Move to next page" options.
+
 ## 0.1.3 (2026-12-29)
 
 - Fixed 1-click input language switching on the top bar: clicking the language badge immediately cycles to the next layout (`WM_INPUTLANGCHANGEREQUEST` with direct refresh and a spaced `Win+Space` fallback for UWP/TSF/elevated windows).

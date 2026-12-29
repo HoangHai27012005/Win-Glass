@@ -326,7 +326,24 @@ impl Files {
         &self.data.local
     }
     pub fn save(&self, s: &Saved) {
-        let _ = self.tx.as_ref().unwrap().send(s.clone());
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(s.clone());
+        }
+    }
+
+    /// Synchronously drains queued config edits and waits briefly for the config writer to finish.
+    /// Safe to call from `WM_ENDSESSION` before Windows terminates the process.
+    pub fn flush(&mut self, latest_state: Option<&Saved>) {
+        if let Some(s) = latest_state {
+            let _ = write_atomic(
+                &self.data.local.join("state.json"),
+                &serde_json::to_vec(s).unwrap_or_default(),
+            );
+        }
+        let writer = self.edits.lock().unwrap().writer.take();
+        if let Some(handle) = writer {
+            let _ = handle.join();
+        }
     }
     pub fn log(&self, source: &str, error: &str) {
         self.data.log(source, error);
@@ -524,7 +541,13 @@ impl Shared {
         if src.trim().is_empty() {
             return None;
         }
-        let Ok(old) = parse(&src) else { return None };
+        let old = match parse(&src) {
+            Ok(cfg) => cfg,
+            Err(why) => {
+                self.log("config", &why);
+                return None;
+            }
+        };
         let edit = make_edit(&old);
         let e = &edit;
         let pins = match e {
@@ -543,8 +566,12 @@ impl Shared {
                 return None;
             }
         };
-        let Ok(new) = parse(&text) else {
-            return None;
+        let new = match parse(&text) {
+            Ok(cfg) => cfg,
+            Err(why) => {
+                self.log("config", &why);
+                return None;
+            }
         };
         if text != src
             && let Err(err) = replace(path, text.as_bytes(), Some(&src))
