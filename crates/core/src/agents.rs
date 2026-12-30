@@ -2,7 +2,15 @@ use crate::data::Tool;
 
 pub fn display(instance: &str, model: &str) -> (Tool, String) {
     let inst = instance.rsplit_once(':').map_or(instance, |(_, s)| s).trim();
-    let tool = tool_of(inst);
+    let tool = match tool_of(inst) {
+        Tool::Other => instance
+            .split(':')
+            .map(str::trim)
+            .map(tool_of)
+            .find(|&t| t != Tool::Other)
+            .unwrap_or(Tool::Other),
+        known => known,
+    };
     let name = model_name(model).unwrap_or_else(|| default_name(tool, inst));
     (tool, name)
 }
@@ -121,5 +129,21 @@ pub fn token_label(used: u64, limit: Option<u64>) -> String {
     match limit {
         Some(n) => crate::tf!("{} trên {} token", "{} of {} tokens", number(used), number(n)),
         None => crate::tf!("{} token", "{} tokens", number(used)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_detects_tool_from_suffix_or_prefix_segments() {
+        assert_eq!(display("local:codex", ""), (Tool::Codex, "Codex".into()));
+        assert_eq!(display("codex:work", ""), (Tool::Codex, "Codex".into()));
+        assert_eq!(
+            display("claude:personal", "claude-3-7-sonnet"),
+            (Tool::Claude, "Sonnet".into())
+        );
+        assert_eq!(display("unknown:custom", ""), (Tool::Other, "Custom".into()));
     }
 }

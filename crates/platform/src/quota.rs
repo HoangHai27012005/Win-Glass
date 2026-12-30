@@ -291,8 +291,8 @@ fn session(now: Unix) -> Option<Vec<Quota>> {
     let mut buf = Vec::new();
     file.take(LIMIT).read_to_end(&mut buf).ok()?;
     let rows = quota::codex_session(&String::from_utf8_lossy(&buf), now)?;
-    (0..300)
-        .contains(&now.saturating_sub(rows.first()?.read_at))
+    now.checked_sub(rows.first()?.read_at)
+        .is_some_and(|age| (0..300).contains(&age))
         .then_some(rows)
 }
 
@@ -466,6 +466,23 @@ fn now() -> Unix {
         .as_secs() as Unix
 }
 
+fn t3_skip(why: Why, t3_last: Option<Instant>, known: &[Quota], time: Unix) -> bool {
+    if why == Why::Manual {
+        return false;
+    }
+    t3_last.map_or_else(
+        || {
+            known.iter().any(|q| {
+                q.source == QuotaSource::T3Code
+                    && time
+                        .checked_sub(q.read_at)
+                        .is_some_and(|age| (0..300).contains(&age))
+            })
+        },
+        |t| t.elapsed().as_secs() < 300,
+    )
+}
+
 fn refresh_unlocked(state_arc: &Mutex<State>, why: Why) {
     if blocked(why) {
         return;
@@ -475,16 +492,7 @@ fn refresh_unlocked(state_arc: &Mutex<State>, why: Why) {
         let mut st = state_arc.lock().unwrap();
         let time = now();
         if st.use_t3 {
-            let skip = st.t3_last.map_or_else(
-                || {
-                    st.known.iter().any(|q| {
-                        q.source == QuotaSource::T3Code
-                            && (0..300).contains(&time.saturating_sub(q.read_at))
-                    })
-                },
-                |t| t.elapsed().as_secs() < 300,
-            );
-            if skip {
+            if t3_skip(why, st.t3_last, &st.known, time) {
                 return;
             }
             st.t3_last = Some(Instant::now());

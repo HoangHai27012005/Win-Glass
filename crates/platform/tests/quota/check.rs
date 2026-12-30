@@ -119,3 +119,32 @@ fn missing_and_errors() {
     assert_eq!(rows[0].read_at, 1);
     assert_eq!(rows[0].state, QuotaState::Unreadable);
 }
+
+#[test]
+fn t3_manual_and_clock_skew() {
+    let fresh = Quota {
+        tool: Tool::Antigravity,
+        account: "a".into(),
+        plan: None,
+        windows: vec![],
+        source: QuotaSource::T3Code,
+        state: QuotaState::Ok,
+        read_at: 900,
+    };
+    let future = Quota {
+        read_at: 1050,
+        ..fresh.clone()
+    };
+    let non_t3 = Quota {
+        source: QuotaSource::Tool,
+        read_at: 999,
+        ..fresh.clone()
+    };
+
+    assert!(!t3_skip(Why::Manual, Some(Instant::now()), &[], 1000));
+    assert!(t3_skip(Why::CardOpened, Some(Instant::now()), &[], 1000));
+    assert!(t3_skip(Why::CardOpened, None, std::slice::from_ref(&fresh), 1000));
+    assert!(!t3_skip(Why::Manual, None, &[fresh], 1000));
+    assert!(!t3_skip(Why::CardOpened, None, &[future], 1000));
+    assert!(!t3_skip(Why::CardOpened, None, &[non_t3], 1000));
+}

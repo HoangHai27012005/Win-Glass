@@ -152,7 +152,7 @@ fn query(db: &Connection) -> rusqlite::Result<Vec<Agent>> {
            coalesce(json_extract(t.payload_json,'$.modelSelection.instanceId'),r.provider,''),
            coalesce(json_extract(t.payload_json,'$.modelSelection.model'),''),
            json_extract(t.payload_json,'$.lineage.parentThreadId') IS NOT NULL,
-           coalesce(p.kind,r.status),unixepoch(coalesce(p.created_at,r.completed_at,r.requested_at))
+           coalesce(p.kind,r.status),coalesce(unixepoch(coalesce(p.created_at,r.completed_at,r.requested_at)),0)
     FROM orchestration_v2_projection_threads t
     JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.ordinal=(
         SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id)
@@ -192,8 +192,7 @@ fn session_db() -> Option<Connection> {
     Some(db)
 }
 
-pub(crate) fn working_dirs() -> Option<Vec<std::path::PathBuf>> {
-    let db = session_db()?;
+fn working_dirs_from(db: &Connection) -> Option<Vec<std::path::PathBuf>> {
     let mut stmt = db
         .prepare(
             "SELECT coalesce(json_extract(t.payload_json,'$.worktreePath'),
@@ -201,13 +200,19 @@ pub(crate) fn working_dirs() -> Option<Vec<std::path::PathBuf>> {
         JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id
         LEFT JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id
         LEFT JOIN orchestration_v2_projection_provider_sessions s ON s.provider_session_id=p.provider_session_id
-        WHERE r.status='running'",
+        WHERE r.status='running' AND t.archived_at IS NULL AND t.deleted_at IS NULL",
         )
         .ok()?;
-    stmt.query_map([], |r| r.get::<_, Option<String>>(0))
-        .ok()?
-        .map(|r| r.ok().flatten().map(Into::into))
-        .collect()
+    Some(
+        stmt.query_map([], |r| r.get::<_, Option<String>>(0))
+            .ok()?
+            .filter_map(|r| r.ok().flatten().filter(|s| !s.is_empty()).map(Into::into))
+            .collect(),
+    )
+}
+
+pub(crate) fn working_dirs() -> Option<Vec<std::path::PathBuf>> {
+    working_dirs_from(&session_db()?)
 }
 
 type Session = (String, Option<u64>, Option<u64>);
