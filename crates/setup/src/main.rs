@@ -17,10 +17,11 @@ use view::{Action, Model, Phase};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetTimer, WM_APP, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, KillTimer, MB_ICONERROR, MB_OK,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, WM_APP, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
 #[cfg(pilune_bundle)]
 const PILUNE_EXE: &[u8] = include_bytes!(env!("PILUNE_EXE"));
@@ -51,7 +52,7 @@ struct Queue {
 
 impl Queue {
     fn push(&self, msg: Msg) {
-        self.items.lock().unwrap().push(msg);
+        self.items.lock().unwrap_or_else(|e| e.into_inner()).push(msg);
         self.post();
     }
     fn post(&self) {
@@ -65,7 +66,40 @@ impl Queue {
     }
     fn take(&self) -> Vec<Msg> {
         self.posted.store(false, Ordering::Release);
-        std::mem::take(&mut self.items.lock().unwrap())
+        std::mem::take(&mut *self.items.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+struct HostWindow {
+    hwnd: HWND,
+    queue: Arc<Queue>,
+}
+
+impl HostWindow {
+    fn new(hwnd: HWND, queue: Arc<Queue>) -> Self {
+        Self { hwnd, queue }
+    }
+
+    fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+}
+
+impl Drop for HostWindow {
+    fn drop(&mut self) {
+        self.queue.host.store(0, Ordering::Release);
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_CLOSE);
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+struct StateResetGuard;
+
+impl Drop for StateResetGuard {
+    fn drop(&mut self) {
+        STATE.set(None);
     }
 }
 
@@ -88,14 +122,20 @@ fn embedded() -> Binaries<'static> {
 }
 
 fn main() -> ExitCode {
-    let has = |flag: &str| std::env::args().skip(1).any(|a| a == flag);
+    let has = |flag: &str| std::env::args_os().skip(1).any(|a| a == flag);
     if has("--silent") {
         return run_silent();
     }
     match run_gui(has("--update")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Không mở được bộ cài Win Glass: {e}");
+            let msg = format!("Không mở được bộ cài Win Glass: {e}");
+            eprintln!("{msg}");
+            let title = HSTRING::from("Win Glass");
+            let text = HSTRING::from(msg);
+            unsafe {
+                MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR);
+            }
             ExitCode::FAILURE
         }
     }
@@ -134,8 +174,8 @@ fn run_gui(at_once: bool) -> Result<(), String> {
     };
 
     let ui = Ui::new().map_err(|e| format!("Ui::new: {e}"))?;
-    let host = host_window().map_err(|e| format!("host_window: {e}"))?;
     let queue = Arc::new(Queue::default());
+    let host = HostWindow::new(host_window().map_err(|e| format!("host_window: {e}"))?, queue.clone());
     let win = {
         let q = queue.clone();
         Win::window(&ui, t!("Cài đặt Win Glass", "Win Glass setup"), move |input| q.push(Msg::Ui(input)))
@@ -161,18 +201,18 @@ fn run_gui(at_once: bool) -> Result<(), String> {
         autostart_touched: false,
         logo,
         win,
-        host,
+        host: host.hwnd(),
         queue: queue.clone(),
     };
     if at_once {
         state.begin_install();
     }
     STATE.set(Some(state));
-    queue.host.store(host.0 as isize, Ordering::Release);
+    let _state_guard = StateResetGuard;
+    queue.host.store(host.hwnd().0 as isize, Ordering::Release);
     queue.post();
 
     let result = pilune_ui::run(|| {});
-    STATE.set(None);
     result.map_err(|e| format!("run: {e}"))
 }
 
@@ -204,7 +244,7 @@ impl AppState {
                 }
                 Msg::Ui(_) => {}
                 Msg::Step(step) => {
-                    self.model.phase = Phase::Installing(step as usize);
+                    self.model.phase = Phase::Installing(step);
                     self.render();
                 }
                 Msg::Finished(Ok(warnings)) => {
@@ -226,7 +266,7 @@ impl AppState {
     }
 
     fn begin_install(&mut self) {
-        self.model.phase = Phase::Installing(0);
+        self.model.phase = Phase::Installing(Step::Stop);
         self.render();
         let target = self.target.clone();
         let queue = self.queue.clone();
@@ -272,7 +312,7 @@ fn host_window() -> windows::core::Result<HWND> {
             0,
             0,
             0,
-            None,
+            Some(HWND_MESSAGE),
             None,
             Some(instance),
             None,
@@ -283,17 +323,23 @@ fn host_window() -> windows::core::Result<HWND> {
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_QUEUE | WM_TIMER => {
-            STATE.with(|cell| {
-                if let Ok(mut state) = cell.try_borrow_mut()
-                    && let Some(state) = state.as_mut()
-                {
-                    if msg == WM_TIMER {
-                        state.on_timer(wp.0);
-                    } else {
-                        state.pump();
+            let repost = STATE.with(|cell| {
+                if let Ok(mut state) = cell.try_borrow_mut() {
+                    if let Some(state) = state.as_mut() {
+                        if msg == WM_TIMER {
+                            state.on_timer(wp.0);
+                        } else {
+                            state.pump();
+                        }
                     }
+                    false
+                } else {
+                    msg == WM_QUEUE
                 }
             });
+            if repost {
+                let _ = unsafe { PostMessageW(Some(hwnd), WM_QUEUE, WPARAM(0), LPARAM(0)) };
+            }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -329,5 +375,83 @@ mod tests {
         };
         let frame = view::frame(&model, &logo);
         assert_eq!((frame.rect.w, frame.rect.h), view::SIZE);
+    }
+
+    #[test]
+    fn queue_repost_recovers_after_reentrant_borrow_failure() {
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, MSG, PM_REMOVE, PeekMessageW};
+
+        let queue = Arc::new(Queue::default());
+        let host = HostWindow::new(host_window().unwrap(), queue.clone());
+        let hwnd = host.hwnd();
+        queue.host.store(hwnd.0 as isize, Ordering::Release);
+
+        queue.push(Msg::Step(Step::Copy));
+        let mut msg = MSG::default();
+        assert!(unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_QUEUE, WM_QUEUE, PM_REMOVE) }.as_bool());
+
+        STATE.with(|cell| {
+            let _borrow = cell.borrow_mut();
+            let res = unsafe { host_proc(hwnd, WM_QUEUE, WPARAM(0), LPARAM(0)) };
+            assert_eq!(res, LRESULT(0));
+        });
+
+        let mut reposted = MSG::default();
+        assert!(
+            unsafe { PeekMessageW(&mut reposted, Some(hwnd), WM_QUEUE, WM_QUEUE, PM_REMOVE) }.as_bool(),
+            "WM_QUEUE phải được repost khi try_borrow_mut thất bại"
+        );
+
+        let items = queue.take();
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0], Msg::Step(Step::Copy)));
+
+        queue.push(Msg::Step(Step::Register));
+        let mut next = MSG::default();
+        assert!(
+            unsafe { PeekMessageW(&mut next, Some(hwnd), WM_QUEUE, WM_QUEUE, PM_REMOVE) }.as_bool(),
+            "push sau take phải phát WM_QUEUE mới"
+        );
+        let _ = queue.take();
+
+        drop(host);
+        assert_eq!(queue.host.load(Ordering::Acquire), 0);
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+    }
+
+    #[test]
+    fn queue_recovers_from_poisoned_mutex() {
+        let queue = Arc::new(Queue::default());
+        let q_clone = queue.clone();
+        let handle = thread::spawn(move || {
+            let _guard = q_clone.items.lock().unwrap();
+            panic!("intentional poison");
+        });
+        assert!(handle.join().is_err());
+
+        queue.push(Msg::Step(Step::Open));
+        let items = queue.take();
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0], Msg::Step(Step::Open)));
+    }
+
+    #[test]
+    fn all_install_steps_map_and_render_cleanly() {
+        let logo = view::logo();
+        assert_eq!(view::ALL_STEPS, [Step::Stop, Step::Copy, Step::Register, Step::Open]);
+        for (expected_idx, &step) in view::ALL_STEPS.iter().enumerate() {
+            assert_eq!(view::step_index(step), expected_idx);
+            assert!(!view::step_label(step, false).is_empty());
+            assert!(!view::step_label(step, true).is_empty());
+            let model = Model {
+                phase: Phase::Installing(step),
+                old: None,
+                autostart: true,
+                install_dir: r"C:\Users\ban\AppData\Local\Programs\Pilune".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            };
+            let frame = view::frame(&model, &logo);
+            assert_eq!((frame.rect.w, frame.rect.h), view::SIZE);
+        }
     }
 }

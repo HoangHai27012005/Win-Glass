@@ -101,12 +101,17 @@ fn helper_denied_on_private_desktop() {
         )
         .unwrap();
         let wait = WaitForSingleObject(pi.hProcess, 10000);
+        if wait != WAIT_OBJECT_0 {
+            let _ = TerminateProcess(pi.hProcess, 1);
+            let _ = WaitForSingleObject(pi.hProcess, 2000);
+        }
         let mut code = 0;
-        GetExitCodeProcess(pi.hProcess, &mut code).unwrap();
-        CloseHandle(pi.hThread).unwrap();
-        CloseHandle(pi.hProcess).unwrap();
-        CloseDesktop(desk).unwrap();
+        let exit_res = GetExitCodeProcess(pi.hProcess, &mut code);
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+        let _ = CloseDesktop(desk);
         assert_eq!(wait, WAIT_OBJECT_0);
+        exit_res.unwrap();
         assert_eq!(code, 3);
     }
 }

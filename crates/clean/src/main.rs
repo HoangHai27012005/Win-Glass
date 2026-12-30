@@ -18,7 +18,7 @@ use windows::{
             GA_ROOT, GetAncestor, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, WM_CLOSE,
         },
     },
-    core::{BOOL, Error, PCWSTR, PWSTR, Result},
+    core::{BOOL, Error, HRESULT, PCWSTR, PWSTR, Result},
 };
 
 const CRITICAL_PROCESSES: &[&str] = &[
@@ -203,8 +203,20 @@ impl Drop for OwnedHandle {
     }
 }
 
+struct VolumeFindHandle(HANDLE);
+
+impl Drop for VolumeFindHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            unsafe {
+                let _ = FindVolumeClose(self.0);
+            }
+        }
+    }
+}
+
 fn windows_dir() -> Result<String> {
-    let mut buf = [0u16; 32768];
+    let mut buf = vec![0u16; 32768];
     let n = unsafe { GetWindowsDirectoryW(Some(&mut buf)) } as usize;
     if n == 0 || n >= buf.len() {
         return Err(E_FAIL.into());
@@ -247,9 +259,19 @@ fn current() -> HANDLE {
 }
 
 fn same_user(process: HANDLE) -> Result<bool> {
-    let (me, other) = (pilune_platform::clean::owner(current())?, pilune_platform::clean::owner(process)?);
+    let (me, other) = (
+        pilune_platform::clean::owner(current())?,
+        pilune_platform::clean::owner(process)?,
+    );
+    if std::mem::size_of_val(me.as_slice()) < size_of::<TOKEN_USER>()
+        || std::mem::size_of_val(other.as_slice()) < size_of::<TOKEN_USER>()
+    {
+        return Err(E_FAIL.into());
+    }
     unsafe {
-        Ok(EqualSid((*me.as_ptr().cast::<TOKEN_USER>()).User.Sid, (*other.as_ptr().cast::<TOKEN_USER>()).User.Sid).is_ok())
+        let me_sid = std::ptr::read_unaligned(me.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let other_sid = std::ptr::read_unaligned(other.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        Ok(EqualSid(me_sid, other_sid).is_ok())
     }
 }
 
@@ -307,7 +329,6 @@ fn kill_process(pid: u32, expected_start: u64) -> Result<()> {
         return Err(E_ACCESSDENIED.into());
     }
     let my_session = session_of(self_pid)?;
-    let target_session = session_of(pid)?;
     let win_dir = windows_dir()?;
     let proc_h = OwnedHandle(unsafe {
         OpenProcess(
@@ -316,6 +337,10 @@ fn kill_process(pid: u32, expected_start: u64) -> Result<()> {
             pid,
         )?
     });
+    if !same_user(proc_h.0)? {
+        return Err(E_ACCESSDENIED.into());
+    }
+    let target_session = session_of(pid)?;
     let actual_start = process_start_time(proc_h.0)?;
     let critical = process_is_critical(proc_h.0)?;
     let exe = process_exe_path(proc_h.0)?;
@@ -348,7 +373,7 @@ fn isolate() -> Result<()> {
         let set = SetEnvironmentStringsW(PCWSTR(env.cast())).ok();
         let _ = DestroyEnvironmentBlock(env);
         set?;
-        let mut dir = [0; 32768];
+        let mut dir = vec![0u16; 32768];
         let n = GetSystemDirectoryW(Some(&mut dir)) as usize;
         if n == 0 || n >= dir.len() {
             return Err(E_FAIL.into());
@@ -361,8 +386,9 @@ fn privileged(name: PCWSTR, run: impl FnOnce() -> Result<()>) -> Result<()> {
     unsafe {
         let mut luid = LUID::default();
         LookupPrivilegeValueW(None, name, &mut luid)?;
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token)?;
+        let mut raw_token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut raw_token)?;
+        let token = OwnedHandle(raw_token);
         let adjust = |attr| {
             let state = TOKEN_PRIVILEGES {
                 PrivilegeCount: 1,
@@ -371,58 +397,78 @@ fn privileged(name: PCWSTR, run: impl FnOnce() -> Result<()>) -> Result<()> {
                     Attributes: attr,
                 }],
             };
-            AdjustTokenPrivileges(token, false, Some(&state), 0, None, None)?;
+            AdjustTokenPrivileges(token.0, false, Some(&state), 0, None, None)?;
             GetLastError().ok()
         };
-        let result = adjust(SE_PRIVILEGE_ENABLED).and_then(|_| {
-            let result = run();
-            adjust(TOKEN_PRIVILEGES_ATTRIBUTES(0))?;
-            result
-        });
-        CloseHandle(token)?;
-        result
+        adjust(SE_PRIVILEGE_ENABLED)?;
+        let run_res = run();
+        let restore_res = adjust(TOKEN_PRIVILEGES_ATTRIBUTES(0));
+        match run_res {
+            Err(e) => Err(e),
+            Ok(()) => restore_res,
+        }
     }
+}
+
+fn is_skippable_volume_error(code: HRESULT) -> bool {
+    code == ERROR_ACCESS_DENIED.to_hresult() || code == ERROR_SHARING_VIOLATION.to_hresult()
 }
 
 fn flush_volumes() -> Result<()> {
     unsafe {
-        let mut buf = [0; 128];
-        let find = FindFirstVolumeW(&mut buf)?;
-        let result = (|| {
-            loop {
-                if GetDriveTypeW(PCWSTR(buf.as_ptr())) == DRIVE_FIXED {
-                    let end = buf
-                        .iter()
-                        .position(|&x| x == 0)
-                        .ok_or(Error::from(E_FAIL))?;
-                    if end == 0 || buf[end - 1] != 92 {
-                        return Err(E_FAIL.into());
-                    }
-                    buf[end - 1] = 0;
-                    let disk = CreateFileW(
-                        PCWSTR(buf.as_ptr()),
-                        GENERIC_WRITE.0,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        None,
-                        OPEN_EXISTING,
-                        FILE_FLAGS_AND_ATTRIBUTES(0),
-                        None,
-                    )?;
-                    let flushed = FlushFileBuffers(disk);
-                    CloseHandle(disk)?;
-                    flushed?;
+        let mut buf = [0u16; 260];
+        let find = VolumeFindHandle(FindFirstVolumeW(&mut buf)?);
+        let mut fixed_seen = 0usize;
+        let mut flushed_count = 0usize;
+        let mut last_skipped: Option<Error> = None;
+        loop {
+            if GetDriveTypeW(PCWSTR(buf.as_ptr())) == DRIVE_FIXED {
+                fixed_seen += 1;
+                let end = buf
+                    .iter()
+                    .position(|&x| x == 0)
+                    .ok_or(Error::from(E_FAIL))?;
+                if end == 0 || buf[end - 1] != 92 {
+                    return Err(E_FAIL.into());
                 }
-                if let Err(e) = FindNextVolumeW(find, &mut buf) {
-                    return if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
-                        Ok(())
-                    } else {
-                        Err(e)
-                    };
+                buf[end - 1] = 0;
+                match CreateFileW(
+                    PCWSTR(buf.as_ptr()),
+                    GENERIC_WRITE.0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAGS_AND_ATTRIBUTES(0),
+                    None,
+                ) {
+                    Ok(raw_disk) => {
+                        let disk = OwnedHandle(raw_disk);
+                        match FlushFileBuffers(disk.0) {
+                            Ok(()) => flushed_count += 1,
+                            Err(e) if is_skippable_volume_error(e.code()) => {
+                                last_skipped = Some(e);
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    Err(e) if is_skippable_volume_error(e.code()) => {
+                        last_skipped = Some(e);
+                    }
+                    Err(e) => return Err(e),
                 }
             }
-        })();
-        FindVolumeClose(find)?;
-        result
+            if let Err(e) = FindNextVolumeW(find.0, &mut buf) {
+                return if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
+                    if fixed_seen > 0 && flushed_count == 0 {
+                        Err(last_skipped.unwrap_or_else(|| Error::from(E_FAIL)))
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    Err(e)
+                };
+            }
+        }
     }
 }
 
@@ -664,5 +710,18 @@ mod tests {
         assert!(child.try_wait().unwrap().is_none());
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn same_user_matches_current_process() {
+        assert!(same_user(current()).unwrap());
+    }
+
+    #[test]
+    fn skippable_volume_error_classification() {
+        assert!(is_skippable_volume_error(ERROR_ACCESS_DENIED.to_hresult()));
+        assert!(is_skippable_volume_error(ERROR_SHARING_VIOLATION.to_hresult()));
+        assert!(!is_skippable_volume_error(E_FAIL));
+        assert!(!is_skippable_volume_error(ERROR_INVALID_HANDLE.to_hresult()));
     }
 }

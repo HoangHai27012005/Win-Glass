@@ -1,4 +1,5 @@
 use pilune_core::{t, tf};
+use pilune_platform::install::Step;
 use std::sync::Arc;
 
 use pilune_core::color::{Color, WARN, WHITE};
@@ -32,7 +33,7 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     Ready,
-    Installing(usize),
+    Installing(Step),
     Done(Option<String>),
     Error(String),
 }
@@ -46,13 +47,30 @@ pub struct Model {
     pub version: String,
 }
 
-fn steps(updating: bool) -> [&'static str; 4] {
-    [
-        if updating { t!("Dừng bản đang chạy", "Closing the running version") } else { t!("Chuẩn bị", "Getting ready") },
-        t!("Chép Win Glass vào máy", "Copying Win Glass"),
-        t!("Thêm vào Start", "Adding to Start"),
-        t!("Mở Win Glass", "Opening Win Glass"),
-    ]
+pub(crate) const ALL_STEPS: [Step; 4] = [Step::Stop, Step::Copy, Step::Register, Step::Open];
+
+pub(crate) fn step_index(step: Step) -> usize {
+    match step {
+        Step::Stop => 0,
+        Step::Copy => 1,
+        Step::Register => 2,
+        Step::Open => 3,
+    }
+}
+
+pub(crate) fn step_label(step: Step, updating: bool) -> &'static str {
+    match step {
+        Step::Stop => {
+            if updating {
+                t!("Dừng bản đang chạy", "Closing the running version")
+            } else {
+                t!("Chuẩn bị", "Getting ready")
+            }
+        }
+        Step::Copy => t!("Chép Win Glass vào máy", "Copying Win Glass"),
+        Step::Register => t!("Thêm vào Start", "Adding to Start"),
+        Step::Open => t!("Mở Win Glass", "Opening Win Glass"),
+    }
 }
 
 type N = Node<Action>;
@@ -268,7 +286,15 @@ pub fn view(model: &Model, logo: &Pic) -> N {
             };
             tile([fact("f-power", autostart, t!("Hiện ngay khi bạn đăng nhập", "Appears as soon as you sign in"), Some(toggle)), second])
         }
-        Phase::Installing(now) => tile(steps(updating).iter().enumerate().map(|(i, name)| step(name, i, *now))),
+        Phase::Installing(current) => {
+            let now = step_index(*current);
+            tile(
+                ALL_STEPS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &s)| step(step_label(s, updating), i, now)),
+            )
+        }
         Phase::Done(note) => {
             let title = if updating { t!("Đã cập nhật xong", "Updated") } else { t!("Đã cài xong", "Installed") };
             match note {
